@@ -1,0 +1,21 @@
+{
+  "provider": "fal",
+  "model": "fal-ai/flux/schnell",
+  "endpoint": "POST /fal-ai/flux/schnell",
+  "prompt": "Original flat vector-style app icon study for Holocene Auto. One centered abstract architectural H monogram built from two broad paired angular pillars and a generous central aperture, optical bilateral symmetry, substantial geometric weight, no parent logo geometry. Deep wine #681f34 mark on flat cream #f1f0eb background. Essential shape inside central sixty percent of a square canvas with generous empty margin. Crisp clean edges, high contrast, strong silhouette at 32 pixels. No lettering, no words, no micro-details, no gradients, no texture, no border, no shadow, no microphone, robot, car or wheel. Single square icon, not an icon grid or device mockup.",
+  "parameters": {
+    "prompt": "Original flat vector-style app icon study for Holocene Auto. One centered abstract architectural H monogram built from two broad paired angular pillars and a generous central aperture, optical bilateral symmetry, substantial geometric weight, no parent logo geometry. Deep wine #681f34 mark on flat cream #f1f0eb background. Essential shape inside central sixty percent of a square canvas with generous empty margin. Crisp clean edges, high contrast, strong silhouette at 32 pixels. No lettering, no words, no micro-details, no gradients, no texture, no border, no shadow, no microphone, robot, car or wheel. Single square icon, not an icon grid or device mockup.",
+    "image_size": "square",
+    "num_images": 1,
+    "output_format": "png",
+    "num_inference_steps": 4,
+    "enable_safety_checker": true
+  },
+  "seed": 1539772578,
+  "returned_prompt": "Original flat vector-style app icon study for Holocene Auto. One centered abstract architectural H monogram built from two broad paired angular pillars and a generous central aperture, optical bilateral symmetry, substantial geometric weight, no parent logo geometry. Deep wine #681f34 mark on flat cream #f1f0eb background. Essential shape inside central sixty percent of a square canvas with generous empty margin. Crisp clean edges, high contrast, strong silhouette at 32 pixels. No lettering, no words, no micro-details, no gradients, no texture, no border, no shadow, no microphone, robot, car or wheel. Single square icon, not an icon grid or device mockup.",
+  "source_sha256": "41b816cd43db32f1ca574146620db0ebb88818f530459b79d746782e33ad1b0c",
+  "source_bytes": 174214,
+  "source_file": "fal-original.png",
+  "source_host": "v3b.fal.media",
+  "prior_attempt": "Ideogram ideogram-v3 HTTP 402; no image (response body not retained)"
+}

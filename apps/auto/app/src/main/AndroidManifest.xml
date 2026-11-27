@@ -14,6 +14,7 @@
         </intent>
     </queries>
     <application android:label="Holocene Auto" android:theme="@style/AppTheme"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false" android:supportsRtl="true">
         <!-- Optional car API: present on automotive builds, absent on phones.
              Declared optional so non-automotive devices install and run; all
