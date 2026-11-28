@@ -23,6 +23,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Show the steward's queued, running and finished task transitions live instead of on the 15 s list poll.
   evidence: Task state comes from `GET /steward/tasks` per list refresh (10 s cache); Candybar publishes `bloodbank.cron.steward.task.*` facts that a stream could relay.
+  status: done 2026-11-28. GET /api/modules/candybar/tasks/stream relays `bloodbank.cron.steward_task.*` (the real type prefix) from Holocene's shared event collection as SSE `task` frames with cursor ids, so a reconnect resumes with Last-Event-ID. A new fact drops the cached tasks and profiles, and the page re-reads the list at once (task-stream.ts). The 15 s poll stays as the fallback.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Let the operator override a candybar's project (`PUT /candybars/{id}/profile` with `method: "manual"`) from the panel.
   evidence: The contract allows a manual project; Holocene only displays the steward's choice.

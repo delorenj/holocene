@@ -920,7 +920,57 @@ export function parseFireTime(v: unknown): string | undefined {
   return new Date(t).toISOString().replace(".000Z", "Z");
 }
 
-export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?: Fetch; baseUrl?: string; pingMs?: number; registry?: () => Promise<unknown> } = {}) {
+// ---- live steward tasks ----
+// Candybar publishes a bloodbank.cron.steward_task.* fact for every task status move (queued, started, completed,
+// failed). Holocene already collects every Bloodbank event, so the page is told about a move from that shared
+// collection (never a second feed from Candybar): the fact drops the cached tasks and profiles, and the page re-reads
+// the list at once instead of on its 15 s poll.
+export const STEWARD_FACT_PREFIX = "bloodbank.cron.steward_task.";
+type FeedRow = { cursor: number; envelope: { type?: unknown; time?: unknown; data?: unknown } };
+/** The shared event collection, narrowed to what the task stream needs. */
+export type StewardFeed = {
+  subscribe(listener: (change: { kind: string }) => void): () => void;
+  /** Highest collection cursor among steward facts (0 when none). */
+  latest(): number;
+  /** Steward facts after a cursor, oldest first. */
+  since(after: number, limit: number): FeedRow[];
+};
+type Collection = {
+  subscribe(listener: (change: { kind: string }) => void): () => void;
+  store: { latestCursorWithPrefix(prefix: string): number; byTypePrefix(prefix: string, opts: { after?: number; limit?: number }): FeedRow[] };
+};
+export function stewardFeedOf(c: Collection): StewardFeed {
+  return {
+    subscribe: (l) => c.subscribe(l),
+    latest: () => c.store.latestCursorWithPrefix(STEWARD_FACT_PREFIX),
+    // byTypePrefix answers newest first.
+    since: (after, limit) => c.store.byTypePrefix(STEWARD_FACT_PREFIX, { after, limit }).reverse()
+  };
+}
+const STATUS_OF_FACT: Record<string, Task["status"]> = { queued: "queued", started: "running", completed: "succeeded", failed: "failed" };
+export type TaskMove = { taskId: string; candybarId: string; action?: string; status: Task["status"]; at?: string };
+/** One steward fact as the page reads it; anything malformed is skipped, never guessed. */
+export function taskMove(row: FeedRow): TaskMove | undefined {
+  const type = typeof row.envelope.type === "string" ? row.envelope.type : "";
+  if (!type.startsWith(STEWARD_FACT_PREFIX)) return undefined;
+  const status = STATUS_OF_FACT[type.slice(STEWARD_FACT_PREFIX.length)];
+  const d = isRecord(row.envelope.data) ? row.envelope.data : {};
+  const taskId = str(d.task_id);
+  const candybarId = str(d.candybar_id);
+  if (!status || !taskId || !candybarId) return undefined;
+  const action = str(d.action);
+  const at = typeof row.envelope.time === "string" ? row.envelope.time : undefined;
+  return { taskId, candybarId, status, ...(action ? { action } : {}), ...(at ? { at } : {}) };
+}
+/** A steward fact makes the cached tasks and profiles stale (an enrich or evaluate writes the profile). */
+function invalidateTasks() {
+  generation += 1;
+  profilesCache = undefined;
+  tasksCache = undefined;
+  inflight = undefined;
+}
+
+export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?: Fetch; baseUrl?: string; pingMs?: number; registry?: () => Promise<unknown>; steward?: StewardFeed } = {}) {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const registry = opts.registry ?? (() => fetchRegistry());
   const baseUrl = opts.baseUrl ?? CANDYBAR_API_URL;
@@ -1096,6 +1146,59 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if (!r.ok) return refused(reply, r);
     const tasks = isRecord(r.body) && Array.isArray(r.body.tasks) ? r.body.tasks.map(projectTask).filter((t): t is Task => t !== undefined) : [];
     return { candybarId: id, tasks };
+  });
+
+  // Steward task moves as they are collected: `task` frames ({ taskId, candybarId, action, status, at }) with the
+  // collection cursor as the frame id, so EventSource resumes after a drop without missing a move. Pings keep the
+  // proxies from closing a quiet stream.
+  const steward = opts.steward;
+  if (steward) {
+    let seen = steward.latest();
+    // Any new steward fact drops the cached tasks and profiles before a viewer hears of it.
+    const unwatch = steward.subscribe((change) => {
+      if (change.kind !== "event") return;
+      const latest = steward.latest();
+      if (latest > seen) { seen = latest; invalidateTasks(); }
+    });
+    app.addHook("onClose", async () => unwatch());
+  }
+  const taskStreams = new Set<() => void>();
+  app.addHook("preClose", async () => { for (const close of [...taskStreams]) close(); });
+  app.get("/api/modules/candybar/tasks/stream", async (request, reply) => {
+    if (!steward) return reply.status(503).send({ error: "the event collection is not wired to this API" });
+    const header = request.headers["last-event-id"];
+    const query = request.query as Record<string, unknown>;
+    const raw = typeof header === "string" && header ? header : typeof query.after === "string" ? query.after : "";
+    if (raw && !/^\d{1,16}$/.test(raw)) return reply.status(400).send({ error: "the cursor must be a whole number" });
+    let cursor = raw ? Number(raw) : steward.latest();
+    const out = new PassThrough();
+    let closed = false;
+    let pumping = false;
+    let quietSince = Date.now();
+    const write = (frame: string) => { if (!closed) { out.write(frame); quietSince = Date.now(); } };
+    const pump = () => {
+      if (closed || pumping) return;
+      pumping = true;
+      try {
+        for (let rows = steward.since(cursor, 100); rows.length && !closed; rows = steward.since(cursor, 100)) {
+          for (const row of rows) {
+            const move = taskMove(row);
+            if (move) write(`id: ${row.cursor}\nevent: task\ndata: ${JSON.stringify(move)}\n\n`);
+            cursor = row.cursor;
+          }
+        }
+      } finally { pumping = false; }
+    };
+    const unsubscribe = steward.subscribe((change) => { if (change.kind === "event" && steward.latest() > cursor) pump(); });
+    const timer = setInterval(() => { if (Date.now() - quietSince >= pingMs) write(PING_FRAME); }, Math.max(10, Math.floor(pingMs / 3)));
+    const close = () => { if (closed) return; closed = true; taskStreams.delete(close); unsubscribe(); clearInterval(timer); out.end(); };
+    taskStreams.add(close);
+    reply.raw.on("close", close);
+    streamHeaders(reply);
+    reply.header("Content-Type", "text/event-stream; charset=utf-8");
+    write(`retry: 5000\nevent: ready\ndata: ${JSON.stringify({ cursor })}\n\n`);
+    pump();
+    return reply.send(out);
   });
 
   // Candybar's SSE, frame for frame: its ids (<boot>-<seq>), `retry`, keepalives and id-only out-of-window frames all

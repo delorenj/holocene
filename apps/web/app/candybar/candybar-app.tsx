@@ -14,6 +14,7 @@ import { ProfileView, TasksView } from "./profile-panel";
 import { ProjectPicker } from "./project-picker";
 import { OutcomeChip, RunStrip, TaskChip, activeTask } from "./row-parts";
 import { ScheduleView } from "./schedule-view";
+import { watchTaskMoves } from "./task-stream";
 import type { CandybarPayload, CandybarRow, LastRun, TabId, ViewId } from "./types";
 
 // The Candybar tab. Schedule (the default) is today's fires, live; Definitions is every
@@ -376,6 +377,9 @@ export function CandybarApp() {
   const list = usePoll<CandybarPayload>("/api/modules/candybar/list", POLL_MS);
   const reload = list.reload;
   const data = list.data;
+
+  // A steward task that moves (queued, running, finished) shows at once: the stream says so and the list is re-read.
+  useEffect(() => watchTaskMoves(() => reload()), [reload]);
 
   // Tasks this page queued are shown from the POST's answer until the list has them.
   useEffect(() => {

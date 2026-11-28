@@ -13,7 +13,8 @@ import {
   resetCandybarCache,
   summarizeTasks,
   type CandybarPayload,
-  type SchedulePayload
+  type SchedulePayload,
+  type StewardFeed
 } from "./candybar.js";
 
 // Row actions, history, profiles, tasks and archive (HOLOC-24, steward-contract.md).
@@ -664,4 +665,107 @@ test("the project list offers every canonical project A to Z and leaves out a co
   registerProjectListRoute(down, async () => { throw Error("x"); });
   assert.equal((await down.inject({ method: "GET", url: "/api/modules/projects" })).statusCode, 503);
   await down.close();
+});
+
+// ---- live steward tasks ----
+const fact = (cursor: number, kind: string, over: Record<string, unknown> = {}) => ({
+  cursor,
+  envelope: { type: `bloodbank.cron.steward_task.${kind}`, time: "2026-11-28T17:00:00Z", data: { task_id: `t${cursor}`, candybar_id: UTC_ID, action: "enrich", ...over } }
+});
+type FeedRow = ReturnType<StewardFeed["since"]>[number];
+function fakeFeed(rows: FeedRow[] = []) {
+  const listeners = new Set<(c: { kind: string }) => void>();
+  return {
+    rows,
+    feed: {
+      subscribe: (l: (c: { kind: string }) => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+      latest: () => rows.at(-1)?.cursor ?? 0,
+      since: (after: number, limit: number) => rows.filter((r) => r.cursor > after).slice(0, limit)
+    },
+    push(row: FeedRow) { rows.push(row); for (const l of listeners) l({ kind: "event" }); },
+    listeners
+  };
+}
+async function readFrames(url: string, want: number, headers: Record<string, string> = {}) {
+  const ctl = new AbortController();
+  const res = await fetch(url, { headers, signal: ctl.signal });
+  const reader = res.body!.getReader();
+  let text = "";
+  const frames: Array<{ id?: string; event?: string; data?: unknown }> = [];
+  while (frames.length < want) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += new TextDecoder().decode(value);
+    let end: number;
+    while ((end = text.indexOf("\n\n")) >= 0) {
+      const block = text.slice(0, end); text = text.slice(end + 2);
+      const f: { id?: string; event?: string; data?: unknown } = {};
+      for (const line of block.split("\n")) {
+        const [k, ...v] = line.split(": "); const val = v.join(": ");
+        if (k === "id") f.id = val; else if (k === "event") f.event = val; else if (k === "data") f.data = JSON.parse(val);
+      }
+      if (f.event) frames.push(f);
+    }
+  }
+  ctl.abort();
+  return { status: res.status, type: res.headers.get("content-type"), frames };
+}
+
+test("taskMove reads a steward fact into a task move and skips anything malformed", async () => {
+  const { taskMove } = await import("./candybar.js");
+  assert.deepEqual(taskMove(fact(4, "started")), { taskId: "t4", candybarId: UTC_ID, action: "enrich", status: "running", at: "2026-11-28T17:00:00Z" });
+  assert.equal(taskMove(fact(5, "completed"))?.status, "succeeded");
+  assert.equal(taskMove(fact(6, "exploded")), undefined);
+  assert.equal(taskMove(fact(7, "queued", { task_id: 9 })), undefined);
+  assert.equal(taskMove({ cursor: 8, envelope: { type: "bloodbank.cron.candybar.invoked", data: {} } }), undefined);
+});
+
+test("the task stream sends ready, then each new steward move as it is collected, with the cursor as its id", async () => {
+  const f = fakeFeed([fact(3, "queued")]);
+  const app = Fastify();
+  registerCandybarRoutes(app, { fetchImpl: fake(healthy()).impl, baseUrl: BASE, steward: f.feed, pingMs: 60_000 });
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const reading = readFrames(`${base}/api/modules/candybar/tasks/stream`, 3);
+  await new Promise((r) => setTimeout(r, 100));
+  f.push(fact(9, "started"));
+  f.push({ cursor: 10, envelope: { type: "bloodbank.cron.steward_task.started", data: {} } }); // malformed: skipped
+  f.push(fact(11, "failed"));
+  const { status, type, frames } = await reading;
+  assert.equal(status, 200);
+  assert.match(String(type), /text\/event-stream/);
+  assert.deepEqual(frames[0], { event: "ready", data: { cursor: 3 } }, "a fresh viewer starts after what already happened");
+  assert.deepEqual(frames.slice(1).map((x) => [x.id, (x.data as { status: string }).status]), [["9", "running"], ["11", "failed"]]);
+  await app.close();
+  assert.equal(f.listeners.size, 0, "every subscription is released on close");
+});
+
+test("Last-Event-ID replays the moves a dropped viewer missed; a bad cursor is 400; no feed is 503", async () => {
+  const f = fakeFeed([fact(3, "queued"), fact(4, "started"), fact(5, "completed")]);
+  const app = Fastify();
+  registerCandybarRoutes(app, { fetchImpl: fake(healthy()).impl, baseUrl: BASE, steward: f.feed, pingMs: 60_000 });
+  const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const { frames } = await readFrames(`${base}/api/modules/candybar/tasks/stream`, 3, { "last-event-id": "3" });
+  assert.deepEqual(frames.slice(1).map((x) => x.id), ["4", "5"]);
+  assert.equal((await fetch(`${base}/api/modules/candybar/tasks/stream?after=x1`)).status, 400);
+  await app.close();
+  const bare = Fastify();
+  registerCandybarRoutes(bare, { fetchImpl: fake(healthy()).impl, baseUrl: BASE });
+  assert.equal((await bare.inject({ method: "GET", url: "/api/modules/candybar/tasks/stream" })).statusCode, 503);
+  await bare.close();
+});
+
+test("a steward fact drops the cached tasks, so the next list read has the move", async () => {
+  let reads = 0;
+  const routes = { ...healthy(), "GET /steward/tasks": () => { reads += 1; return json({ tasks: [task({ status: reads > 1 ? "succeeded" : "running" })] }); } };
+  const f = fakeFeed();
+  const app = Fastify();
+  registerCandybarRoutes(app, { fetchImpl: fake(routes).impl, baseUrl: BASE, steward: f.feed });
+  const list = async () => (await app.inject({ method: "GET", url: "/api/modules/candybar/list" })).json() as CandybarPayload;
+  assert.equal((await list()).candybars.find((c) => c.id === UTC_ID)?.tasks?.latest.enrich?.status, "running");
+  await list();
+  assert.equal(reads, 1, "cached between polls");
+  f.push(fact(12, "completed", { task_id: "t1" }));
+  assert.equal((await list()).candybars.find((c) => c.id === UTC_ID)?.tasks?.latest.enrich?.status, "succeeded");
+  assert.equal(reads, 2);
+  await app.close();
 });
