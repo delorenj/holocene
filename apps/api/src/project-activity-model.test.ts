@@ -496,6 +496,57 @@ for (const [nativeSessionId, correlationId] of [
   assert.equal(after.ignoredRoutine, 3);
 });
 
+// Equal-time regression for the returned F1 verdict: one source instant can
+// hold a whole turn, and the id tie-break can invert the producer's causal
+// order. The explicit scalar cause chain must order the group so the turn's
+// run closes before any later turn; a later routine append must not rewrite
+// earlier work. Ids are arbitrary here — only causation supplies the order.
+test("equal-time causal order: an id-inverted turn closes its run; a later routine append cannot erase earlier work", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  const session = { producer: "hermes-agent:director", correlationId: "corr-equal", threadId: "native-equal" };
+  const T0 = "2026-11-28T11:00:00Z", T1 = "2026-11-28T11:05:00Z";
+  // Ids deliberately sort tool < end < start so plain id order inverts causality.
+  const work = [
+    fact({ ...session, id: "w-zzz-start", type: "bloodbank.conversation.turn.started", turnId: "work", cwd: "/repos/alpha", workPurpose: true, at: T0 }),
+    fact({ ...session, id: "w-aaa-tool", type: "bloodbank.agent.tool.completed", invocationId: "native-equal", nativeSessionId: "native-equal", toolId: "repeated-call", cwd: "/repos/alpha", causationId: "w-zzz-start", at: T0 }),
+    fact({ ...session, id: "w-mmm-end", type: "bloodbank.conversation.turn.completed", turnId: "work", cwd: "/repos/alpha", causationId: "w-aaa-tool", at: T0 })
+  ];
+  const monitor = (cwd: string) => [
+    fact({ ...session, id: "m-zzz-start", type: "bloodbank.conversation.turn.started", turnId: "check", cwd, routine: true, causationId: "w-mmm-end", at: T1 }),
+    fact({ ...session, id: "m-aaa-tool", type: "bloodbank.agent.tool.completed", invocationId: "native-equal", nativeSessionId: "native-equal", toolId: "repeated-call", cwd, causationId: "m-zzz-start", at: T1 }),
+    fact({ ...session, id: "m-mmm-end", type: "bloodbank.conversation.turn.completed", turnId: "check", cwd, noReply: true, causationId: "m-aaa-tool", at: T1 })
+  ];
+  const before = attributeWorkFacts(work, projects, NOW);
+  assert.deepEqual(before.byProject.get("alpha")!.facts.map((f) => f.id), ["w-zzz-start", "w-aaa-tool", "w-mmm-end"], "causal order inside one instant");
+  assert.equal(before.byProject.get("alpha")!.lastWorkAtMs, Date.parse(T0));
+  for (const laterCwd of ["/repos/alpha", "/unbound-scratch"]) {
+    const after = attributeWorkFacts([...work, ...monitor(laterCwd)].reverse(), projects, NOW);
+    assert.deepEqual(after.byProject.get("alpha")!.facts, before.byProject.get("alpha")!.facts, `earlier facts keep ids, order and times after a later monitoring turn in ${laterCwd}`);
+    assert.equal(after.byProject.get("alpha")!.lastWorkAtMs, before.byProject.get("alpha")!.lastWorkAtMs);
+    assert.equal(after.ignoredRoutine, 3, laterCwd);
+    assert.equal(after.unknownPurpose, 0, laterCwd);
+    assert.equal(after.unattributed.total, 0, laterCwd);
+  }
+});
+
+test("equal-time fallback: groups without proven causes keep deterministic id order; cycles cannot reorder", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  const T0 = "2026-11-28T11:00:00Z";
+  const plain = attributeWorkFacts([
+    fact({ id: "z-independent", cwd: "/repos/alpha", at: T0 }),
+    fact({ id: "a-independent", cwd: "/repos/alpha", at: T0 })
+  ], projects, NOW);
+  assert.deepEqual(plain.byProject.get("alpha")!.facts.map((f) => f.id), ["a-independent", "z-independent"]);
+  const cyclic = [
+    fact({ id: "b-cycle", cwd: "/repos/alpha", causationId: "a-cycle", at: T0 }),
+    fact({ id: "a-cycle", cwd: "/repos/alpha", causationId: "b-cycle", at: T0 })
+  ];
+  const forward = attributeWorkFacts(cyclic, projects, NOW);
+  const reversed = attributeWorkFacts([...cyclic].reverse(), projects, NOW);
+  assert.deepEqual(forward.byProject.get("alpha")!.facts.map((f) => f.id), ["a-cycle", "b-cycle"], "cycles fall back to id order");
+  assert.deepEqual(reversed.byProject.get("alpha")!.facts, forward.byProject.get("alpha")!.facts, "input order cannot change the outcome");
+});
+
 test("unknown repeated native tool ids remain non-unique even with a native turn scalar but no start", () => {
   const result = attributeWorkFacts([
     fact({ id: "work", correlationId: "same", turnId: "repeatable", toolId: "same", cwd: "/repos/alpha" }),

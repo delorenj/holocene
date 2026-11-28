@@ -347,6 +347,54 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (isWorkFactType(fact.type)) ordered.push({ fact, ms: time.ms });
   }
   ordered.sort((a, b) => a.ms - b.ms || a.fact.id.localeCompare(b.fact.id));
+  // Within one source instant the id tie-break can invert a producer's causal
+  // order (a turn's tool/terminal facts sorting before their own turn.started).
+  // Run segmentation, turn boundaries and child inheritance follow processing
+  // order, so an unclosed run would leak across the next turn and let a later
+  // routine turn rewrite earlier work. Restore the explicit scalar cause chain
+  // inside each equal-time group; cross-time causes already sort first and
+  // cycles/unknown causes keep the deterministic id fallback. This is
+  // producer-agnostic: only observed causation ids create edges.
+  for (let start = 0; start < ordered.length;) {
+    let end = start + 1;
+    while (end < ordered.length && ordered[end].ms === ordered[start].ms) end++;
+    const group = ordered.slice(start, end);
+    if (group.length > 1) {
+      const members = new Set(group.map((item) => item.fact.id));
+      const indegree = new Map<string, number>();
+      const outgoing = new Map<string, string[]>();
+      for (const item of group) {
+        const cause = item.fact.causationId;
+        if (cause && cause !== item.fact.id && members.has(cause)) {
+          indegree.set(item.fact.id, (indegree.get(item.fact.id) ?? 0) + 1);
+          const out = outgoing.get(cause) ?? [];
+          out.push(item.fact.id);
+          outgoing.set(cause, out);
+        }
+      }
+      if (outgoing.size) {
+        const ready = group.filter((item) => !indegree.has(item.fact.id)).map((item) => item.fact.id).sort();
+        const rank = new Map<string, number>();
+        while (ready.length) {
+          const id = ready.shift()!;
+          rank.set(id, rank.size);
+          for (const next of outgoing.get(id) ?? []) {
+            const remaining = indegree.get(next)! - 1;
+            if (remaining > 0) { indegree.set(next, remaining); continue; }
+            indegree.delete(next);
+            let slot = ready.findIndex((queued) => queued > next);
+            if (slot === -1) slot = ready.length;
+            ready.splice(slot, 0, next);
+          }
+        }
+        if (rank.size === group.length) {
+          group.sort((a, b) => rank.get(a.fact.id)! - rank.get(b.fact.id)!);
+          ordered.splice(start, group.length, ...group);
+        }
+      }
+    }
+    start = end;
+  }
   const flag = (f: WorkFact, reason: string) => {
     unattributed.total++;
     if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });

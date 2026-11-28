@@ -830,3 +830,57 @@ for (const [name, native, correlation, calls] of [
     assert.ok(!JSON.stringify([afterList, after]).includes("/repos/alpha"));
   } finally { await h.app.close(); s.close(); }
 });
+
+// Returned-F1 regression shape: schema-valid native Hermes envelopes where a
+// whole turn shares one source instant and event ids invert the causal order
+// (tool < end < start). The projection must order each equal-time group by its
+// explicit cause chain so the work run closes before the later monitoring
+// turn; appending that turn and expiring the read cache must not erase the
+// earlier facts. Tool data omits thread_id and reuses the raw session as
+// invocation, exactly like the owner helpers.
+function nativeEqualTimeFacts(native: string, correlation: string, callId: string) {
+  const common = { producer: "hermes-agent:alpha-pm", correlationid: correlation, actor: { cli: "hermes", type: "agent_cli" } };
+  const turn = (prefix: string, minute: number, purpose: string, cause?: string) => {
+    const time = `2026-11-28T11:${String(minute).padStart(2, "0")}:00.000Z`;
+    const payload = { session_id: native, cwd: "/repos/alpha" };
+    return [
+      { ...common, id: `${prefix}-zzz-start`, type: "bloodbank.conversation.turn.started", time, ...(cause ? { causationid: cause } : {}),
+        data: { thread_id: native, turn_id: prefix, working_directory: "/repos/alpha", prompt_text: "PRIVATE_PROMPT", payload: { ...payload, purpose, user_message: "PRIVATE_PROMPT" } } },
+      { ...common, id: `${prefix}-aaa-tool`, type: "bloodbank.agent.tool.completed", time, causationid: `${prefix}-zzz-start`,
+        data: { invocation_id: native, tool_call_id: callId, tool_name: "terminal", outcome: "success", working_directory: "/repos/alpha", arguments: { command: "PRIVATE_COMMAND" }, result: "PRIVATE_RESULT", payload } },
+      { ...common, id: `${prefix}-mmm-end`, type: "bloodbank.conversation.turn.completed", time, causationid: `${prefix}-aaa-tool`,
+        data: { thread_id: native, turn_id: prefix, working_directory: "/repos/alpha", reply_text: purpose === "monitoring" ? "NO_REPLY" : "PRIVATE_REPLY", payload } }
+    ];
+  };
+  return [...turn("work", 0, "ticket-delegation"), ...turn("check", 5, "monitoring", "work-mmm-end")];
+}
+
+for (const [name, native, correlation, callId] of [
+  ["non-UUID native session alias, repeated call", "20261128_equal_time_a1b2c3", "cc7ad6fc-d14a-55cc-8029-88a37b6251aa", "da1487ff1ad1d74fc4a433342342bef5"],
+  ["UUID native session, repeated supported fallback call", "88000000-0000-4000-8000-0000000000e1", "88000000-0000-4000-8000-0000000000e1", "8427b5e117d526a6ef2a258c7424350b"]
+] as const) test(`temporal actual EventStore+GET equal-time: ${name} preserves earlier work after a later monitoring append and cache expiry`, async () => {
+  const events = nativeEqualTimeFacts(native, correlation, callId);
+  const expectedIds = ["work-zzz-start", "work-aaa-tool", "work-mmm-end"];
+  const s = new EventStore(":memory:");
+  events.slice(0, 3).forEach((e) => seed(s, e));
+  const h = realHarness(s);
+  try {
+    const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(before.work.map((f: { id: string }) => f.id), expectedIds, "causal order inside one source instant");
+    assert.equal(before.lastWorkAt, "2026-11-28T11:00:00.000Z");
+    assert.equal(beforeList.projects.length, 1);
+    assert.equal(beforeList.projects[0].work.facts, 3);
+    events.slice(3).forEach((e) => seed(s, e));
+    h.clock.t += 6000; // expire the shared snapshot cache so the append is re-read
+    const afterList = await h.get(), after = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(after.work, before.work, "the later monitoring turn must not rewrite earlier work facts");
+    assert.equal(after.lastWorkAt, before.lastWorkAt);
+    assert.equal(afterList.projects.length, 1, "the genuine recent project stays in the union");
+    assert.equal(afterList.projects[0].work.facts, 3);
+    assert.equal(afterList.projects[0].lastWorkAt, beforeList.projects[0].lastWorkAt);
+    assert.equal(afterList.coverage.ignoredRoutine, 3);
+    assert.equal(afterList.coverage.unknownPurpose, 0);
+    assert.ok(!JSON.stringify([afterList, after]).includes("PRIVATE"));
+    assert.ok(!JSON.stringify([afterList, after]).includes("/repos/alpha"));
+  } finally { await h.app.close(); s.close(); }
+});
