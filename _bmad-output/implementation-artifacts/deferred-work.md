@@ -2,6 +2,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-surface.md`
   summary: Build the rest of HOLOC-24 on the Candybar tab: the live Schedule view over SSE, skip one/skip rest of day, noise add/remove, and create from Definitions.
   evidence: The user asked only to show active and inactive candybars; the slice shipped is the read-only Definitions list.
+  status: mostly done, checked 2026-11-28. The live Schedule view over SSE, skip one fire, skip rest of day and noise add/remove all shipped in HOLOC-24's later slices (fire-actions.ts, schedule-stream.ts, bf3eb22 and 7be6c3e). Only create-from-Definitions is left; it is tracked in the create/edit item below.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-surface.md`
   summary: Flag a last run with `result: null` as stuck when it has been "running" far longer than its runner timeout.
   evidence: maybe-false, would be medium: a claim row whose executor died reads "running" forever and hides from the failing count; no stuck claim exists live on 2026-11-03, so it is unverified. A row older than its timeout_s in /candybars/{id}/invocations would prove it.
@@ -14,6 +15,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-live-schedule.md`
   summary: Add the Schedule tab's write actions from the HOLOC-24 brief (skip one fire, skip rest of day, noise add/remove), which need a Holocene write path to Candybar.
   evidence: The live view shipped read-only; Holocene has no write route to Candybar yet and every skip still goes through `candybar skip`.
+  status: done (HOLOC-24 row-actions slice, bf3eb22 and 7be6c3e, 2026-11-03/04). Each Schedule row offers Skip and Skip rest of day for an upcoming fire, and Mark/Unmark noise for any fire, through POST /api/modules/candybar/:id/{skip,skip-rest-of-day,noise}. Confirmed in the source on 2026-11-28; this entry had gone stale.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-live-schedule.md`
   summary: Opening a candybar from a Schedule row should scroll its Definitions row into view.
   evidence: The row opens, but in a long Active list it can sit below the fold.
@@ -21,6 +23,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Create a candybar from Definitions, and edit its schedule or runner, through the Holocene write path.
   evidence: The row actions cover skip, noise, enable, archive and the steward; registering and editing stay with `candybar register` and `candybar edit`.
+  status: unblocked on the Candybar side, checked 2026-11-28. POST /candybars and PATCH /candybars/{id} exist, and Candybar's README expects edits made directly in Holocene or the API (a saved authoritative manifest can replace them, and a new registration starts paused). Not started: it is a new operator feature with no ticket, so it needs the PM to accept one first.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Show the steward's queued, running and finished task transitions live instead of on the 15 s list poll.
   evidence: Task state comes from `GET /steward/tasks` per list refresh (10 s cache); Candybar publishes `bloodbank.cron.steward.task.*` facts that a stream could relay.
