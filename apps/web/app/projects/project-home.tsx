@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { HubShell } from "../hub/hub-shell";
 import { Brand, ThemeToggle, useTheme } from "../hub/hub-app";
+import { ProjectActivity } from "../activity/activity-view";
 import { CATALOG_ZONE } from "../artifacts/navigator-model";
 import { apiBase, galleryLink, identityMessage, latestLabel, reviewHref, revisionsOf, shortHash, type HomePayload, type Walkthrough } from "./review-model";
 
@@ -86,6 +87,7 @@ export function ProjectHome({ projectId }: { projectId: string }) {
       </div>
       {failure ? <div className="project-alert" role="alert">{identityMessage(failure.status, projectId, failure.error)} {failure.status === 503 || failure.status === 0 ? <button type="button" onClick={() => setRetry((v) => v + 1)}>Retry</button> : null}</div> : null}
       {!home && !failure ? <p role="status">Resolving project…</p> : null}
+      <ProjectActivity key={projectId} projectId={projectId} />
       {home ? <>
         <section className="hub-panel" aria-labelledby="project-walks">
           <div className="hub-panel-head"><h2 id="project-walks">Walkthroughs</h2><span className="hub-panel-count">{home.walkthroughs.length}</span><span className="hub-panel-meta">HTML publications in the {home.project.id} collection</span></div>

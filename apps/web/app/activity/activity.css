@@ -1,0 +1,42 @@
+.activity-panel { background:var(--surface,#fbfaf7); color:var(--ink,#121210); border:1px solid var(--line,#8b8b80); padding:clamp(12px,2vw,24px); margin-bottom:24px; min-width:0; overflow-wrap:anywhere; }
+.activity-panel h1,.activity-panel h2 { margin:0 0 8px; font-size:clamp(22px,3vw,32px); }
+.activity-panel p { line-height:1.5; }
+.activity-panel button,.activity-tabs a { min-height:44px; padding:8px 12px; color:inherit; background:transparent; border:1px solid var(--line-strong,#23231f); cursor:pointer; font:inherit; }
+.activity-panel a { color:inherit; text-underline-offset:4px; }
+.activity-panel button:focus-visible,.activity-panel a:focus-visible,.activity-panel summary:focus-visible,.activity-tabs a:focus-visible { outline:3px solid var(--pop,#bb2d14); outline-offset:3px; }
+.activity-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+.activity-heading p { margin:0 0 12px; }
+.activity-caption { font-size:13px; }
+.activity-sources { margin:12px 0; }
+.activity-panel summary { cursor:pointer; min-height:44px; padding:10px 0; }
+.activity-panel ul { padding-left:20px; }
+.activity-projects { list-style:none; padding:0!important; margin:16px 0; }
+.activity-projects>li { border-top:1px solid var(--line,#8b8b80); display:grid; grid-template-columns:1.2fr .8fr 1.5fr 1.5fr; gap:16px; padding:20px 0; align-items:flex-start; }
+.activity-project-link { font-size:20px; font-weight:650; display:inline-block; min-height:44px; }
+.activity-panel small { display:block; font-size:12px; line-height:1.5; margin-top:6px; }
+.activity-mode { font-weight:650; }
+.activity-mode small { font-weight:400; }
+.activity-warning { padding:12px; border-left:4px solid var(--pop,#bb2d14); }
+.activity-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; padding:18px 0; }
+.activity-windows,.activity-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 20px; }
+.activity-windows [aria-pressed=true],.activity-tabs [aria-current=page] { background:var(--ink,#121210); color:var(--surface,#fbfaf7); }
+.activity-tabs a { display:inline-flex; align-items:center; text-decoration:none; }
+.activity-axis { display:flex; justify-content:space-between; gap:8px; font-size:11px; margin:16px 22px 8px; }
+.activity-axis time { flex:1; min-width:0; }
+.activity-axis time:nth-child(2) { text-align:center; }
+.activity-axis time:last-child { text-align:right; }
+.activity-track { height:166px; position:relative; border:1px solid var(--line,#8b8b80); margin:0 22px 8px; }
+.activity-gap { position:absolute; height:100%; top:0; background:var(--ground,#e9e8e2); }
+.activity-gap.is-unknown { background:repeating-linear-gradient(135deg,transparent,transparent 7px,#7774 7px,#7774 9px); }
+.activity-panel .activity-marker { position:absolute; transform:translateX(-50%); width:44px; height:44px; padding:0; border:0; z-index:2; font-size:24px; color:var(--ink,#121210); }
+.activity-panel .activity-marker.is-failed { color:var(--pop,#bb2d14); font-size:32px; font-weight:bold; }
+.activity-marker[aria-pressed=true] { outline:2px solid currentColor; }
+.activity-now { position:absolute; right:0; top:0; height:100%; border-left:2px solid var(--ink,#121210); }
+.activity-detail { border-top:1px solid var(--line,#8b8b80); margin:12px 0; padding-top:12px; }
+.activity-detail dl { display:grid; grid-template-columns:110px minmax(0,1fr); gap:8px; }
+.activity-detail dd { margin:0; }
+.activity-panel nav { display:flex; gap:16px; flex-wrap:wrap; }
+.activity-metadata-track { position:relative; height:30px; margin:0 22px; border-bottom:1px solid var(--line,#8b8b80); }
+.activity-metadata-track span { position:absolute; transform:translateX(-50%); }
+@media(max-width:700px) { .activity-projects>li,.activity-summary { grid-template-columns:minmax(0,1fr); gap:12px; } .activity-projects>li { padding:16px 0; } .activity-axis time { font-size:10px; } .activity-detail dl { grid-template-columns:1fr; } .activity-detail dd { margin-bottom:8px; } }
+@media(prefers-reduced-motion:reduce) { .activity-panel *, .activity-tabs * { transition:none!important; animation:none!important; scroll-behavior:auto!important; } }

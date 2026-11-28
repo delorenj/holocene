@@ -305,7 +305,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     listInflight = { snapshot: s, promise };
     return promise;
   }
-  async function timeline(segment: string, window: TimelineWindow): Promise<(ProjectTimeline & { generatedAt: string; sources: ProjectSources; mode: ProjectModeView; workLinks: Array<{ key?: string; href: string }> }) | { status: number; error: string }> {
+  async function timeline(segment: string, window: TimelineWindow): Promise<(ProjectTimeline & { generatedAt: string; sources: ProjectSources; mode: ProjectModeView; crank: { open: boolean; bindings: number; observedAt?: string; lastCheckAt?: string }; workLinks: Array<{ key?: string; href: string }> }) | { status: number; error: string }> {
     const parsed = parseProjectSegment(segment);
     if ("error" in parsed) return { status: 400, error: "Invalid canonical project id." };
     const s = await snapshot();
@@ -323,12 +323,20 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       const href = `${boardUrl}${encodeURIComponent(f.taskId)}/`; links.set(href, { key: f.taskKey, href });
     }
     return { ...buildProjectTimeline({ project: p, boardUrl, facts, crank: s.presence.byProject.get(p.id), coverage, window, nowMs: s.now }),
-      generatedAt: new Date(s.now).toISOString(), sources: s.sources, mode: mode.get(p.id) ?? unavailableMode(), workLinks: [...links.values()].slice(0, 100) };
+      generatedAt: new Date(s.now).toISOString(), sources: s.sources, mode: mode.get(p.id) ?? unavailableMode(), crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 }, workLinks: [...links.values()].slice(0, 100) };
   }
-  return { read, timeline };
+  async function directory() {
+    const s = await snapshot();
+    return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
+      projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
+  }
+  return { read, timeline, directory };
 }
 
 export function registerProjectActivityRoutes(app: FastifyInstance, activity: ReturnType<typeof createProjectActivity>) {
+  app.get("/api/modules/project-activity/registered", async (_req, reply) => {
+    reply.header("Cache-Control", "no-store"); return activity.directory();
+  });
   app.get("/api/modules/project-activity", async (_req, reply) => {
     reply.header("Cache-Control", "no-store"); return activity.read();
   });

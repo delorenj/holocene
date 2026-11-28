@@ -1,0 +1,84 @@
+"use client";
+import { useEffect, useState } from "react";
+import { projectHref } from "../projects/review-model";
+import { coverageSegments, dateLabel, position, recentRows, type ActivityPayload, type Crank, type Mode, type Source, type Timeline, type Window } from "./model";
+import { useRead } from "./use-read";
+import "./activity.css";
+
+export function ModeBadge({ mode }: { mode: Mode }) {
+  return <span className="activity-mode" title={mode.state === "unavailable" ? mode.reason : `${mode.provenance}${mode.legacyAlias ? " · legacy steady" : ""} · commit ${mode.commit}`}>
+    {mode.state === "unavailable" ? "Unavailable" : mode.mode[0].toUpperCase() + mode.mode.slice(1)}
+    <small>{mode.state === "unavailable" ? mode.reason : mode.provenance === "default" ? "confirmed absent · default" : `declared${mode.legacyAlias ? " · steady alias" : ""}`}</small>
+  </span>;
+}
+export function Sources({ sources }: { sources: Record<string, Source> }) {
+  return <details className="activity-sources"><summary>Sources · {Object.entries(sources).map(([name, s]) => `${name}: ${s.state} (${dateLabel(s.snapshotAt)})`).join(" · ")}</summary>
+    <ul>{Object.entries(sources).map(([name, s]) => <li key={name}><strong>{name}: {s.state}</strong> · observation {dateLabel(s.snapshotAt)}{s.ageSeconds !== undefined ? ` · ${s.ageSeconds}s old at response` : ""}{s.detail ? ` · ${s.detail}` : ""}</li>)}</ul>
+    <p>Read availability does not prove continuous historical observation.</p>
+  </details>;
+}
+export function CrankBadge({ crank, source }: { crank: Crank; source?: Source }) {
+  return <span>{source?.state === "down" ? "Crank unavailable" : source?.state === "stale" ? (crank.open ? `Crank open · ${crank.bindings} binding(s) · last known` : "No open Crank in last-known inventory") : crank.open ? `Crank open · ${crank.bindings} binding(s)` : "No open Crank observed"}<small>Inventory {dateLabel(crank.observedAt ?? source?.snapshotAt)}{crank.lastCheckAt ? ` · check ${dateLabel(crank.lastCheckAt)} (not work)` : ""}</small></span>;
+}
+export function RecentProjects() {
+  const read = useRead<ActivityPayload>("/api/modules/project-activity");
+  const [lastGood, setLastGood] = useState<ActivityPayload>();
+  useEffect(() => { if (read.data?.sources.events.state !== "down" && read.data?.sources.registry.state === "ok") setLastGood(read.data); }, [read.data]);
+  const { retained, rows } = recentRows(read.data, lastGood);
+  return <section className="activity-panel" aria-labelledby="recent-projects">
+    <div className="activity-heading"><div><h1 id="recent-projects">Recent projects</h1><p>Actual work in the last 3 days, plus every confirmed open Crank. No PM required.</p></div><button onClick={read.reload}>Refresh projects</button></div>
+    {read.failure !== undefined ? <p role="status" className="activity-warning">Project activity unavailable{read.data ? ` · last good read ${dateLabel(read.at)}` : ""}. Retry with Refresh projects.</p> : null}
+    {!read.data && read.failure === undefined ? <p role="status">Reading project activity…</p> : null}
+    {read.data ? <>
+      {read.data.fixture ? <p className="activity-warning">{read.data.fixture}</p> : null}
+      <p className="activity-caption">Projection {dateLabel(read.data.generatedAt)} · coverage {read.data.coverage.state}{read.data.coverage.capped ? " · capped" : ""}</p>
+      <Sources sources={read.data.sources} />
+      {retained ? <p className="activity-warning" role="status">Membership / work source unavailable. Rows retained from last good projection {dateLabel(retained.generatedAt)}; not current activity. Source states above describe this attempt.</p> : null}
+      <ul className="activity-projects">{rows.map((p) => <li key={p.id} data-project-id={p.id}>
+        <div><a className="activity-project-link" href={projectHref(p.id)}>{p.name}</a><small>{p.id}</small></div>
+        <ModeBadge mode={p.mode} />
+        <span>Last actual work<small>{p.lastWorkAt ? dateLabel(p.lastWorkAt) : "Unknown — no attributable work observed"}{p.work ? ` · ${p.work.facts} facts · ${p.work.basis}` : ""}</small></span>
+        <CrankBadge crank={p.crank} source={read.data!.sources.crank} />
+      </li>)}</ul>
+      {!rows.length ? <p>{Object.values(read.data.sources).some((s) => s.state !== "ok") ? "No rows available from this degraded read; project membership may be incomplete." : "No projects with attributable 3-day work or an open Crank in this bounded read."}</p> : null}
+      {read.data.unbound.length ? <details><summary>{read.data.unbound.length} attribution / identity diagnostics</summary><ul>{read.data.unbound.map((u, i) => <li key={i}>{u.source} · {u.name}: {u.reason}</li>)}</ul></details> : null}
+    </> : null}
+  </section>;
+}
+export function ProjectActivity({ projectId }: { projectId: string }) {
+  const [window, setWindow] = useState<Window>("24h");
+  const [selected, setSelected] = useState<string>();
+  const read = useRead<Timeline>(`/api/modules/project-activity/${encodeURIComponent(projectId)}/timeline?window=${window}`);
+  const [lastGood, setLastGood] = useState<{ url: string; value: Timeline }>();
+  const resource = `${projectId}:${window}`;
+  useEffect(() => { if (read.data && read.data.sources.events.state !== "down") setLastGood({ url: resource, value: read.data }); }, [read.data, resource]);
+  const retained = read.data?.sources.events.state === "down" && lastGood?.url === resource ? lastGood.value : undefined;
+  const t = read.data && retained ? { ...read.data, work: retained.work, actors: retained.actors, lastWorkAt: retained.lastWorkAt } : read.data;
+  const fact = t?.work.find((w) => w.id === selected);
+  return <section className="activity-panel" aria-labelledby="project-activity">
+    <div className="activity-heading"><h2 id="project-activity">Project activity</h2><button onClick={read.reload}>Refresh activity</button></div>
+    {read.failure !== undefined ? <p role="status" className="activity-warning">Activity unavailable{t ? ` · last good read ${dateLabel(read.at)}` : ""}. Catalog and reviews remain independent.</p> : null}
+    <div className="activity-windows" aria-label="Timeline window">{(["1h", "24h", "3d"] as const).map((w) => <button key={w} aria-pressed={window === w} onClick={() => setWindow(w)}>{w}</button>)}</div>
+    {!t && read.failure === undefined ? <p role="status">Reading {window} activity…</p> : null}
+    {t ? <>
+      {t.fixture ? <p className="activity-warning">{t.fixture}</p> : null}
+      {retained ? <p className="activity-warning" role="status">Work source unavailable. Facts retained from {dateLabel(retained.generatedAt)}; not current activity. Positions use this attempt's labelled axis, and all coverage is unknown.</p> : null}
+      <div className="activity-summary"><ModeBadge mode={t.mode} /><span>Last actual work<small>{t.lastWorkAt ? dateLabel(t.lastWorkAt) : "Unknown — no attributable work observed"}</small></span><CrankBadge crank={t.crank} source={t.sources.crank} /><span>Observed actors in window<small>{t.actors.length ? t.actors.slice(0, 8).map((a) => `${a.actor} (${a.facts})`).join(", ") : "None observed — not proof of inactivity"}{t.actors.length > 8 ? ` · +${t.actors.length - 8} more` : ""}</small></span></div>
+      <p className="activity-caption">Projection {dateLabel(t.generatedAt)} · {t.coverage.state}{t.workCapped || t.coverage.capped ? " · capped / partial" : ""}</p>
+      <Sources sources={t.sources} />
+      <p id="timeline-legend">● Work · × Explicit failure · neutral background = observed quiet · hatched = unknown/unobserved. Silence is not a stall alarm.</p>
+      <div className="activity-axis" aria-label={`Real time axis from ${dateLabel(t.axis.from)} to now ${dateLabel(t.axis.to)}`}><time>{dateLabel(t.axis.from)}</time><time>{dateLabel(new Date((Date.parse(t.axis.from) + Date.parse(t.axis.to)) / 2).toISOString())}</time><time>Now · {dateLabel(t.axis.to)}</time></div>
+      <div className="activity-track" aria-describedby="timeline-legend" aria-label="Work timeline">
+        {coverageSegments(t.axis, t.coverage).map((s, i) => <span key={i} className={`activity-gap is-${s.state}`} style={{ left: `${s.left}%`, width: `${s.width}%` }} title={s.state === "quiet" ? "Observed interval: no additional work facts" : "Unknown / unobserved coverage"} />)}
+        {t.work.map((w, i) => { const x = position(w.at, t.axis); return x === undefined ? null : <button key={w.id} data-fact-id={w.id} className={`activity-marker ${w.outcome === "failed" ? "is-failed" : ""}`} style={{ left: `${x}%`, top: `${12 + (i % 3) * 46}px` }} aria-label={`${w.outcome === "failed" ? "Explicit failure" : "Work"}: ${w.kind}, ${w.actor}, ${dateLabel(w.at)}`} aria-pressed={selected === w.id} onClick={() => setSelected(w.id)}>{w.outcome === "failed" ? "×" : "●"}</button>; })}
+        <span className="activity-now" title={`Now at projection: ${t.axis.to}`} />
+      </div>
+      <div className="activity-metadata-track" aria-label="Presence metadata timeline (not work)">{t.metadata.map((m, i) => { const x = position(m.at, t.axis); return x === undefined ? null : <span key={i} style={{ left: `clamp(12px, ${x}%, calc(100% - 12px))` }} title={`${m.kind} · ${dateLabel(m.at)} (not work)`} aria-label={`${m.kind} at ${dateLabel(m.at)}, not work`}>◇</span>; })}</div>
+      <details className="activity-metadata"><summary>Presence / check metadata ({t.metadata.length}) — not work</summary><ul>{t.metadata.map((m, i) => <li key={i}>{dateLabel(m.at)} · {m.kind} · {m.detail}</li>)}</ul></details>
+      <div className="activity-detail" aria-live="polite">{fact ? <><h3>{fact.outcome === "failed" ? "Explicit failure" : "Work fact"}</h3><dl><dt>When</dt><dd>{dateLabel(fact.at)}</dd><dt>Who</dt><dd>{fact.actor}</dd><dt>Evidence source</dt><dd>{fact.type}</dd><dt>Attribution</dt><dd>{fact.basis}</dd><dt>Kind / outcome</dt><dd>{fact.kind} / {fact.outcome}</dd>{fact.taskKey ? <><dt>Work</dt><dd>{fact.taskKey}</dd></> : null}</dl></> : <p>{selected ? "Selected fact is outside this bounded window/read; no replacement was selected." : "Select a marker to inspect its timestamp, actor and evidence source."}</p>}</div>
+      <details><summary>All {t.work.length} retained work facts (keyboard list)</summary><ul>{t.work.map((w) => <li key={w.id}><button onClick={() => setSelected(w.id)}>{dateLabel(w.at)} · {w.actor} · {w.kind} · {w.outcome}</button></li>)}</ul></details>
+      <details><summary>Coverage and retention</summary><p>{t.coverage.detail ?? "Continuous observation is not proven."}</p><p>Queried from {dateLabel(t.coverage.queriedFrom)} · earliest collected {dateLabel(t.coverage.earliestCollectedAt)} · gap {dateLabel(t.coverage.historyGapAt)}</p><ul>{t.coverage.retention?.map((r, i) => <li key={i}>{r.types.join(", ")} retained from {dateLabel(r.from)}</li>)}</ul></details>
+      <nav aria-label="Project work links">{t.project.boardUrl ? <a href={t.project.boardUrl}>Project board</a> : null}{t.workLinks.slice(0, 12).map((l) => <a key={l.href} href={l.href}>{l.key ?? "Work item"}</a>)}</nav>
+    </> : null}
+  </section>;
+}

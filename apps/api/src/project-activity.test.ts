@@ -86,6 +86,24 @@ function setup(over: Partial<World> = {}) {
 
 const crankBinding = (name: string, over: Record<string, unknown> = {}) => ({ name, enabled: true, alive: true, ...over });
 
+test("registered GET retains quiet/no-PM canonical projects beyond activity union and dates outages", async () => {
+  const h = setup();
+  const body = await h.get("/api/modules/project-activity/registered");
+  assert.deepEqual(body.projects, [{ id: "alpha", name: "alpha" }, { id: "beta", name: "beta" }, { id: "gamma", name: "gamma" }]);
+  assert.equal(body.source.state, "ok");
+  assert.equal((await h.get("/api/modules/project-activity")).projects.length, 0);
+  assert.equal(JSON.stringify(body).includes("/repos"), false);
+  h.world.registryDown = "sensitive source failure"; h.clock.t += 6000;
+  const stale = await h.get("/api/modules/project-activity/registered");
+  assert.equal(stale.source.state, "stale"); assert.equal(stale.source.ageSeconds, 6);
+  assert.deepEqual(stale.projects, body.projects);
+  h.world.registryDown = undefined; h.clock.t += 6000;
+  assert.equal((await h.get("/api/modules/project-activity/registered")).source.state, "ok");
+  const timeline = await h.get("/api/modules/project-activity/alpha/timeline");
+  assert.deepEqual(timeline.crank, { open: false, bindings: 0 });
+  await h.app.close();
+});
+
 test("actual GET: the union is work-3d plus open Cranks, sorted by real work desc, unknown last, id tie-break; no PM required", async () => {
   const h = setup({
     rows: [
