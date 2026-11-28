@@ -30,6 +30,10 @@ run = "'{{config_root}}/.mise/scripts/deploy.sh' all"
 description = "Build @holocene/api, restart holocene-api.service, wait for /health"
 run = "'{{config_root}}/.mise/scripts/deploy.sh' api"
 
+[tasks."contract:bloodbank"]
+description = "HOLOC-70: prove Holocene's Send and answer projection against Bloodbank origin/main's real adapter (nothing publishes)"
+run = "'{{config_root}}/.mise/scripts/contract-bloodbank.sh'"
+
 [tasks."deploy:web"]
 description = "Restart holocene-web (it rebuilds on start) and wait for its healthcheck"
 run = "'{{config_root}}/.mise/scripts/deploy.sh' web"
