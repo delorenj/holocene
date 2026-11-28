@@ -197,6 +197,10 @@ export function resolveCrankPresence(
     const bySlugId = slugMatches[0]?.id;
     const byRootId = rootMatches[0]?.id;
     const id = bySlugId ?? byRootId;
+    if ((slug !== undefined && !bySlugId) || (binding.projectRoot !== undefined && !byRootId)) {
+      unbound.push({ name: binding.name, reason: id ? "supplied Crank identity does not match the canonical registry" : "no canonical PJangler project matches this binding" });
+      continue;
+    }
     if (bySlugId && byRootId && bySlugId !== byRootId) {
       unbound.push({ name: binding.name, reason: `contradictory identity: slug ${bySlugId} vs path ${byRootId}` });
       continue;
@@ -229,6 +233,8 @@ export type WorkFact = {
   actorAgent?: string;
   producer?: string;
   correlationId?: string;
+  threadId?: string;
+  childSessionId?: string;
   cwd?: string;
   pane?: string;
   session?: string;
@@ -244,6 +250,7 @@ export type WorkFact = {
   taskKey?: string;
   taskId?: string;
   routine?: boolean;
+  workPurpose?: boolean;
   scheduled?: boolean;
   noReply?: boolean;
 };
@@ -297,22 +304,28 @@ function outcomeOf(f: WorkFact): AttributedFact["outcome"] {
   return "other";
 }
 
-/** Session key for the causal join only; not the live-status fold's reassignment. */
+/** Native ids have meaning only inside a producer's actual conversation/session. */
 function sessionKey(f: WorkFact): string | undefined {
-  if (f.correlationId) return `${f.producer ?? f.cli ?? "agent"}:${f.correlationId}`;
-  if (f.session && f.pane !== undefined) return `${f.cli ?? "agent"}:zellij:${f.session}:${f.pane}`;
+  const source = f.producer ?? f.actorAgent ?? f.cli ?? "agent";
+  if (f.correlationId || f.threadId) return JSON.stringify([source, f.correlationId ?? f.threadId]);
+  if (f.session && f.pane !== undefined) return JSON.stringify([source, f.cli, f.session, f.pane]);
   return undefined;
 }
 
+function nativeScope(f: WorkFact): string | undefined {
+  const session = sessionKey(f);
+  return session ? JSON.stringify([session, f.threadId ?? f.correlationId ?? null]) : undefined;
+}
+
 function exactKeys(f: WorkFact): string[] {
+  const scope = nativeScope(f);
   return [
-    // Hermes tool envelopes use the session id as invocation_id: it is not an
-    // exact invocation anchor in that dialect.
-    f.invocationId && (f.invocationId !== f.correlationId || f.type.includes(".invocation.")) ? `i:${f.invocationId}` : undefined,
-    f.turnId ? `t:${f.turnId}` : undefined,
+    // Hermes tool envelopes use the session id as invocation_id. Do not equate
+    // all turns in that session with one project or purpose.
+    f.invocationId && (f.invocationId !== f.correlationId || f.childSessionId === f.invocationId) ? `i:${f.invocationId}` : undefined,
     f.commandId ? `i:${f.commandId}` : undefined,
-    f.toolId ? `tool:${f.toolId}` : undefined,
-    `e:${f.id}`
+    scope && f.turnId ? JSON.stringify(["turn", scope, f.turnId]) : undefined,
+    scope && f.toolId ? JSON.stringify(["tool", scope, f.toolId]) : undefined
   ].filter((k): k is string => !!k);
 }
 
@@ -340,32 +353,68 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });
   };
 
-  // Scope no-send/scheduled evidence to a turn, not the actor's entire history.
-  // Raw prompts/replies are never needed: the reader supplies only booleans.
-  const runByFact = new Map<string, string>();
-  const activeRuns = new Map<string, string>();
-  const routineRuns = new Set<string>(), unknownRuns = new Set<string>();
-  for (const { fact: f } of ordered) {
-    const session = sessionKey(f);
-    if (f.type.endsWith("turn.started") && session) activeRuns.set(session, f.turnId ?? f.id);
-    const run = f.turnId ?? (session ? activeRuns.get(session) : undefined) ?? f.id;
-    runByFact.set(f.id, run);
-    if (f.routine || (f.scheduled && f.noReply)) routineRuns.add(run);
-    else if (f.scheduled || f.noReply) unknownRuns.add(run);
-    if ((f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) && session) activeRuns.delete(session);
-  }
-
-  const direct = new Map<string, { id?: string; basis?: AttributedFact["basis"]; error?: string; cwd?: string }>();
+  // Purpose is a separate directed evidence graph: exact run peers share their
+  // classification; parent/causation edges carry it only toward descendants.
+  // Project anchors below never flow backward through this graph.
   const graph = new Map<string, Set<string>>();
-  const taintedKeys = new Map<string, number>();
-  const owners = new Map<string, Set<string>>();
-  const queue: Array<[string, string]> = [];
-  const addOwner = (key: string, id: string) => {
-    const ids = owners.get(key) ?? new Set<string>();
-    if (ids.has(id)) return;
-    ids.add(id); owners.set(key, ids); queue.push([key, id]);
+  const masks = new Map<string, number>();
+  const ROUTINE = 1, WORK = 2, SCHEDULED = 4, SILENT = 8;
+  const edge = (a: string, b: string) => {
+    const next = graph.get(a) ?? new Set<string>(); next.add(b); graph.set(a, next);
   };
+  const peer = (a: string, b: string) => { edge(a, b); edge(b, a); };
+  const activeRuns = new Map<string, string>();
+  const byId = new Map(ordered.map((item) => [item.fact.id, item]));
+  const childStarts = new Map<string, Array<{ id: string; ms: number }>>();
   for (const { fact: f, ms } of ordered) {
+    const node = `e:${f.id}`, scope = nativeScope(f);
+    const turn = scope && f.turnId ? JSON.stringify(["turn", scope, f.turnId]) : undefined;
+    if (f.type.endsWith("turn.started") && scope) activeRuns.set(scope, turn ?? node);
+    const run = turn ?? (scope ? activeRuns.get(scope) : undefined) ?? node;
+    peer(node, `run:${run}`);
+    for (const key of exactKeys(f)) peer(node, key);
+    if (f.parentInvocationId) edge(`i:${f.parentInvocationId}`, node);
+    const cause = f.causationId ? byId.get(f.causationId) : undefined;
+    // A new operator turn is not routine merely because its session envelope
+    // follows the previous turn's terminal. Exact command/parent links remain.
+    const followsPriorTurn = f.type.endsWith("turn.started") && cause?.fact.type.endsWith("turn.completed") && sessionKey(f) === sessionKey(cause.fact);
+    if (cause && cause.ms <= ms && !followsPriorTurn) edge(`e:${cause.fact.id}`, node);
+    masks.set(node, (f.routine ? ROUTINE : 0) | (f.workPurpose ? WORK : 0) | (f.scheduled ? SCHEDULED : 0) | (f.noReply ? SILENT : 0));
+    if (f.childSessionId && f.invocationId === f.childSessionId) {
+      const starts = childStarts.get(f.childSessionId) ?? []; starts.push({ id: f.id, ms }); childStarts.set(f.childSessionId, starts);
+    }
+    if ((f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) && scope) activeRuns.delete(scope);
+  }
+  // Hermes subagent_start explicitly names the child session. Its first run
+  // inherits the parent's purpose even though child tools use a new correlation
+  // id as invocation_id. A later turn in that reused session is not a child run.
+  const childEnded = new Set<string>();
+  for (const { fact: f, ms } of ordered) {
+    const starts = f.correlationId ? childStarts.get(f.correlationId) : undefined;
+    let start: { id: string; ms: number } | undefined;
+    for (let i = (starts?.length ?? 0) - 1; i >= 0; i--) if (starts![i].ms <= ms) { start = starts![i]; break; }
+    if (!start || childEnded.has(start.id) || ms - start.ms > 2 * 60 * 60 * 1000) continue;
+    edge(`e:${start.id}`, `e:${f.id}`);
+    if (f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) childEnded.add(start.id);
+  }
+  const purposeQueue = [...masks.entries()].filter(([, mask]) => mask !== 0);
+  for (let i = 0; i < purposeQueue.length; i++) {
+    const [key] = purposeQueue[i], mask = masks.get(key)!;
+    for (const next of graph.get(key) ?? []) {
+      const prior = masks.get(next) ?? 0, combined = prior | mask;
+      if (prior !== combined) { masks.set(next, combined); purposeQueue.push([next, combined]); }
+    }
+  }
+  const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
+    const mask = masks.get(`e:${f.id}`) ?? 0;
+    if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";
+    if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
+    return "work";
+  };
+
+  type Anchor = { id?: string; basis?: AttributedFact["basis"]; error?: string; cwd?: string };
+  const direct = new Map<string, Anchor>();
+  for (const { fact: f } of ordered) {
     const cwd = f.cwd === undefined ? undefined : canonicalPath(f.cwd);
     let id: string | undefined, basis: AttributedFact["basis"] | undefined, error: string | undefined;
     if (cwd !== undefined) {
@@ -384,75 +433,82 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     }
     if (f.identityConflict) error = "contradictory canonical project identities";
     direct.set(f.id, { id: error ? undefined : id, basis, error, cwd });
-    if (error || routineRuns.has(runByFact.get(f.id)!) || unknownRuns.has(runByFact.get(f.id)!)) {
-      for (const key of exactKeys(f)) taintedKeys.set(key, Math.min(taintedKeys.get(key) ?? ms, ms));
-      continue;
-    }
-    const keys = exactKeys(f);
-    if (!id) {
-      // Parent/cause links flow into a pathless child's own identities so its
-      // later completions/descendants can use the same verified anchor.
-      const causes = [f.causationId ? `e:${f.causationId}` : undefined, f.parentInvocationId ? `i:${f.parentInvocationId}` : undefined];
-      for (const cause of causes) if (cause) {
-        const edges = graph.get(cause) ?? new Set<string>();
-        for (const key of keys) edges.add(key);
-        graph.set(cause, edges);
-      }
-    }
-    for (const key of keys) {
-      const edges = graph.get(key) ?? new Set<string>();
-      for (const other of keys) if (other !== key) edges.add(other);
-      graph.set(key, edges);
-      if (id) addOwner(key, id);
-    }
   }
-  // Linear graph propagation, capped at two distinct owners per key: anything
-  // beyond one is ambiguous, never an arbitrary winner.
-  for (let i = 0; i < queue.length; i++) {
-    const [key, id] = queue[i];
-    for (const next of graph.get(key) ?? []) if ((owners.get(next)?.size ?? 0) < 2) addOwner(next, id);
-  }
-  const taintQueue = [...taintedKeys.entries()];
-  for (let i = 0; i < taintQueue.length; i++) {
-    const [key, at] = taintQueue[i];
-    for (const next of graph.get(key) ?? []) if ((taintedKeys.get(next) ?? Infinity) > at) {
-      taintedKeys.set(next, at); taintQueue.push([next, at]);
-    }
-  }
-  const sessionOwner = new Map<string, { id: string; at: number }>();
+
+  // Immutable per-fact anchors plus timestamped key histories. Prefixes retain
+  // at most two owners (ambiguity) and a failed-anchor bit. Equal-time direct
+  // context supports the gateway's turn-before-invocation quartet; later repo
+  // changes cannot rewrite an earlier fact or its precise event cause.
+  type Owners = { ids: string[]; blocked: boolean };
+  const merge = (a: Owners, b: Owners): Owners => ({ ids: [...new Set([...a.ids, ...b.ids])].slice(0, 2), blocked: a.blocked || b.blocked });
+  const empty = (): Owners => ({ ids: [], blocked: false });
+  const histories = new Map<string, Array<Owners & { ms: number }>>();
   for (const { fact: f, ms } of ordered) {
     const d = direct.get(f.id)!;
-    const session = sessionKey(f);
-    const run = runByFact.get(f.id)!;
+    if ((!d.id && !d.error) || purpose(f) !== "work") continue;
+    for (const key of exactKeys(f)) {
+      const history = histories.get(key) ?? [];
+      const state = merge(history.at(-1) ?? empty(), { ids: d.id ? [d.id] : [], blocked: !!d.error });
+      history.push({ ...state, ms }); histories.set(key, history);
+    }
+  }
+  const atTime = (key: string, ms: number): Owners => {
+    const h = histories.get(key) ?? [];
+    let lo = 0, hi = h.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (h[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+    return lo ? h[lo - 1] : empty();
+  };
+  const resolved = new Map<string, Anchor>();
+  const derived = new Map<string, Owners>();
+  const sessionOwner = new Map<string, { id: string; at: number }>();
+  const resolving = new Set<string>();
+  const resolve = (f: WorkFact, ms: number, depth = 0): Anchor => {
+    const cached = resolved.get(f.id); if (cached) return cached;
+    if (depth >= 128) return { error: "causal chain exceeds bounded evidence depth" };
+    const d = direct.get(f.id)!;
+    if (d.id || d.error) return d;
+    if (resolving.has(f.id)) return { error: "cyclic causal anchors" };
+    resolving.add(f.id);
+    let result: Anchor | undefined;
+    const cause = f.causationId ? byId.get(f.causationId) : undefined;
+    if (cause && cause.ms <= ms && purpose(cause.fact) === "work") {
+      const anchor = resolve(cause.fact, cause.ms, depth + 1);
+      if (anchor.id) result = { id: anchor.id, basis: "causal" };
+      else result = { error: anchor.error ?? "no verified path and no causal session join" };
+    }
+    if (!result) {
+      const keys = [...exactKeys(f), ...(f.parentInvocationId ? [`i:${f.parentInvocationId}`] : [])];
+      let owners = empty();
+      for (const key of keys) owners = merge(owners, merge(atTime(key, ms), derived.get(key) ?? empty()));
+      if (owners.blocked) result = { error: "causal anchor has unknown or contradictory evidence" };
+      else if (owners.ids.length > 1) result = { error: "ambiguous causal anchors" };
+      else if (owners.ids.length === 1) result = { id: owners.ids[0], basis: "causal" };
+    }
+    resolving.delete(f.id);
+    return result ?? {};
+  };
+  for (const { fact: f, ms } of ordered) {
+    const d = direct.get(f.id)!, session = sessionKey(f);
     if ((f.type.endsWith("session.started") || f.type.endsWith("session.ended")) && session) sessionOwner.delete(session);
     if (f.type.endsWith("session.ended")) continue;
-    if (d.error) { if (session) sessionOwner.delete(session); flag(f, d.error); continue; }
-    if (routineRuns.has(run)) { ignoredRoutine++; if (session) sessionOwner.delete(session); continue; }
-    if (unknownRuns.has(run)) { unknownPurpose++; if (session) sessionOwner.delete(session); continue; }
-    let id = d.id, basis = d.basis;
-    if (!id) {
-      if (exactKeys(f).some((k) => (taintedKeys.get(k) ?? Infinity) <= ms)) {
-        if (session) sessionOwner.delete(session);
-        flag(f, "causal anchor has unknown or contradictory evidence"); continue;
-      }
-      const ids = new Set(exactKeys(f).flatMap((k) => [...(owners.get(k) ?? [])]));
-      if (ids.size > 1) { if (session) sessionOwner.delete(session); flag(f, "ambiguous causal anchors"); continue; }
-      if (ids.size === 1) { id = [...ids][0]; basis = "causal"; }
-      else if (f.parentInvocationId) {
-        const parent = owners.get(`i:${f.parentInvocationId}`);
-        if (parent?.size === 1 && (taintedKeys.get(`i:${f.parentInvocationId}`) ?? Infinity) > ms) { id = [...parent][0]; basis = "causal"; }
-      }
-      // An explicit unresolved cause must never silently fall back to a newer
-      // session cwd. Pathless session-only facts have bounded continuity.
-      const explicit = !!(f.invocationId || f.parentInvocationId || f.causationId || f.commandId || f.turnId || f.toolId);
-      const prior = session ? sessionOwner.get(session) : undefined;
-      if (!id && !explicit && prior && ms - prior.at <= 2 * 60 * 60 * 1000) { id = prior.id; basis = "causal"; }
+    if (purpose(f) !== "work") {
+      if (purpose(f) === "routine") ignoredRoutine++; else unknownPurpose++;
+      if (session) sessionOwner.delete(session);
+      continue;
     }
-    if (!id || !basis) { flag(f, "no verified path and no causal session join"); continue; }
+    let anchor = resolve(f, ms);
+    const explicit = !!(f.invocationId || f.parentInvocationId || f.causationId || f.commandId || f.turnId || f.toolId);
+    const prior = session ? sessionOwner.get(session) : undefined;
+    if (!anchor.id && !anchor.error && !explicit && prior && ms - prior.at <= 2 * 60 * 60 * 1000) anchor = { id: prior.id, basis: "causal" };
+    resolved.set(f.id, anchor);
+    if (!anchor.id || !anchor.basis) {
+      if (session) sessionOwner.delete(session);
+      flag(f, anchor.error ?? "no verified path and no causal session join"); continue;
+    }
+    const { id, basis } = anchor;
+    if (!d.id) for (const key of exactKeys(f)) derived.set(key, merge(derived.get(key) ?? empty(), { ids: [id], blocked: false }));
     if (session && d.id) sessionOwner.set(session, { id, at: ms });
-    if (f.type.endsWith("session.ended") && session) sessionOwner.delete(session);
-    if (f.type.includes(".session.")) continue; // presence/lifecycle evidence is not actual project work
-    if (ms < fromMs) continue;
+    if (f.type.includes(".session.") || ms < fromMs) continue;
     const entry = byProject.get(id) ?? { facts: [], lastWorkAtMs: 0, bases: new Set<AttributedFact["basis"]>() };
     entry.facts.push({ id: f.id, at: new Date(ms).toISOString(), atMs: ms, type: f.type, kind: kindOf(f.type), outcome: outcomeOf(f), actor: actorOf(f), basis,
       ...(d.cwd ? { cwd: d.cwd } : {}), ...(f.taskKey ? { taskKey: f.taskKey } : {}), ...(f.taskId ? { taskId: f.taskId } : {}) });

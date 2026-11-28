@@ -14,8 +14,8 @@ export type ActivityRow = {
   cursor: number; id: string; type: string; collectedAt: string; time?: string; cli?: string; actorType?: string;
   actorAgent?: string; producer?: string; correlationId?: string; cwd?: string; pane?: string; session?: string; outcome?: string;
   invocationId?: string; parentInvocationId?: string; toolId?: string;
-  projectId?: string; turnId?: string; commandId?: string; causationId?: string;
-  taskKey?: string; taskId?: string; routine?: boolean; scheduled?: boolean; noReply?: boolean; identityConflict?: boolean;
+  projectId?: string; turnId?: string; commandId?: string; causationId?: string; threadId?: string; childSessionId?: string;
+  taskKey?: string; taskId?: string; routine?: boolean; workPurpose?: boolean; scheduled?: boolean; noReply?: boolean; identityConflict?: boolean;
 };
 export type HookReceiptRef = { invocationId: string; cli: string; native: string; status: string; publishStatus?: string };
 export type StoreChange = { cursor: number; kind: "event" | "receipt" | "snapshot"; invocation_id?: string };
@@ -251,11 +251,14 @@ export class EventStore {
         coalesce(json_extract(envelope,'$.data.context.repo'),json_extract(envelope,'$.data.repo')) AS project_id,
         (json_extract(envelope,'$.data.context.repo') IS NOT NULL AND json_extract(envelope,'$.data.repo') IS NOT NULL AND json_extract(envelope,'$.data.context.repo') != json_extract(envelope,'$.data.repo')) AS identity_conflict,
         json_extract(envelope,'$.data.turn_id') AS turn_id,
+        json_extract(envelope,'$.data.thread_id') AS thread_id,
+        coalesce(json_extract(envelope,'$.data.payload.child_session_id'),json_extract(envelope,'$.data.payload.extra.child_session_id')) AS child_session_id,
         json_extract(envelope,'$.data.command_id') AS command_id,
         json_extract(envelope,'$.causationid') AS cause_id,
         coalesce(json_extract(envelope,'$.data.context.ticket_key'),json_extract(envelope,'$.data.ticket_key')) AS task_key,
-        coalesce(json_extract(envelope,'$.data.task_id'),json_extract(envelope,'$.data.ticket_id')) AS task_id,
+        coalesce(json_extract(envelope,'$.data.context.ticket_id'),json_extract(envelope,'$.data.context.task_id'),json_extract(envelope,'$.data.task_id'),json_extract(envelope,'$.data.ticket_id')) AS task_id,
         coalesce(json_extract(envelope,'$.data.purpose'),json_extract(envelope,'$.data.context.reason'),json_extract(envelope,'$.data.payload.purpose'),json_extract(envelope,'$.data.payload.extra.purpose')) IN ('health-check','health-probe','crank-check','no-send','idle-check','registry-refresh','monitoring') AS routine,
+        coalesce(json_extract(envelope,'$.data.purpose'),json_extract(envelope,'$.data.context.reason'),json_extract(envelope,'$.data.payload.purpose'),json_extract(envelope,'$.data.payload.extra.purpose')) IN ('ticket-delegation') AS work_purpose,
         coalesce(json_extract(envelope,'$.data.platform'),json_extract(envelope,'$.data.payload.platform'),json_extract(envelope,'$.data.payload.extra.platform')) = 'cron' AS scheduled,
         coalesce(json_extract(envelope,'$.data.reply_text'), '') = 'NO_REPLY' AS no_reply` : ""}
       FROM events WHERE cursor>? AND type IN (${placeholders}) ORDER BY cursor DESC LIMIT ?`)
@@ -279,12 +282,14 @@ export class EventStore {
         ...(projectEvidence ? {
           identityConflict: row.identity_conflict === 1,
           projectId: typeof row.project_id === "string" ? row.project_id : undefined,
+          threadId: typeof row.thread_id === "string" ? row.thread_id : undefined,
+          childSessionId: typeof row.child_session_id === "string" ? row.child_session_id : undefined,
           turnId: typeof row.turn_id === "string" ? row.turn_id : undefined,
           commandId: typeof row.command_id === "string" ? row.command_id : undefined,
           causationId: typeof row.cause_id === "string" ? row.cause_id : undefined,
           taskKey: typeof row.task_key === "string" && /^[A-Z][A-Z0-9]*-[0-9]+$/.test(row.task_key) ? row.task_key : undefined,
           taskId: typeof row.task_id === "string" && /^(?:[A-Z][A-Z0-9]*-[0-9]+|[a-f0-9-]{36})$/.test(row.task_id) ? row.task_id : undefined,
-          routine: row.routine === 1, scheduled: row.scheduled === 1, noReply: row.no_reply === 1
+          routine: row.routine === 1, workPurpose: row.work_purpose === 1, scheduled: row.scheduled === 1, noReply: row.no_reply === 1
         } : {}),
       }));
   }

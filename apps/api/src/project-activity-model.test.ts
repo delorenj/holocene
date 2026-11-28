@@ -318,9 +318,9 @@ test("timeline: capped and retention-edge coverage is reported, never empty-quie
 test("review causal identity: exact parent/tool/cause joins, ambiguity and tainted anchors fail closed", () => {
   const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
   const result = attributeWorkFacts([
-    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "a", toolId: "tool", at: "2026-11-28T09:00:00Z" }),
+    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "a", toolId: "tool", correlationId: "tool-session", at: "2026-11-28T09:00:00Z" }),
     fact({ id: "child", parentInvocationId: "a", at: "2026-11-28T09:01:00Z" }),
-    fact({ id: "tool-result", toolId: "tool", at: "2026-11-28T09:02:00Z" }),
+    fact({ id: "tool-result", toolId: "tool", correlationId: "tool-session", at: "2026-11-28T09:02:00Z" }),
     fact({ id: "caused", causationId: "anchor", at: "2026-11-28T09:03:00Z" }),
     fact({ id: "bad-path", cwd: "/unknown", invocationId: "a", at: "2026-11-28T09:04:00Z" }),
     fact({ id: "tainted", invocationId: "a", at: "2026-11-28T09:05:00Z" }),
@@ -336,9 +336,9 @@ test("review causal identity: exact parent/tool/cause joins, ambiguity and taint
     assert.ok(![...result.byProject.values()].some((p) => p.facts.some((f) => f.id === id)), id);
   }
   const safe = attributeWorkFacts([
-    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "safe", toolId: "safe-tool" }),
+    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "safe", toolId: "safe-tool", correlationId: "tool-session" }),
     fact({ id: "child", parentInvocationId: "safe", at: "2026-11-28T10:01:00Z" }),
-    fact({ id: "tool-result", toolId: "safe-tool", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "tool-result", toolId: "safe-tool", correlationId: "tool-session", at: "2026-11-28T10:02:00Z" }),
     fact({ id: "cause", causationId: "anchor", at: "2026-11-28T10:03:00Z" })
   ], projects, NOW);
   assert.deepEqual(safe.byProject.get("alpha")!.facts.map((f) => f.id), ["anchor", "child", "tool-result", "cause"]);
@@ -378,4 +378,93 @@ test("review session continuity expires instead of borrowing an arbitrarily old 
 test("window vocabulary is exactly 1h, 24h and 3d", () => {
   assert.ok(isTimelineWindow("1h") && isTimelineWindow("24h") && isTimelineWindow("3d"));
   for (const bad of ["", "1d", "24", "3h", "7d", "1H", " 24h"]) assert.ok(!isTimelineWindow(bad), bad);
+});
+
+test("rereview R1: native turn/tool identities require producer, real session and thread scope", () => {
+  const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
+  for (const key of ["turnId", "toolId"] as const) {
+    for (const boundary of ["session", "producer", "thread", "absent"] as const) {
+      const base = { producer: "hermes-agent:director", correlationId: "session-a", threadId: "thread-a", [key]: "native-0" };
+      const other = boundary === "session" ? { ...base, correlationId: "session-b" }
+        : boundary === "producer" ? { ...base, producer: "hermes-agent:other" }
+        : boundary === "thread" ? { ...base, threadId: "thread-b" }
+        : { [key]: "native-0" };
+      const result = attributeWorkFacts([
+        fact({ id: "anchor", ...base, cwd: "/repos/alpha" }),
+        fact({ id: "unrelated", ...other, at: "2026-11-28T10:01:00Z" })
+      ], projects, NOW);
+      assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["anchor"], `${key}/${boundary}`);
+      assert.equal(result.unattributed.total, 1, `${key}/${boundary}`);
+      const routine = attributeWorkFacts([
+        fact({ id: "routine", ...base, cwd: "/repos/beta", routine: true }),
+        fact({ id: "work", ...other, cwd: "/repos/alpha", workPurpose: true, at: "2026-11-28T10:01:00Z" })
+      ], projects, NOW);
+      assert.deepEqual(routine.byProject.get("alpha")!.facts.map((f) => f.id), ["work"], `${key}/${boundary}/purpose`);
+      assert.equal(routine.ignoredRoutine, 1);
+    }
+  }
+});
+
+test("rereview SPEC R1: purpose propagates across exact invocation, parent and cause even with direct project anchors", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  for (const classification of [{ routine: true }, { scheduled: true }, { scheduled: true, workPurpose: true }]) {
+    const result = attributeWorkFacts([
+      fact({ id: "root", type: "bloodbank.agent.invocation.started", invocationId: "check", cwd: "/repos/alpha", ...classification }),
+      fact({ id: "parent-child", parentInvocationId: "check", cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+      fact({ id: "caused-child", causationId: "root", projectId: "alpha", at: "2026-11-28T10:02:00Z" }),
+      fact({ id: "terminal", type: "bloodbank.agent.invocation.completed", invocationId: "check", projectId: "alpha", at: "2026-11-28T10:03:00Z" })
+    ], projects, NOW);
+    if ("workPurpose" in classification) assert.equal(result.byProject.get("alpha")!.facts.length, 4);
+    else assert.equal(result.byProject.size, 0);
+    assert.equal(result.ignoredRoutine, "routine" in classification ? 4 : 0);
+    assert.equal(result.unknownPurpose, !("routine" in classification) && !("workPurpose" in classification) ? 4 : 0);
+  }
+});
+
+test("rereview R3: explicit child session inherits parent purpose, not every later turn in that session", () => {
+  const result = attributeWorkFacts([
+    fact({ id: "monitor", type: "bloodbank.conversation.turn.started", correlationId: "parent", turnId: "check", routine: true, cwd: "/repos/alpha" }),
+    fact({ id: "child-start", type: "bloodbank.agent.invocation.started", correlationId: "parent", invocationId: "child", parentInvocationId: "parent", childSessionId: "child", cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "child-tool", type: "bloodbank.agent.tool.completed", correlationId: "child", invocationId: "child", cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "child-end", type: "bloodbank.conversation.turn.completed", correlationId: "child", turnId: "first", cwd: "/repos/alpha", at: "2026-11-28T10:03:00Z" }),
+    fact({ id: "child-return", type: "bloodbank.agent.invocation.completed", correlationId: "child", invocationId: "child", causationId: "child-end", cwd: "/repos/alpha", at: "2026-11-28T10:03:30Z" }),
+    fact({ id: "parent-end", type: "bloodbank.conversation.turn.completed", correlationId: "parent", turnId: "check", cwd: "/repos/alpha", at: "2026-11-28T10:04:00Z" }),
+    fact({ id: "new-start", type: "bloodbank.conversation.turn.started", correlationId: "child", turnId: "second", causationId: "child-end", workPurpose: true, cwd: "/repos/alpha", at: "2026-11-28T10:05:00Z" }),
+    fact({ id: "new-tool", type: "bloodbank.agent.tool.completed", correlationId: "child", invocationId: "child", cwd: "/repos/alpha", at: "2026-11-28T10:06:00Z" }),
+    fact({ id: "new-end", type: "bloodbank.conversation.turn.completed", correlationId: "child", turnId: "second", cwd: "/repos/alpha", at: "2026-11-28T10:07:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.equal(result.ignoredRoutine, 6);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["new-start", "new-tool", "new-end"]);
+});
+
+test("rereview R5: immutable event causes preserve earlier cross-repo history; only future unqualified borrowing becomes ambiguous", () => {
+  const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
+  const earlier = [
+    fact({ id: "a", invocationId: "same", cwd: "/repos/alpha", at: "2026-11-28T09:00:00Z" }),
+    fact({ id: "a-tool", invocationId: "same", causationId: "a", at: "2026-11-28T09:01:00Z" })
+  ];
+  const before = attributeWorkFacts(earlier, projects, NOW);
+  const after = attributeWorkFacts([
+    ...earlier,
+    fact({ id: "b", invocationId: "same", causationId: "a-tool", cwd: "/repos/beta", at: "2026-11-28T09:05:00Z" }),
+    fact({ id: "b-tool", invocationId: "same", causationId: "b", at: "2026-11-28T09:06:00Z" }),
+    fact({ id: "ambiguous", invocationId: "same", at: "2026-11-28T09:07:00Z" }),
+    fact({ id: "precise-old-cause", invocationId: "same", causationId: "a-tool", at: "2026-11-28T09:08:00Z" })
+  ].reverse(), projects, NOW);
+  assert.deepEqual(after.byProject.get("alpha")!.facts.slice(0, 2), before.byProject.get("alpha")!.facts);
+  assert.deepEqual(after.byProject.get("beta")!.facts.map((f) => f.id), ["b", "b-tool"]);
+  assert.equal(after.byProject.get("alpha")!.facts.at(-1)!.id, "precise-old-cause");
+  assert.equal(after.unattributed.total, 1);
+  assert.match(after.unattributed.sample[0].reason, /ambiguous/);
+});
+
+test("rereview A3: supplied unknown Crank slug or root cannot silently borrow its matching other field", () => {
+  const result = resolveCrankPresence([
+    { name: "bad-slug", enabled: true, alive: true, projectSlug: "unknown", projectRoot: "/repos/alpha" },
+    { name: "bad-root", enabled: true, alive: true, projectSlug: "alpha", projectRoot: "/not-registered" },
+    { name: "root-only", enabled: true, alive: true, projectRoot: "/repos/alpha" }
+  ], [project("alpha", "/repos/alpha")]);
+  assert.equal(result.unbound.length, 2);
+  assert.ok(result.unbound.every((b) => b.reason.includes("does not match")));
+  assert.equal(result.byProject.get("alpha")!.bindings, 1);
 });

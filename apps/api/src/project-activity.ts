@@ -132,9 +132,9 @@ function toWorkFact(row: StoreActivityRow): WorkFact {
     actorAgent: row.actorAgent, producer: row.producer, correlationId: row.correlationId,
     cwd: row.cwd, pane: row.pane, session: row.session, outcome: row.outcome,
     invocationId: row.invocationId, parentInvocationId: row.parentInvocationId, toolId: row.toolId,
-    turnId: row.turnId, commandId: row.commandId, causationId: row.causationId,
+    turnId: row.turnId, threadId: row.threadId, childSessionId: row.childSessionId, commandId: row.commandId, causationId: row.causationId,
     projectId: row.projectId, identityConflict: row.identityConflict, taskKey: row.taskKey, taskId: row.taskId,
-    routine: row.routine, scheduled: row.scheduled, noReply: row.noReply
+    routine: row.routine, workPurpose: row.workPurpose, scheduled: row.scheduled, noReply: row.noReply
   };
 }
 

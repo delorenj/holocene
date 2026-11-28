@@ -656,3 +656,109 @@ test("review Q10/F9: dot segments normalize to registry roots; lossless registry
   const down = realHarness(unavailable, { projects: async () => ({ projects: [], down: "private" }) });
   assert.equal((await down.response("/api/modules/project-activity/alpha/timeline")).statusCode, 503); await down.app.close(); unavailable.close();
 });
+
+// Fields follow the validated gateway quartet preserved by the independent
+// re-review. Private bodies stay fixture data, never classification evidence.
+function gatewayFacts(n: string, repo?: string, reason?: string, ticket?: string) {
+  const common = { command_id: `command-${n}`, turn_id: "turn:0", thread_id: `thread-${n}` };
+  const context = { ...(repo ? { repo } : {}), ...(reason ? { reason } : {}), ...(ticket ? { ticket_id: ticket, ticket_key: "A-12" } : {}) };
+  const base = { producer: "hermes-agent:worker", correlationid: `session-${n}` };
+  return [
+    { ...base, id: `${n}-turn-start`, type: "bloodbank.conversation.turn.started", time: "2026-11-28T11:00:00Z", data: { ...common, prompt_text: "PRIVATE_PROMPT" } },
+    { ...base, id: `${n}-start`, type: "bloodbank.agent.invocation.started", time: "2026-11-28T11:00:00Z", causationid: `${n}-turn-start`, data: { ...common, invocation_id: `invocation-${n}`, context } },
+    { ...base, id: `${n}-end`, type: "bloodbank.agent.invocation.completed", time: "2026-11-28T11:10:00Z", causationid: `${n}-start`, data: { ...common, invocation_id: `invocation-${n}`, context } },
+    { ...base, id: `${n}-turn-end`, type: "bloodbank.conversation.turn.completed", time: "2026-11-28T11:10:00Z", causationid: `${n}-end`, data: common }
+  ];
+}
+
+test("rereview actual GET R1: equal native turn ids in independent sessions neither borrow ownership nor erase genuine work", async () => {
+  for (const monitoring of [false, true]) {
+    const s = new EventStore(":memory:");
+    for (const e of [...gatewayFacts("a", "alpha", "ticket-delegation"), ...gatewayFacts("b", monitoring ? "beta" : undefined, monitoring ? "health-check" : undefined)]) seed(s, e);
+    const h = realHarness(s);
+    try {
+      const list = await h.get(), alpha = await h.get("/api/modules/project-activity/alpha/timeline");
+      assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["alpha"]);
+      assert.equal(alpha.work.length, 4);
+      assert.ok(alpha.work.every((f: { id: string }) => f.id.startsWith("a-")));
+      assert.equal(list.coverage.unattributed.total, monitoring ? 0 : 4);
+      assert.equal(list.coverage.ignoredRoutine, monitoring ? 4 : 0);
+    } finally { await h.app.close(); s.close(); }
+  }
+});
+
+test("rereview actual GET SPEC R1: explicit health purpose follows invocation, parent and event cause despite direct anchors", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "check", type: "bloodbank.agent.invocation.started", time: "2026-11-28T11:00:00Z", data: { working_directory: "/repos/alpha", invocation_id: "check", purpose: "health-check" } });
+  seed(s, { id: "child", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:01:00Z", data: { working_directory: "/repos/alpha", parent_invocation_id: "check", tool_call_id: "tool" } });
+  seed(s, { id: "end", type: "bloodbank.agent.invocation.completed", time: "2026-11-28T11:02:00Z", causationid: "check", data: { context: { repo: "alpha" }, invocation_id: "check" } });
+  const h = realHarness(s);
+  try {
+    assert.deepEqual((await h.get()).projects, []);
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(t.work, []); assert.equal(t.lastWorkAt, null); assert.equal(t.coverage.ignoredRoutine, 3);
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("rereview actual GET R2/R3: positive scheduled purpose survives; routine child session and unknown schedule remain excluded", async () => {
+  for (const purpose of ["ticket-delegation", "monitoring", undefined, "PRIVATE_NOT_A_PURPOSE"]) {
+    const s = new EventStore(":memory:");
+    seed(s, { id: "parent", type: "bloodbank.conversation.turn.started", time: "2026-11-28T11:00:00Z", correlationid: "parent", data: { thread_id: "parent", turn_id: "turn:0", working_directory: "/repos/alpha", payload: { platform: "cron", purpose, user_message: "PRIVATE_BODY" } } });
+    seed(s, { id: "spawn", type: "bloodbank.agent.invocation.started", time: "2026-11-28T11:01:00Z", correlationid: "parent", causationid: "parent", data: { invocation_id: "child", parent_invocation_id: "parent", working_directory: "/repos/alpha", payload: { child_session_id: "child" } } });
+    seed(s, { id: "tool", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:02:00Z", correlationid: "child", data: { invocation_id: "child", tool_call_id: "tool:0", working_directory: "/repos/alpha", result: "PRIVATE_RESULT" } });
+    seed(s, { id: "parent-end", type: "bloodbank.conversation.turn.completed", time: "2026-11-28T11:03:00Z", correlationid: "parent", data: { thread_id: "parent", turn_id: "turn:0", working_directory: "/repos/alpha", reply_text: "PRIVATE_REPLY" } });
+    const h = realHarness(s);
+    try {
+      const t = await h.get("/api/modules/project-activity/alpha/timeline");
+      assert.equal(t.work.length, purpose === "ticket-delegation" ? 4 : 0, String(purpose));
+      assert.equal(t.coverage.ignoredRoutine, purpose === "monitoring" ? 4 : 0);
+      assert.equal(t.coverage.unknownPurpose, purpose === "monitoring" || purpose === "ticket-delegation" ? 0 : 4);
+      assert.ok(!JSON.stringify(t).includes("PRIVATE"));
+      const legacy = s.activity(0, ["bloodbank.conversation.turn.started"])[0];
+      for (const key of ["threadId", "childSessionId", "workPurpose", "taskId"]) assert.ok(!(key in legacy), key);
+    } finally { await h.app.close(); s.close(); }
+  }
+});
+
+test("rereview actual GET R4: gateway nested context ticket id forms a registry-owned work link", async () => {
+  const s = new EventStore(":memory:");
+  const ticket = "11111111-1111-4111-8111-111111111112";
+  for (const e of gatewayFacts("ticket", "alpha", "ticket-delegation", ticket)) seed(s, e);
+  const h = realHarness(s, { boardUrl: () => "https://plane.example/33god/projects/board/issues/" });
+  try {
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.equal(t.work.length, 4);
+    assert.deepEqual(t.workLinks, [{ key: "A-12", href: `https://plane.example/33god/projects/board/issues/${ticket}/` }]);
+    assert.ok(!JSON.stringify(t).includes("PRIVATE"));
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("rereview actual GET R5: adding later beta work preserves alpha's precise earlier cause and last work", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "a-direct", type: "bloodbank.agent.invocation.started", time: "2026-11-28T09:00:00Z", data: { invocation_id: "same", working_directory: "/repos/alpha" } });
+  seed(s, { id: "early-pathless", type: "bloodbank.agent.tool.completed", time: "2026-11-28T09:01:00Z", causationid: "a-direct", data: { invocation_id: "same" } });
+  const h = realHarness(s);
+  try {
+    const before = await h.get("/api/modules/project-activity/alpha/timeline");
+    seed(s, { id: "later-beta", type: "bloodbank.agent.tool.completed", time: "2026-11-28T09:05:00Z", causationid: "early-pathless", data: { invocation_id: "same", working_directory: "/repos/beta" } });
+    h.clock.t += 6000;
+    const after = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(after.work, before.work);
+    assert.equal(after.lastWorkAt, "2026-11-28T09:01:00.000Z");
+    assert.deepEqual((await h.get("/api/modules/project-activity/beta/timeline")).work.map((f: { id: string }) => f.id), ["later-beta"]);
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("rereview actual GET A3: unknown supplied Crank identity is diagnosed even when its other field resolves", async () => {
+  const s = new EventStore(":memory:");
+  const h = realHarness(s, { crank: async () => JSON.stringify([
+    crankBinding("bad-slug", { projectSlug: "unknown", projectRoot: "/repos/alpha" }),
+    crankBinding("bad-root", { projectSlug: "beta", projectRoot: "/outside" })
+  ]) });
+  try {
+    const list = await h.get();
+    assert.deepEqual(list.projects, []);
+    assert.equal(list.unbound.filter((u: { source: string }) => u.source === "crank").length, 2);
+    assert.equal((await h.get("/api/modules/project-activity/alpha/timeline")).metadata.length, 0);
+  } finally { await h.app.close(); s.close(); }
+});
