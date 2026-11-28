@@ -16,7 +16,7 @@ import {
 
 // The Genesis tab. Reads every bloodbank.genesis.* fact from the shared collection (a type-prefix range, so a new
 // Genesis event type shows up without a code change) and projects it into "Needs you" plus a timeline. Three actions
-// reach Genesis's operator API server-side with the operator token (1Password, read per process and cached in
+// reach Genesis's operator API server-side with the operator token (DeLoSecrets, read per process and cached in
 // memory; the browser never holds it): reply to a client through their assistant, refresh a client's proposals,
 // and acknowledge an alert. Only the client's own session can approve or decline an approval, so nothing here can.
 
@@ -53,7 +53,7 @@ export class GenesisOperatorClient {
   async call(method: "GET" | "POST", path: string, payload?: unknown): Promise<Sent> {
     for (let attempt = 0; attempt < 2; attempt++) {
       this.token ??= await this.deps.secrets(this.deps.tokenRef);
-      if (!this.token) return { ok: false, status: 503, error: "The Genesis operator token could not be read from 1Password." };
+      if (!this.token) return { ok: false, status: 503, error: "The Genesis operator token could not be read from DeLoSecrets." };
       let response: Response;
       try {
         response = await this.deps.http(`${this.deps.baseUrl}${path}`, {

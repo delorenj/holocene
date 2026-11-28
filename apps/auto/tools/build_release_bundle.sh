@@ -9,7 +9,7 @@ if [[ -z "${ANDROID_HOME:-}" && -d "$HOME/Android/Sdk" ]]; then
 fi
 
 if ! command -v "$OP_BIN" >/dev/null 2>&1; then
-  echo "1Password CLI (op) is required to resolve the release signing identity." >&2
+  echo "op CLI is required to resolve the release signing identity." >&2
   exit 1
 fi
 if ! command -v jq >/dev/null 2>&1; then

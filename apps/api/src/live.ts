@@ -326,7 +326,7 @@ async function readSales(deps: LiveDeps, decl: LiveDecl): Promise<Probe<SalesDat
     key = out.stdout.trim();
     if (!key) throw new Error("empty value");
   } catch (error) {
-    return { status: "unavailable", detail: `the Stripe key could not be read from 1Password: ${scrubSecrets(cliReason(error))}` };
+    return { status: "unavailable", detail: `the Stripe key could not be read from DeLoSecrets: ${scrubSecrets(cliReason(error))}` };
   }
   // GET only: the sessions of this payment link, then (only if there were sales) the account's refunds and disputes.
   const sessions = await stripeAll(deps, key, "/v1/checkout/sessions", { payment_link: decl.checkout.paymentLink }, STRIPE_PAGES);

@@ -4,7 +4,7 @@
 // Telegram side (/hq): signs initData exactly as Telegram does (HMAC-SHA256 with the bot token, the scheme
 // apps/web/app/hq/lib/verify-init-data.ts verifies) and asserts signed -> 200, tampered -> 401, missing -> 401,
 // stale (>24 h) -> 401. Browser side (/mini, /api/modules/org/tree): asserts Google auth still fronts them (307)
-// while /hq stays reachable without it. The bot token and operator id are read from 1Password at run time and never
+// while /hq stays reachable without it. The bot token and operator id are read from DeLoSecrets at run time and never
 // printed. Exit code 0 only when every check passes.
 //
 // usage: node apps/web/tools/mini-smoke.mjs [base-url]

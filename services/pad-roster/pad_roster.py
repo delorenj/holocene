@@ -19,7 +19,7 @@ or a CLI/TUI/desktop session no bigger than a probe (one question, one answer).
 
 Avatars come from Holocene's avatar store (HOLOCENE_AVATAR_DIR, owned by apps/api/src/avatars.ts): one avatar per
 agent, set on holocene.delo.sh/settings or synced from the agent's Telegram bot, and mirrored back to it. This job
-only reads that store; it never talks to Telegram or 1Password.
+only reads that store; it never talks to Telegram or DeLoSecrets.
 """
 from __future__ import annotations
 
