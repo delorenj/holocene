@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeActions, canFix, groupByProject, padHistory, splitViews, summarizeHistory, taskChipLabel } from "./candybar-model";
+import { revealPatch, activeActions, canFix, groupByProject, padHistory, splitViews, summarizeHistory, taskChipLabel } from "./candybar-model";
 import type { RunResult } from "./types";
 
 const runs = (s: string): RunResult[] => [...s].map((c) => (c === "p" ? "success" : c === "f" ? "fail" : "running"));
@@ -59,4 +59,17 @@ test("task chips and active actions", () => {
   const t = (action: "fix" | "evaluate") => ({ id: action, candybarId: "c", action, status: "running" as const, createdAt: "x" });
   assert.deepEqual([...activeActions({ tasks: { active: [t("fix"), t("evaluate")], latest: {} } })].sort(), ["evaluate", "fix"]);
   assert.equal(activeActions({}).size, 0);
+});
+
+test("revealPatch changes only what hides a row opened from the Schedule tab", () => {
+  const run = (result: "success" | "fail") => ({ result, startedAt: "2026-11-28T00:00:00Z" }) as never;
+  const on = { archived: false, enabled: true, lastRun: run("success") };
+  const none = { byNoise: false, bySearch: false };
+  assert.deepEqual(revealPatch(on, "all", none), {}, "already listed: nothing changes");
+  assert.deepEqual(revealPatch(on, "active", none), {});
+  assert.deepEqual(revealPatch(on, "inactive", none), { view: "all" });
+  assert.deepEqual(revealPatch(on, "failing", none), { view: "all" }, "a passing candybar is not in Failing");
+  assert.deepEqual(revealPatch({ ...on, lastRun: run("fail") }, "failing", none), {});
+  assert.deepEqual(revealPatch({ ...on, archived: true, enabled: false }, "all", none), { view: "archived" });
+  assert.deepEqual(revealPatch(on, "all", { byNoise: true, bySearch: true }), { noise: false, q: "" });
 });

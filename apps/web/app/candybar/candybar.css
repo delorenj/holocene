@@ -727,3 +727,6 @@
 .hub-root .cb-select:focus-visible { outline: 2px solid var(--pop); outline-offset: 2px; }
 .hub-root .cb-project-how { font: 400 12px/17px var(--font-mono); color: var(--ink-2); }
 .hub-root .cb-project-how.is-warn { color: var(--broken); }
+
+/* A row opened from the Schedule tab is scrolled to its top; keep it clear of the page header, like a fire row. */
+.hub-root .cb-row { scroll-margin-top: 96px; }

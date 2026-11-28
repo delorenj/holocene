@@ -7,7 +7,7 @@ import { HubShell } from "../hub/hub-shell";
 import type { Signal, Source } from "../hub/types";
 import { ActionBar, Announcer } from "./action-bar";
 import { actionStore } from "./action-store";
-import { groupByProject, homeView, projectOf, rowDescription, rowName, splitViews, staleNote, type Group } from "./candybar-model";
+import { groupByProject, homeView, projectOf, revealPatch, rowDescription, rowName, splitViews, staleNote, type Group } from "./candybar-model";
 import { endOnInteraction } from "./focus-intent";
 import { NOISE_MINUTES, describeCron, isFrequent } from "./cron";
 import { ProfileView, TasksView } from "./profile-panel";
@@ -83,6 +83,10 @@ function writeDefinitionParams(q: URLSearchParams, s: UrlState) {
 }
 
 const isNoise = (c: CandybarRow) => c.noise || isFrequent(c.schedule);
+const matchesSearch = (c: CandybarRow, q: string) => {
+  const needle = q.toLowerCase();
+  return [c.name, c.description, c.schedule, c.timezone, projectOf(c) ?? "", ...c.tags].some((s) => s.toLowerCase().includes(needle));
+};
 
 // ---------- formatting ----------
 // Wall-clock times are shown in the candybar's own zone (the zone its cron reads in), labelled, so "daily 04:15" and
@@ -332,10 +336,13 @@ export function CandybarApp() {
   const [ready, setReady] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  /** A candybar to scroll to and focus once its Definitions row renders (a Schedule click, or a link that opens one). */
+  const reveal = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const sync = () => {
       const u = readUrl();
+      reveal.current = u.tab === "definitions" ? u.open : undefined;
       setState(u);
       setSearchText(u.q);
       setReady(true);
@@ -403,9 +410,8 @@ export function CandybarApp() {
   // The search applies first; "Hide noise" then drops noisy candybars, except one whose last run failed: a failure
   // is never noise.
   const searched = useMemo(() => {
-    const needle = state.q.toLowerCase();
-    if (!needle) return data?.candybars ?? [];
-    return (data?.candybars ?? []).filter((c) => [c.name, c.description, c.schedule, c.timezone, projectOf(c) ?? "", ...c.tags].some((s) => s.toLowerCase().includes(needle)));
+    if (!state.q) return data?.candybars ?? [];
+    return (data?.candybars ?? []).filter((c) => matchesSearch(c, state.q));
   }, [data, state.q]);
   const hideable = (c: CandybarRow) => !c.archived && isNoise(c) && c.lastRun?.result !== "fail";
   const filtered = useMemo(() => (state.noise ? searched.filter((c) => !hideable(c)) : searched), [searched, state.noise]);
@@ -435,6 +441,26 @@ export function CandybarApp() {
   };
 
   const toggle = (id: string) => update({ open: state.open === id ? undefined : id });
+
+  // Opening a candybar from a Schedule row: make sure Definitions lists it (its view, and the noise or search filter
+  // when one hides it), then bring the row into view and give it focus once it has rendered.
+  const openDefinition = (id: string) => {
+    const c = data?.candybars.find((x) => x.id === id);
+    const patch = c ? revealPatch(c, state.view, { byNoise: state.noise && hideable(c), bySearch: !!state.q && !matchesSearch(c, state.q) }) : {};
+    if (patch.q === "") setSearchText("");
+    reveal.current = id;
+    update({ tab: "definitions", open: id, ...patch });
+  };
+  useEffect(() => {
+    const id = reveal.current;
+    if (!id || state.tab !== "definitions") return;
+    const row = document.querySelector<HTMLElement>(`[data-candybar-id="${id}"]`);
+    if (!row) return;
+    reveal.current = undefined;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+    row.querySelector<HTMLElement>(".cb-row-head")?.focus({ preventScroll: true });
+  }, [state, data]);
   const windowKnown = data?.window.known ?? false;
   const stale = data ? staleNote(data.stale, data.generated_at, now) : undefined;
   const rows = (items: CandybarRow[]) =>
@@ -525,7 +551,7 @@ export function CandybarApp() {
             showNoise={state.showNoise}
             onShowNoise={(showNoise) => update({ showNoise })}
             onSource={setStreamSource}
-            onOpenDefinition={(open) => update({ tab: "definitions", open })}
+            onOpenDefinition={openDefinition}
           />
         ) : (
           <>

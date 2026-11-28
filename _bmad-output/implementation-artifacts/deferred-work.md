@@ -16,6 +16,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-live-schedule.md`
   summary: Opening a candybar from a Schedule row should scroll its Definitions row into view.
   evidence: The row opens, but in a long Active list it can sit below the fold.
+  status: done 2026-11-28. The row scrolls to the top of the view and takes focus. When the current view, the noise filter or the search would hide it, Definitions switches to a view that lists it (revealPatch). A ?tab=definitions&open=<id> link scrolls to its row too.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Create a candybar from Definitions, and edit its schedule or runner, through the Holocene write path.
   evidence: The row actions cover skip, noise, enable, archive and the steward; registering and editing stay with `candybar register` and `candybar edit`.

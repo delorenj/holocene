@@ -422,3 +422,21 @@ export function splitViews<T extends Pick<CandybarRow, "archived" | "enabled" | 
     archived: rows.filter((c) => c.archived)
   };
 }
+
+/**
+ * What Definitions must change so a candybar opened from elsewhere (a Schedule row) is actually listed: the view it
+ * lives in when the current one leaves it out, and the noise or search filter when that is what hides it. Nothing else
+ * the operator chose (sort, grouping) changes.
+ */
+export function revealPatch(
+  c: Pick<CandybarRow, "archived" | "enabled" | "lastRun">,
+  view: ViewId,
+  hidden: { byNoise: boolean; bySearch: boolean }
+): { view?: ViewId; noise?: false; q?: "" } {
+  const listed = view === "all" ? !c.archived : splitViews([c])[view].length > 0;
+  return {
+    ...(listed ? {} : { view: c.archived ? "archived" : "all" }),
+    ...(hidden.byNoise ? { noise: false as const } : {}),
+    ...(hidden.bySearch ? { q: "" as const } : {})
+  };
+}
