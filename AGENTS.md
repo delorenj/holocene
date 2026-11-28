@@ -75,28 +75,40 @@ Use this workflow for normal Holocene changes:
    pnpm --filter @holocene/web typecheck
    ```
 
-3. If API code or API dependencies changed, rebuild and restart the live API:
+3. Commit and push `main`. That push is the deploy. When it touches
+   `apps/**`, `packages/**` or the workspace files, the Deploy workflow
+   (`.github/workflows/deploy.yml`, self-hosted runner) merges it into the live
+   checkout, rebuilds and restarts `holocene-api.service` if API code changed,
+   recreates `holocene-web` if web or shared code changed, and verifies both.
+   Watch it until it finishes:
+
+   ```bash
+   gh run watch "$(gh run list -w deploy.yml -L1 --json databaseId -q '.[0].databaseId')" --exit-status
+   ```
+
+4. Do not restart anything by hand while that run is going. A second
+   `--force-recreate` throws away the web build the run just started (the
+   container reinstalls and runs `next build` on every start). It also lets the
+   run's check pass against a container you are about to replace. That is what
+   recreated `holocene-web` mid-test in HOLOC-24's round 1. Restart by hand
+   only when the run failed, or for a change the workflow does not cover
+   (`services/**`, the platform compose file):
 
    ```bash
    pnpm --filter @holocene/api build
    systemctl --user restart holocene-api.service
-   systemctl --user status --no-pager holocene-api.service
    curl -fsS http://127.0.0.1:4000/health
-   ```
-
-4. If web code, shared packages, workspace dependencies, or `compose.yml`
-   changed, restart the live web service from the repo root:
-
-   ```bash
    docker compose -f ../33god-platform/compose.yaml -p 33god-platform up -d --no-deps --force-recreate holocene-web
-   docker compose -f ../33god-platform/compose.yaml -p 33god-platform ps holocene-web
-   docker logs --tail 100 holocene-web
+   docker logs --tail 100 holocene-web   # wait for "Ready", after the build
    ```
 
-5. Verify the public route is serving the updated app:
+5. Verify the public route. It sits behind Google sign-in, so a healthy answer
+   is a `307` to accounts.google.com. A `404` from the edge means Traefik has
+   no healthy `holocene-web` yet: the container is still installing and
+   building after a recreate. Wait for its "Ready" log line and ask again.
 
    ```bash
-   curl -fsSI https://holocene.delo.sh
+   curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://holocene.delo.sh/
    ```
 
 For frontend work, use a browser check against the live route when the change
