@@ -1,0 +1,90 @@
+/* Isolated Ledger surface. No shared canvas, dependency-map or drag selectors. */
+.project-hierarchy {
+  --hierarchy-ground: var(--ground, #f1f0eb);
+  --hierarchy-surface: var(--surface, #fbfaf7);
+  --hierarchy-ink: var(--ink, #121210);
+  --hierarchy-muted: var(--ink-3, #57574f);
+  --hierarchy-pop: var(--pop, #bb2d14);
+  --hierarchy-line: var(--line-strong, #23231f);
+  color: var(--hierarchy-ink);
+  background: var(--hierarchy-surface);
+  border: 2px solid var(--hierarchy-line);
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  font: 400 0.875rem/1.45 var(--font-sans, "Segoe UI", system-ui, sans-serif);
+}
+.project-hierarchy *, .project-hierarchy *::before, .project-hierarchy *::after { box-sizing: border-box; }
+.project-hierarchy button, .project-hierarchy select {
+  appearance: auto;
+  font: inherit;
+  color: var(--hierarchy-ink);
+  background: var(--hierarchy-surface);
+  border: 1px solid var(--hierarchy-line);
+  border-radius: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  margin: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.project-hierarchy button:focus-visible, .project-hierarchy select:focus-visible, .project-hierarchy a:focus-visible, .project-hierarchy summary:focus-visible {
+  outline: 3px solid var(--hierarchy-pop);
+  outline-offset: 3px;
+}
+.project-hierarchy a { color: var(--hierarchy-ink); text-decoration: underline; text-underline-offset: 3px; }
+.project-hierarchy .hierarchy-toolbar { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; align-items: end; border-bottom: 2px solid var(--hierarchy-line); }
+.project-hierarchy .hierarchy-toolbar > button:first-child { background: var(--hierarchy-ink); color: var(--hierarchy-surface); font-weight: 700; }
+.project-hierarchy .hierarchy-selector { flex: 1 1 240px; min-width: 0; display: grid; gap: 4px; }
+.project-hierarchy .hierarchy-selector select { width: 100%; min-width: 0; max-width: 100%; }
+.project-hierarchy .hierarchy-help, .project-hierarchy .hierarchy-status, .project-hierarchy .hierarchy-notice { margin: 0; padding: 8px 12px; color: var(--hierarchy-muted); overflow-wrap: anywhere; }
+.project-hierarchy .hierarchy-body { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.project-hierarchy .hierarchy-body.has-inspector { grid-template-columns: minmax(0, 1fr) 280px; }
+.project-hierarchy .hierarchy-viewport {
+  position: relative;
+  height: clamp(380px, 62vh, 760px);
+  min-width: 0;
+  overflow: clip;
+  contain: layout paint;
+  background: var(--hierarchy-ground);
+}
+.project-hierarchy .hierarchy-scene { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.project-hierarchy .hierarchy-edges { position: absolute; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.project-hierarchy .hierarchy-edges path { fill: none; stroke: var(--hierarchy-muted); stroke-width: 2; }
+.project-hierarchy button.hierarchy-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  border-width: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  box-shadow: 3px 3px 0 var(--hierarchy-line);
+  user-select: text;
+  touch-action: manipulation;
+}
+.project-hierarchy .hierarchy-node strong, .project-hierarchy .hierarchy-node span { overflow: hidden; text-overflow: ellipsis; width: 100%; }
+.project-hierarchy .hierarchy-node strong { font-size: 16px; }
+.project-hierarchy .hierarchy-node span { font-size: 12px; color: var(--hierarchy-muted); }
+.project-hierarchy .hierarchy-node[aria-pressed="true"] { outline: 3px solid var(--hierarchy-pop); outline-offset: 3px; }
+.project-hierarchy .hierarchy-node.kind-operator { border-top-width: 7px; }
+.project-hierarchy .hierarchy-node.kind-department { border-top-width: 5px; }
+.project-hierarchy .hierarchy-node.kind-unassigned { border-style: dashed; }
+.project-hierarchy .hierarchy-inspector { min-width: 0; padding: 16px; border-left: 2px solid var(--hierarchy-line); overflow-wrap: anywhere; }
+.project-hierarchy .hierarchy-inspector > * { margin: 0 0 12px; }
+.project-hierarchy .hierarchy-inspector h2 { font: 650 1.4rem/1.2 var(--font-sans, system-ui, sans-serif); }
+.project-hierarchy .hierarchy-eyebrow { text-transform: uppercase; letter-spacing: .08em; color: var(--hierarchy-muted); }
+.project-hierarchy .hierarchy-status { border-top: 1px solid var(--hierarchy-line); }
+.project-hierarchy .hierarchy-diagnostics { padding: 12px; border-top: 1px solid var(--hierarchy-line); overflow-wrap: anywhere; }
+.project-hierarchy .hierarchy-diagnostics summary { cursor: pointer; min-height: 44px; }
+.project-hierarchy .hierarchy-waiting { padding: 16px; }
+@media (max-width: 700px) {
+  .project-hierarchy .hierarchy-body.has-inspector { grid-template-columns: minmax(0, 1fr); }
+  .project-hierarchy .hierarchy-inspector { border-left: 0; border-top: 2px solid var(--hierarchy-line); }
+  .project-hierarchy .hierarchy-viewport { height: 420px; }
+}
+/* Fitting is instantaneous by design, so targets never traverse clipped intermediate frames. */
+@media (prefers-reduced-motion: reduce) {
+  .project-hierarchy *, .project-hierarchy *::before, .project-hierarchy *::after { animation: none; transition: none; scroll-behavior: auto; }
+}
