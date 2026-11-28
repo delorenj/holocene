@@ -189,6 +189,17 @@ export function descendants(layout: Layout, selectedId?: string): string[] {
   for (let i = 0; i < result.length; i++) result.push(...(layout.children.get(result[i]) ?? []));
   return result;
 }
+export function revealSelectedAncestors(layout: Layout, selectedId: string | undefined, collapsed: ReadonlySet<string>): ReadonlySet<string> {
+  const id = selectedId && layout.nodes.has(selectedId) ? selectedId : layout.rootId;
+  let parent = id ? layout.nodes.get(id)?.parentId : undefined;
+  let next: Set<string> | undefined;
+  // Only strict ancestors unfold: the selected node and unrelated branches keep their folds.
+  while (parent) {
+    if (collapsed.has(parent)) { next ??= new Set(collapsed); next.delete(parent); }
+    parent = layout.nodes.get(parent)?.parentId;
+  }
+  return next ?? collapsed;
+}
 export function visibleNodes(layout: Layout, collapsed: ReadonlySet<string>): string[] {
   if (!layout.rootId || !layout.nodes.has(layout.rootId)) return [];
   const result = [layout.rootId];

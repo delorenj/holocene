@@ -47,7 +47,11 @@ Send handler, registry mutation, dependency map or shared drag code is imported.
   `agent:<encoded agent id>`, `project:<encoded canonical project id>`,
   `diagnostics:unassigned`. Keep these separate from B's project/agent focus
   identities. Unknown/removed selection falls back visibly to Jarad without
-  guessing a replacement. Stable keys survive polling/reorder.
+  guessing a replacement. Stable keys survive polling/reorder. Controlled
+  selection changes and authoritative reparenting reveal only the selected
+  node's strict ancestors in the same render; the selected node's own fold and
+  unrelated folds survive. Revealed ancestors stay unfolded after selection
+  leaves; framing always includes the selected node's full descendants.
 - Project links use the existing `projectHref` helper and native anchors. B
   makes Hierarchy secondary to Recent projects; the separate Projects
   dependency map and existing focus URL behavior remain B's responsibility.
@@ -104,7 +108,9 @@ The browser check measures the selected **full** world bounds transformed into
 the visible canvas, plus each rendered target node, on desktop, 390px and 320px
 phone viewports with inspector open/closed. It preserves branch bounds across
 collapse, selects leaf/repeated/root, refits on outer-sidebar/data/hidden-size
-changes, tests deep/wide/empty/unavailable fixtures, keyboard/no movement and
+changes, controlled selection into a folded branch and unchanged selected id
+reparented below a folded ancestor (including preserving the selected branch's
+own fold), tests deep/wide/empty/unavailable fixtures, keyboard/no movement and
 reduced motion. It records local screenshots, source hashes and exceptions.
 Fixtures are synthetic; B still needs actual app integration and authenticated
 production verification only after separate authority.

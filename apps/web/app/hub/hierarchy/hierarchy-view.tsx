@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { projectHref } from "../../projects/review-model";
-import { buildHierarchy, descendants, fitHierarchy, layoutHierarchy, visibleNodes, type HierarchyInput } from "./model";
+import { buildHierarchy, descendants, fitHierarchy, layoutHierarchy, revealSelectedAncestors, visibleNodes, type HierarchyInput } from "./model";
 import "./hierarchy.css";
 
 export type HierarchyViewProps = HierarchyInput & {
@@ -18,7 +18,12 @@ export function HierarchyView({ org, agents, projects, selectedId, onSelectionCh
   const requested = selectedId ?? localSelection;
   const selection = layout.nodes.has(requested) ? requested : "ceo";
   const [inspector, setInspector] = useState(true);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [folded, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  // Reconcile for this render as well as persisted state: controlled props and reparenting bypass select().
+  const collapsed = useMemo(() => revealSelectedAncestors(layout, selection, folded), [layout, selection, folded]);
+  useEffect(() => {
+    setCollapsed((old) => revealSelectedAncestors(layout, selection, old));
+  }, [layout, selection]);
   const viewport = useRef<HTMLDivElement>(null);
   const fitButton = useRef<HTMLButtonElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -41,13 +46,6 @@ export function HierarchyView({ org, agents, projects, selectedId, onSelectionCh
   const framing = descendants(layout, selection);
   const select = (id: string) => {
     if (!layout.nodes.has(id)) return;
-    // A native selector can reach a collapsed descendant; reveal only its ancestry.
-    setCollapsed((old) => {
-      const next = new Set(old);
-      let parent = layout.nodes.get(id)?.parentId;
-      while (parent) { next.delete(parent); parent = layout.nodes.get(parent)?.parentId; }
-      return next;
-    });
     setLocalSelection(id);
     onSelectionChange?.(id);
   };

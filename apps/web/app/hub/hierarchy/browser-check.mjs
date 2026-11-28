@@ -58,8 +58,9 @@ const check = async (name, screenshot = false) => {
     const transformed={left:r.left+b.x*m.a+m.e,top:r.top+b.y*m.d+m.f,right:r.left+(b.x+b.width)*m.a+m.e,bottom:r.top+(b.y+b.height)*m.d+m.f};
     const control=Array.from(document.querySelectorAll('button')).find(e=>e.textContent==='Fit all');
     const nodes=Array.from(s.querySelectorAll('[data-node-id]')).filter(e=>ids.includes(e.dataset.nodeId)).map(e=>{const q=e.getBoundingClientRect();return {id:e.dataset.nodeId,left:q.left,top:q.top,right:q.right,bottom:q.bottom}});
-    return {selection:document.querySelector('.project-hierarchy').dataset.selection,ids,transformed,viewport:{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height},nodes,fitOutside:!s.contains(control),overflow:document.documentElement.scrollWidth>innerWidth,scale:m.a,inspector:!!document.querySelector('.hierarchy-inspector'),transform:getComputedStyle(s).transform};
+    return {selectedVisible:!!Array.from(s.querySelectorAll('[data-node-id]')).find(e=>e.dataset.nodeId===document.querySelector('.project-hierarchy').dataset.selection),selection:document.querySelector('.project-hierarchy').dataset.selection,ids,transformed,viewport:{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height},nodes,fitOutside:!s.contains(control),overflow:document.documentElement.scrollWidth>innerWidth,scale:m.a,inspector:!!document.querySelector('.hierarchy-inspector'),transform:getComputedStyle(s).transform};
   })()`);
+  assert.equal(state.selectedVisible, true, `${name}: selected node is present in the actual DOM`);
   assert.equal(state.fitOutside, true, `${name}: Fit all is outside scene`);
   assert.equal(state.overflow, false, `${name}: no page overflow`);
   assert.ok(state.scale > 0 && Number.isFinite(state.scale), `${name}: finite scale`);
@@ -97,6 +98,42 @@ try {
     await button("Toggle outer sidebar"); const sidebar = await check(`${label}-outer-sidebar`); assert.equal(sidebar.selection, "agent:quiet");
     await button("Toggle outer sidebar");
   }
+  for (const [width, height, label] of [[1440, 1000, "desktop"], [390, 844, "phone"], [320, 740, "phone320"]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 500 });
+    for (const open of [true, false]) {
+      const suffix = `${label}-inspector-${open ? "open" : "closed"}`;
+      await button("Reset R1 fixture"); await button("Fit all");
+      if (!await evaluate("!!document.querySelector('.hierarchy-inspector')")) await button("Show inspector");
+      await select("department:dept%3Acommercial"); await button("Fold children");
+      await select("agent:nested"); await button("Fold children");
+      await select("department:dept%3Aplatform"); await button("Fold children");
+      if (!open) await button("Hide inspector");
+      await button("Select reporting branch externally");
+      const external = await check(`controlled-folded-selection-${suffix}`, true);
+      assert.equal(external.selection, "agent:nested");
+      assert.deepEqual(external.ids, ["agent:nested", "project:nested"]);
+      assert.deepEqual(external.nodes.map((n) => n.id), ["agent:nested"], "selected branch stays folded while full descendants fit");
+      assert.equal(await evaluate("!!document.querySelector('[data-node-id=\"project:commercial\"]')"), false, "unrelated branch stays folded");
+      await select("department:dept%3Aplatform");
+      assert.equal(await evaluate("!!document.querySelector('[data-node-id=\"agent:nested\"]')"), true, "revealed ancestor stays unfolded after selection leaves");
+      await check(`controlled-reveal-persists-${suffix}`);
+
+      await button("Reset R1 fixture"); await button("Fit all");
+      if (!await evaluate("!!document.querySelector('.hierarchy-inspector')")) await button("Show inspector");
+      await select("department:dept%3Acommercial"); await button("Fold children");
+      await select("agent:nested"); await button("Fold children");
+      const before = await check(`selected-before-reparent-${suffix}`);
+      if (!open) await button("Hide inspector");
+      await button("Toggle reporting parent");
+      const moved = await check(`selected-reparent-folded-ancestor-${suffix}`, true);
+      assert.equal(moved.selection, before.selection);
+      assert.deepEqual(moved.ids, before.ids);
+      assert.deepEqual(moved.nodes.map((n) => n.id), ["agent:nested"], "reparenting reveals target without unfolding its own children");
+      await button("Fit all"); const all = await check(`reparent-fit-all-${suffix}`);
+      assert.equal(all.selection, "ceo"); assert.equal(all.nodes.length, all.ids.length);
+    }
+  }
+  await button("Reset R1 fixture"); await button("Fit all");
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false }); await settle();
   await select("diagnostics:unassigned"); const old = await check("before-data-update");
   await button("Add canonical project"); const updated = await check("data-update-refit", true);

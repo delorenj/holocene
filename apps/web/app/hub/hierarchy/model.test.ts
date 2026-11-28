@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { merge, type OrgTree } from "@holocene/org-model";
-import { buildHierarchy, boundsOf, descendants, fitHierarchy, layoutHierarchy, visibleNodes, type HierarchyInput, type HierarchyNode } from "./model";
+import { buildHierarchy, boundsOf, descendants, fitHierarchy, layoutHierarchy, revealSelectedAncestors, visibleNodes, type HierarchyInput, type HierarchyNode } from "./model";
 
 const n = (id: string, children: HierarchyNode[] = []): HierarchyNode => ({ id, label: id, kind: "agent", detail: "", diagnostics: [], children });
 const registry = (id: string) => ({ agentId: id, displayName: id, projectPath: `/unrelated/${id}`, repo: id });
@@ -102,6 +102,33 @@ test("collapsed descendants retain geometry and fit bounds; selection fallback n
   assert.deepEqual(fitHierarchy(l, "unknown-id", { width: 390, height: 420 }), fitHierarchy(l, "root", { width: 390, height: 420 }));
   assert.equal(fitHierarchy(layoutHierarchy(), "unknown", { width: 500, height: 500 }), null);
   assert.equal(layoutHierarchy(n("", [])).nodes.size, 0);
+});
+test("controlled selection reveals strict folded ancestors without unfolding the selected node or unrelated branches", () => {
+  const l = layoutHierarchy(n("root", [n("branch", [n("selected", [n("leaf")])]), n("other", [n("unrelated")])]));
+  const folded = new Set(["root", "branch", "selected", "other", "removed"]);
+  const before = assertFit(l, "selected", 320, 420);
+  const reconciled = revealSelectedAncestors(l, "selected", folded);
+  assert.deepEqual([...reconciled], ["selected", "other", "removed"]);
+  assert.deepEqual([...folded], ["root", "branch", "selected", "other", "removed"]);
+  assert.ok(visibleNodes(l, reconciled).includes("selected"));
+  assert.ok(!visibleNodes(l, reconciled).includes("leaf"));
+  assert.deepEqual(assertFit(l, "selected", 320, 420), before);
+  assert.equal(revealSelectedAncestors(l, "selected", reconciled), reconciled);
+  assert.equal(revealSelectedAncestors(l, "root", folded), folded);
+  assert.equal(revealSelectedAncestors(l, "unknown", folded), folded);
+  assert.equal(revealSelectedAncestors(layoutHierarchy(), "unknown", folded), folded);
+});
+test("unchanged selection reparented under a folded ancestor is revealed from the new layout ancestry", () => {
+  const first = layoutHierarchy(n("root", [n("one", [n("selected", [n("leaf")])]), n("two")]));
+  const second = layoutHierarchy(n("root", [n("one"), n("two", [n("selected", [n("leaf")])])]));
+  const folded = new Set(["two", "selected"]);
+  assert.equal(revealSelectedAncestors(first, "selected", folded), folded);
+  assert.ok(!visibleNodes(second, folded).includes("selected"));
+  const reconciled = revealSelectedAncestors(second, "selected", folded);
+  assert.deepEqual([...reconciled], ["selected"]);
+  assert.ok(visibleNodes(second, reconciled).includes("selected"));
+  assert.ok(!visibleNodes(second, reconciled).includes("leaf"));
+  assert.deepEqual(assertFit(second, "selected", 390, 420).ids, ["selected", "leaf"]);
 });
 test("deep and wide Composite traversal is iterative; all descendants fit phone and inspector-constrained desktop", () => {
   let deep = n("leaf"); for (let i = 0; i < 3000; i++) deep = n(`level-${i}`, [deep]);

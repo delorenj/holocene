@@ -17,7 +17,10 @@ function Fixture() {
   const [hidden, setHidden] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [night, setNight] = useState(false);
-  let data: HierarchyInput = { org: organization, agents: joined, projects: [...canonical, ...Array.from({ length: growth }, (_, i) => ({ id: `added-${i}`, name: `Added quiet project ${i}` }))] };
+  const [reparented, setReparented] = useState(false);
+  const currentOrg = reparented ? merge({ config: { departments: [{ id: "platform", name: "Platform", manager: "director", members: ["quiet"] }, { id: "commercial", name: "Commercial", manager: "commercial", members: ["nested"] }] }, agents, generatedAt, source: "Authoritative reparenting fixture (not live)" }) : organization;
+  const currentAgents = reparented ? joined.map((a) => a.id === "nested" ? { ...a, reportsTo: "commercial" } : a) : joined;
+  let data: HierarchyInput = { org: currentOrg, agents: currentAgents, projects: [...canonical, ...Array.from({ length: growth }, (_, i) => ({ id: `added-${i}`, name: `Added quiet project ${i}` }))] };
   if (dataset === "empty") data = { org: merge({ config: { ceo: { display_name: "Jarad" } }, agents: [], generatedAt, source: "empty fixture" }), agents: [], projects: [] };
   if (dataset === "missing") data = { ...data, org: undefined };
   if (dataset === "wide") data = { ...data, projects: [...data.projects, ...Array.from({ length: 80 }, (_, i) => ({ id: `wide-${i}`, name: `Quiet canonical project ${i}` }))] };
@@ -38,6 +41,9 @@ function Fixture() {
       <button onClick={() => setHidden((h) => !h)}>{hidden ? "Show canvas container" : "Hide canvas container"}</button>
       <button onClick={() => setNarrow((v) => !v)}>Toggle outer sidebar</button>
       <button onClick={() => setNight((v) => !v)}>Toggle night theme</button>
+      <button onClick={() => setSelected("agent:nested")}>Select reporting branch externally</button>
+      <button onClick={() => setReparented((v) => !v)}>Toggle reporting parent</button>
+      <button onClick={() => { setReparented(false); setDataset("normal"); setSelected("ceo"); }}>Reset R1 fixture</button>
     </div>
     <div style={{ display: hidden ? "none" : "block", maxWidth: narrow ? "70%" : "100%" }}>
       <HierarchyView {...data} selectedId={selected} onSelectionChange={setSelected} />
