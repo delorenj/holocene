@@ -1,28 +1,35 @@
-# HOLOC-74 durable handback — unfinished local candidate
+# HOLOC-74 acceptance — verified local-only completion
 
-Implementation candidate: `53af1d76630b2060dbc25c32b0a279fcb8af761b`, branch `holoc-74-launcher`, worktree `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-74-launcher`.
+Accepted 2026-11-28 by holocene-pm for the live ticket's local-candidate scope only. The prior visual-review blocker is resolved by the independent actual-pixel PASS in `vision-review.md`, committed as `77f9bc8`. The earlier blocked reviewer record is retained as history, not the current verdict.
 
-Authority: live HOLOC-74 description and latest credential comment explicitly authorize a tested isolated local candidate only. No push, merge, gallery upload/publication, deployment, restart, device installation or mobile release hub invocation occurred. Installed icon remains undone. Never infer publication permission from this checkpoint.
+## Retrievable candidate and authority
 
-## What changed / ownership
+- Worktree: `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-74-launcher`
+- Branch: `holoc-74-launcher`
+- Implementation: `53af1d76630b2060dbc25c32b0a279fcb8af761b`
+- Original checks/checkpoint: `3e5a87c`; independent vision review: `77f9bc8`.
+- Live ticket description and latest owner comments authorize acceptance of this existing isolated local candidate, not publication or release. Nothing was pushed, merged, uploaded, deployed, restarted or installed. No mobile release hub invocation or `git unpushed` was run. Keep this worktree and branch. Installation remains undone.
 
-The candidate changes only the two application icon attributes in `apps/auto/app/src/main/AndroidManifest.xml`, named `ic_auto_*` drawables, `ic_launcher*` mipmaps, and `apps/auto/icon-source/` plus `apps/auto/icon-evidence/holoc-74/`. The implementation commit enumerates every path. Shared main and HOLOC-51's worktree were untouched. HOLOC-51 was inspected live and its dirty Kotlin/Agent Pad/API/inbox scope excluded from this worker's ownership; this isolated icon slice does not incorporate its unfinished changes. Package, version, permissions, host/installer restrictions and application behavior are unchanged by this slice.
+## Acceptance criteria
 
-One original fal-ai/flux/schnell square image is retained with sanitized prompt/model/seed/hash receipt. Earlier Ideogram attempt returned HTTP 402; its response body was not retained, so no error text or cause is claimed. Do not repeat generation or invent that missing body. The generated image was manually simplified to the editable vector used by launcher resources.
+1. **Original provider-generated source retained.** `icon-source/fal-original.png` matches its sanitized model/prompt/seed receipt: SHA256 `41b816cd43db32f1ca574146620db0ebb88818f530459b79d746782e33ad1b0c`. One fal-ai/flux/schnell image was generated and simplified to the editable mark. The preceding Ideogram HTTP 402 status is recorded; its response body was not retained, so no error message or cause is claimed. No additional generation was performed for acceptance.
+2. **Complete launcher implementation.** Manifest icon/roundIcon resolve to the new mipmaps. Legacy density pairs, adaptive foreground/background and monochrome resources are packaged. Independent code review establishes radius 31.241 within the 33-unit safe circle. Independent vision review passes actual 32/48px recognition, circle/rounded-square masks, light/dark surrounds, monochrome, contrast, clipping and polish. Two minor pixel notes need no repair.
+3. **Other application work preserved.** The only app changes are the two icon attributes, named `ic_auto_*` drawables and `ic_launcher*` mipmaps. Source assets/evidence are confined to `icon-source/` and this evidence directory. No package/version/permissions/installer/host/Kotlin/API/Pad/inbox changes were introduced. HOLOC-51's separate worktree and files were not edited. Candidate implementation paths have zero differences between the reviewed implementation commit and current HEAD.
+4. **Checks and independent reviews pass.** Code/resource PASS is `resource-review.md`; actual-pixel design PASS is `vision-review.md`. All five image SHA256 and git blob identities in the latter were independently matched against both the candidate and working tree. All 38 recorded resource/evidence hashes match. Acceptance rerun executed resource compilation, lint, unit tests and debug assembly successfully: 49 tasks executed, 200 tests, zero failures/errors, lint zero errors/22 warnings. Existing Kotlin deprecated-override warning remains; documented icon shape/qualifier warnings remain non-blocking. No changed pixels invalidate either review.
+5. **Local checkpoint retained.** Implementation, source, receipts, previews, independent verdicts and this acceptance record remain on the named local branch. No push, merge or live delivery is implied by closing the local-candidate ticket.
 
-## Actual verification
+## Acceptance execution details
 
-- Implementer ran resource compilation, lint, unit tests and debug APK assembly successfully.
-- Independent resource reviewer reran `./gradlew :app:processDebugResources :app:lintDebug :app:testDebugUnitTest :app:assembleDebug --console=plain --no-daemon --rerun-tasks` from `apps/auto`: BUILD SUCCESSFUL, all 49 tasks executed. Logs and exact results are in `resource-review*.log` / `resource-review.md`.
-- Lint: zero errors, 22 warnings. Eleven are icon-related (legacy shape and obsolete qualifier), documented by the reviewer; no blocking code/resource finding.
-- APK inspected using aapt: application icon and roundIcon resolve to adaptive resources; foreground/background/monochrome plus legacy density pairs packaged. All ten PNGs match source byte-for-byte; 38 evidence/resource hashes match. Independent rebuilt APK SHA256: `91d82fa2a32f7b7be488d9fc8694a029b1aef02acadefbacb8f6b2dc07a4d2b1`.
-- Candidate diff check passed. No unrelated source changes made.
-- Independent design review is BLOCKED, not PASS: images supplied through delegation were exposed only as paths. No functioning pixel-inspection capability was available. No source/OCR/geometry claim substitutes for visual acceptance. `design-review.md` preserves exact image hashes and each unresolved gate.
+From `apps/auto`, with `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to `/home/delorenj/Android/Sdk`:
 
-## Remaining / blocker / next owner
+`./gradlew :app:processDebugResources :app:lintDebug :app:testDebugUnitTest :app:assembleDebug --console=plain --no-daemon --rerun-tasks`
 
-Owner: Holocene PM must route the existing candidate to an independent reviewer with functioning vision input. No owner taste sign-off is needed. Actual-pixel acceptance remains open for recognition at 32/48 px, circle and rounded-square masks, light/dark surrounds, monochrome, contrast, clipping, originality against parent and optical polish. AC4 is therefore not complete; do not close the ticket or claim installed delivery.
+Result: BUILD SUCCESSFUL in 40s; 49 actionable tasks executed. Raw output: `acceptance-gradle.log`. The first attempt failed before task execution because this new shell lacked an SDK environment; exporting the existing SDK resolved it without source/config edits.
 
-Executable next step: from this worktree run `git show --stat 53af1d76630b2060dbc25c32b0a279fcb8af761b` and give a vision-capable independent reviewer the preserved `pixel-sheet.png`, `mark-review.png`, `provider-review.png`, `reference-review.png` in this evidence directory together with `design-review.md`. Prerequisite: working actual-image input, not merely path access. Have that reviewer write a separate exact-hash verdict. A repair must be worker-owned, followed by checks and renewed independent review. Keep this worktree and branch regardless of the hold. Publication and mobile installation remain separately unauthorized.
+Acceptance APK SHA256: `91d82fa2a32f7b7be488d9fc8694a029b1aef02acadefbacb8f6b2dc07a4d2b1`, identical to the independent resource review's build. `aapt` confirms package `io.automaticai.holocene`, versionCode 13/versionName `0.2.11-internal`, icon and roundIcon resource IDs, and standard adaptive icon path. All ten legacy PNG APK payloads match source bytes; all five adaptive/vector XML resources exist. A first inspection script assumed unqualified density paths and failed to locate a PNG; correcting the inspection to account for APK density qualifiers verified all ten without changing the candidate.
 
-Project-memory recall was attempted but Hindsight rejected authentication; no memory write is claimed. This durable local record, committed source candidate, reviewer verdicts and Plane hold are the handback instead.
+Implementation/source diff whitespace check passes. The historical raw Gradle logs contain a trailing space on the daemon status line; the full evidence diff check flags those two preserved log lines, not source defects. Raw logs were not rewritten to conceal that result. No external state was mutated by these checks.
+
+## Remaining work
+
+No blocker remains for the authorized local-candidate scope. Installation and mobile delivery remain undone and require separate explicit authority; when authorized, use the existing mobile-deploy-hub procedure. Do not generate another icon or replace this reviewed checkpoint as part of acceptance. There is nothing for Jarad to verify or approve here.
