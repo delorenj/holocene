@@ -123,7 +123,7 @@ run = "'{{config_root}}/apps/auto/tools/pad_build.sh'"
 
 # --- Voice memo pipeline (services/inbox-watcher) ---------------------------
 [tasks."mini:smoke"]
-description = "Holocene Mini live checks: signed/tampered/missing/stale Telegram initData on /hq, Google auth still on /mini (token from 1Password at run time)"
+description = "Holocene Mini live checks: signed/tampered/missing/stale Telegram initData on /hq, Google auth still on /mini (token from DeLoSecrets at run time)"
 run = "node '{{config_root}}/apps/web/tools/mini-smoke.mjs' ${@}"
 
 [tasks."memo:trace"]
@@ -151,7 +151,7 @@ description = "Read-only registered agent voice diagnostic; set/clear refused wi
 run = "/usr/bin/python3 -B '{{config_root}}/services/inbox-watcher/memo_trace.py' voice"
 
 [tasks."memo:model"]
-description = "A tile's desk model alias (car_desk_aliases.json: deepseek-flash | deepseek-pro | free | auto), its routes in front of the default ladder: memo:model <agent> [<alias>|--clear] [--json]"
+description = "A tile's desk model alias (car_desk_aliases.json: deepseek-flash | deepseek-pro | auto), its routes in front of the default ladder: memo:model <agent> [<alias>|--clear] [--json]"
 run = "/usr/bin/python3 -B '{{config_root}}/services/inbox-watcher/memo_trace.py' model"
 
 [tasks."memo:converse"]

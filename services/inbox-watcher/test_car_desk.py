@@ -37,15 +37,26 @@ def route(rid, model, ref=SCOPED, base=GW, **kw):
 # ---------------------------------------------------------------------------------------------------- the router rule
 
 class RouterRule(unittest.TestCase):
-    def test_auto_fast_and_free_only_on_the_scoped_token(self):
+    def test_auto_fast_only_on_the_scoped_token(self):
         routes, refused = cv.parse_routes([
-            route("r3", "automaticai/auto/fast"), route("free", "automaticai/free"),
+            route("r3", "automaticai/auto/fast"),
             route("x1", "automaticai/auto/fast", ref="op://DeLoSecrets/other/credential"),
-            route("x2", "automaticai/free", ref="op://DeLoSecrets/hermes/credential"),
         ], scoped_refs=(SCOPED,))
-        self.assertEqual([(r["id"], r["scoped_auto"]) for r in routes], [("r3", True), ("free", True)])
-        self.assertEqual([r["id"] for r in refused], ["x1", "x2"])
+        self.assertEqual([(r["id"], r["scoped_auto"]) for r in routes], [("r3", True)])
+        self.assertEqual([r["id"] for r in refused], ["x1"])
         self.assertTrue(all(r["reason"].startswith("auto_unscoped") for r in refused))
+
+    def test_the_free_router_is_refused_on_every_token(self):
+        # HOLOC-52: the desk's token carries the fleet's scope, which has no automaticai/free; free picks from the
+        # gateway's whole free policy, so it is refused like the other routers, the scoped token included
+        routes, refused = cv.parse_routes([
+            route("free", "automaticai/free"), route("f2", "aai/free"),
+            route("x2", "automaticai/free", ref="op://DeLoSecrets/hermes/credential"),
+            route("ok", "automaticai/zai-free/glm-4.5-flash"),
+        ], scoped_refs=(SCOPED,))
+        self.assertEqual([r["id"] for r in routes], ["ok"])
+        self.assertEqual({r["id"]: r["reason"].split(":")[0] for r in refused},
+                         {"free": "forbidden_model", "f2": "forbidden_model", "x2": "forbidden_model"})
 
     def test_every_other_router_and_claude_stays_refused_even_on_the_scoped_token(self):
         bad = ["automaticai/auto", "automaticai/auto/orchestrator", "automaticai/auto/subagent", "auto",
@@ -70,22 +81,21 @@ class RouterRule(unittest.TestCase):
                      "aai/personal/claude-sonnet-5.5", "aai/openrouter/openrouter/auto", "aai/auto/fast"):
             self.assertTrue(cv.forbidden(name), name)  # forbidden as a name; only a scoped rung may use auto/fast
         self.assertTrue(cv.scoped_auto("aai/auto/fast"))
-        self.assertTrue(cv.scoped_auto("aai/free"))
+        self.assertFalse(cv.scoped_auto("aai/free"))  # HOLOC-52: the fleet scope has no free router
         self.assertFalse(cv.scoped_auto("aai/auto/orchestrator"))
         self.assertFalse(cv.forbidden("aai/personal/glm-5.3"))
         hermes = "op://DeLoSecrets/someitem/hermes"
         routes, refused = cv.parse_routes([
-            route("ok", "aai/auto/fast"), route("okf", "aai/free"), route("glm", "aai/personal/glm-5.3", ref=hermes),
+            route("ok", "aai/auto/fast"), route("glm", "aai/personal/glm-5.3", ref=hermes),
             route("x1", "aai/auto/orchestrator", ref=hermes), route("x2", "aai/auto/fast", ref=hermes),
             route("x3", "aai/free", ref=hermes), route("x4", "aai/auto/orchestrator"), route("x5", "aai/auto"),
             route("x6", "aai/auto/subagent"), route("x7", "Aai/Auto/Fast"),
         ], scoped_refs=(SCOPED,))
         # what is checked is what is sent: the canonical spelling
         self.assertEqual([(r["id"], r["model"], r["scoped_auto"]) for r in routes],
-                         [("ok", "automaticai/auto/fast", True), ("okf", "automaticai/free", True),
-                          ("glm", "automaticai/personal/glm-5.3", False)])
+                         [("ok", "automaticai/auto/fast", True), ("glm", "automaticai/personal/glm-5.3", False)])
         self.assertEqual({r["id"]: r["reason"].split(":")[0] for r in refused},
-                         {"x1": "forbidden_model", "x2": "auto_unscoped", "x3": "auto_unscoped", "x4": "forbidden_model",
+                         {"x1": "forbidden_model", "x2": "auto_unscoped", "x3": "forbidden_model", "x4": "forbidden_model",
                           "x5": "forbidden_model", "x6": "forbidden_model", "x7": "forbidden_model"})
 
     def test_a_name_that_is_not_a_string_is_forbidden_none_is_not(self):
@@ -108,7 +118,7 @@ class RouterRule(unittest.TestCase):
     def test_the_alias_table_parses_clean_and_matches_the_unit(self):
         table = cv.load_aliases(cv.ALIASES_PATH)
         self.assertEqual(table["version"], 1)
-        self.assertEqual(sorted(table["models"]), ["auto", "deepseek-flash", "deepseek-pro", "free"])
+        self.assertEqual(sorted(table["models"]), ["auto", "deepseek-flash", "deepseek-pro"])
         text = cv.ALIASES_PATH.read_text()
         self.assertNotIn("tflaecgcrdgxrh2ovgi5ysjkzq", text)  # never the Hindsight item
         self.assertNotRegex(text, r"\bsk-[A-Za-z0-9_-]{12,}")
@@ -133,7 +143,7 @@ class RouterRule(unittest.TestCase):
         self.assertEqual([(r["base_url"], r["model"], r["id"], r["timeout_s"]) for r in auto],
                          [(r["base_url"], r["model"], r["id"], r["timeout_s"]) for r in ladder])
         # an alias never reuses the default rung's id for another upstream
-        for alias in ("deepseek-flash", "deepseek-pro", "free"):
+        for alias in ("deepseek-flash", "deepseek-pro"):
             ids = {r["id"] for r in cv.parse_routes(table["models"][alias]["routes"])[0]}
             self.assertFalse(ids & {r["id"] for r in ladder}, alias)
         pro, _ = cv.parse_routes(table["models"]["deepseek-pro"]["routes"])
@@ -144,12 +154,11 @@ class RouterRule(unittest.TestCase):
         # route behind an alias included
         budget = float(next(ln for ln in unit.splitlines() if ln.startswith("Environment=MEMO_CONVERSE_BUDGET_S=")).split("=")[-1])
         self.assertGreaterEqual(budget, sum(r["timeout_s"] for r in ladder))
-        free_rs, _ = cv.parse_routes(table["models"]["free"]["routes"])
-        for alias, rs in (("deepseek-pro", pro), ("deepseek-flash", flash), ("free", free_rs)):
+        for alias, rs in (("deepseek-pro", pro), ("deepseek-flash", flash)):
             self.assertGreaterEqual(table["models"][alias]["budget_s"], sum(r["timeout_s"] for r in rs + ladder), alias)
         self.assertGreaterEqual(pro[1]["timeout_s"], 11)  # pro-d answered in 8982 ms once on a loaded host
-        free, _ = cv.parse_routes(table["models"]["free"]["routes"])
-        self.assertEqual((free[0]["model"], free[0]["key_ref"]), ("automaticai/free", SCOPED))
+        # HOLOC-52: one router for the desk and the Hermes fleet: the fleet's endpoint, the scoped token
+        self.assertEqual([(r["base_url"], r["key_ref"]) for r in ladder], [("https://api-direct.automaticai.io/v1", SCOPED)])
 
     def test_merge_puts_the_alias_first_and_keeps_one_rung_per_upstream(self):
         base, _ = cv.parse_routes([route("r1", "m-flash", ref="op://V/h/c", base="https://h/v1"),
@@ -196,8 +205,8 @@ class ScopedLadder(unittest.TestCase):
         self.assertEqual((lad.gate, lad.served_ok), (self.desk.scope_gate, self.desk.served_in_scope))
 
     def test_a_router_answer_from_a_route_outside_the_proven_scope_is_not_used(self):
-        # automaticai/free picks from the gateway's whole free policy, not the token's scope: an answer from a route the
-        # proof did not list is never used, whatever it says
+        # an answer from a route the proof did not list is never used, whatever it says (the gateway intersects
+        # auto/fast with the scope; this is the desk's own check after the fact)
         self.assertTrue(self.desk.prove_scope(self.routes[0])["ok"])
         self.gw.route_header, self.gw.model = "automaticai/kilo-anon/not-in-the-scope", "nemotron"
         res = self.ladder().call([{"role": "user", "content": "hi"}])
@@ -298,7 +307,7 @@ class Phrases(unittest.TestCase):
 
     def test_aliases_resolve_from_their_phrases(self):
         for said, want in (("deepseek pro", "deepseek-pro"), ("Deep Seek Pro", "deepseek-pro"), ("pro", "deepseek-pro"),
-                           ("flash", "deepseek-flash"), ("DeepSeek-Flash", "deepseek-flash"), ("the free model", "free"),
+                           ("flash", "deepseek-flash"), ("DeepSeek-Flash", "deepseek-flash"), ("the free model", None),
                            ("autorouter", "auto"), ("auto router", "auto"), ("default", "default"), ("claude", None)):
             self.assertEqual(cv.resolve_alias(said, self.table), want, said)
 
@@ -311,7 +320,7 @@ class Phrases(unittest.TestCase):
             got = cv.setting_phrase(said, CATALOG, self.table)
             self.assertIsNotNone(got)
             self.assertEqual(got["args"]["voice"], want)
-        for said, want in (("Switch to DeepSeek Pro.", "deepseek-pro"), ("Okay, use the free model", "free"),
+        for said, want in (("Switch to DeepSeek Pro.", "deepseek-pro"), ("Okay, use the pro model", "deepseek-pro"),
                            ("switch the model to auto", "auto"), ("go with the autorouter", "auto"),
                            ("Reset the model.", "default"), ("use the default model", "default"),
                            ("Can you switch to deep seek flash please?", "deepseek-flash")):
@@ -527,9 +536,7 @@ class TileTurns(ConverseHarness, unittest.TestCase):
             "deepseek-pro": {"label": "DeepSeek Pro", "spoken": "Deep Seek Pro", "phrases": ["deepseek pro", "pro"],
                              "budget_s": 9, "routes": [route("pro-d", "deepseek-v4-pro", ref="op://DeLoSecrets/ds/key",
                                                              base=f"http://127.0.0.1:{self.pro.server_port}", timeout_s=3)]},
-            "deepseek-flash": {"label": "DeepSeek Flash", "phrases": ["flash"], "routes": [self.routes[0]]},
-            "free": {"label": "the free router", "phrases": ["free"], "routes": [route(
-                "free", "automaticai/free", base=f"http://127.0.0.1:{self.gateway.server_port}/v1", timeout_s=3)]}}}))
+            "deepseek-flash": {"label": "DeepSeek Flash", "phrases": ["flash"], "routes": [self.routes[0]]}}}))
         d = self.w.desk
         d.tools = cv.ToolBox(self.scope, log=d.log)
         d.aliases_path = self.aliases
@@ -587,10 +594,11 @@ class TileTurns(ConverseHarness, unittest.TestCase):
         self.assertTrue(self.last_said.startswith("I couldn't change the model:"), self.last_said)
         r, = self.of_type("routed", key)
         self.assertFalse(r["tool"]["ok"])
-        self.hyper.decision = {"say": "", "action": "tool", "tool_name": "car_set_model", "args": {"model": "free"}}
-        key, m = self.say("Could you put this desk on the free models for a while?")
-        self.assertEqual(self.tile()["model"], "free")
-        self.assertEqual(self.last_said, "Holocene PM now thinks with the free router.")
+        # deepseek-flash's route is the fake desk model itself, so the next turn still reaches it
+        self.hyper.decision = {"say": "", "action": "tool", "tool_name": "car_set_model", "args": {"model": "deepseek-flash"}}
+        key, m = self.say("Could you put this desk on the flash model for a while?")
+        self.assertEqual(self.tile()["model"], "deepseek-flash")
+        self.assertEqual(self.last_said, "Holocene PM now thinks with DeepSeek Flash.")
         # the prompt offered both tools
         system = self.hyper.calls[-1]["body"]["messages"][0]["content"]
         self.assertIn("TOOLS", system)
@@ -658,9 +666,9 @@ class RealSkills(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["exit"], 3)
         self.assertFalse((state / "converse.json").exists())
-        r = box.run("car_set_model", {"model": "free"}, "holocene-pm", env=env, timeout=10)
+        r = box.run("car_set_model", {"model": "deepseek-pro"}, "holocene-pm", env=env, timeout=10)
         self.assertTrue(r["ok"], r)
-        self.assertEqual(r["out"]["model"], "free")
+        self.assertEqual(r["out"]["model"], "deepseek-pro")
         tiles = json.loads((state / "converse.json").read_text())["tiles"]["holocene-pm"]
         self.assertNotIn("voice", tiles)
 

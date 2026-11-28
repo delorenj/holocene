@@ -64,18 +64,20 @@ Environment=MEMO_DISCOVER_FAST_S=0.4
 Environment=MEMO_CONVERSE_CHUNK_CHARS=55,65,95,180,300
 Environment=MEMO_CONVERSE_CHUNK_MIN_CHARS=60
 # The default is ONE route (operator decision 2026-10-22: "use aai/auto/fast and its existing fallback chain, no pinned model
-# or gateway rebuild"): automaticai/auto/fast on api.automaticai.io with the Claude-free holocene-converse token (id 88).
+# or gateway rebuild"): automaticai/auto/fast on the Hermes fleet's endpoint (api-direct.automaticai.io) with the
+# holocene-converse token (id 88), which carries the fleet's own scope: `gateway-tokens.py scope holocene-converse --preset
+# owner-no-anthropic --group aai-personal` (HOLOC-52). One router, one Claude-free scope, for the desk and the fleet.
 # The gateway does the fallback: its auto chain (fast tier -> strong tier -> free last resort, intersected with the token's
 # scope) picks the model, e.g. automaticai/personal/glm-5.3. Keys are op:// item-UUID references ONLY, read with `op read`
 # at first use, kept in memory. temperature 1 (kimi 400s any other); no reasoning_effort (auto sets the rung's).
 # Never Anthropic, three checks: (1) the token's scope proof (GET /models lists no Anthropic id; re-checked every 10 min),
 # (2) the served route's X-AutomaticAI-Route header must not be Anthropic, (3) the response `model` must not be Anthropic.
 # Bare automaticai/auto, /orchestrator, /subagent, openrouter/auto and any claude route are refused;
-# automaticai/auto/fast and automaticai/free only on the token listed in MEMO_CONVERSE_SCOPED_KEY_REFS.
+# automaticai/auto/fast only on the token listed in MEMO_CONVERSE_SCOPED_KEY_REFS.
 # A pinned model is an opt-in per tile, never the default: the Hyper and DeepSeek routes live in car_desk_aliases.json
 # (deepseek-flash, deepseek-pro; mise run memo:model <agent> <alias>) and go in front of this route for that tile only.
 Environment=MEMO_CONVERSE_SCOPED_KEY_REFS=op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse
-Environment='MEMO_CONVERSE_ROUTES=[{"id":"r1","base_url":"https://api.automaticai.io/v1","key_ref":"op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse","model":"automaticai/auto/fast","timeout_s":22,"temperature":1}]'
+Environment='MEMO_CONVERSE_ROUTES=[{"id":"r1","base_url":"https://api-direct.automaticai.io/v1","key_ref":"op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse","model":"automaticai/auto/fast","timeout_s":22,"temperature":1}]'
 # auto/fast serves this token glm-5.3 at effort max whatever the request says (an explicit reasoning_effort medium was
 # logged as requested xhigh, 2026-10-22), so a long-answer request can spend the whole max_tokens (700) on reasoning and
 # come back empty / cut (finish_reason length, outcome "truncated"). The last rung is then re-asked ONCE for the short

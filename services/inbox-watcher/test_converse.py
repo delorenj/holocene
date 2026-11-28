@@ -148,7 +148,8 @@ class Routes(unittest.TestCase):
         self.assertTrue(all(r["key_ref"].startswith("op://DeLoSecrets/") for r in routes))
         r1 = routes[0]
         self.assertTrue(r1["scoped_auto"])
-        self.assertEqual(r1["base_url"], "https://api.automaticai.io/v1")
+        # HOLOC-52: the Hermes fleet's endpoint (hermes profiles' providers.automaticai.api), one router for both
+        self.assertEqual(r1["base_url"], "https://api-direct.automaticai.io/v1")
         self.assertEqual(r1["key_ref"], "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse")
         self.assertEqual(r1["timeout_s"], 22.0)  # headroom over the 9.6-12+ s calls at host load ~30 (was 12 s: a propose timed out and skipped the confirm gate)
         self.assertEqual((r1["temperature"], r1["reasoning_effort"]), (1.0, None))  # kimi 400s any other temperature

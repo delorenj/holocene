@@ -1,7 +1,7 @@
 {
  "version": 1,
- "updated": "2026-10-23",
- "about": "The car desk's model aliases (HOLOC-23). One table for the watcher (converse.py: routes in front of the default ladder, the phrase short-circuit), memo_trace.py model / mise memo:model and the car-set-model skill. The unit's default (MEMO_CONVERSE_ROUTES) is the single route automaticai/auto/fast (operator decision 2026-10-22; the 'auto' alias is that default). A tile's alias puts its routes in FRONT of the default (same base_url+model only once, keeping the default rung's id); the default route still backs it up, so budget_s covers the alias rungs plus the default's 22 s. Keys are op:// item-UUID references only. Never Anthropic: automaticai/auto/fast and automaticai/free only on the holocene-converse token (MEMO_CONVERSE_SCOPED_KEY_REFS). Changing it changes no Hermes agent's own model.",
+ "updated": "2026-11-28",
+ "about": "The car desk's model aliases (HOLOC-23). One table for the watcher (converse.py: routes in front of the default ladder, the phrase short-circuit), memo_trace.py model / mise memo:model and the car-set-model skill. The unit's default (MEMO_CONVERSE_ROUTES) is the single route automaticai/auto/fast (operator decision 2026-10-22; the 'auto' alias is that default) on the Hermes fleet's gateway endpoint (api-direct.automaticai.io) with the holocene-converse token, which has the fleet's own scope (preset owner-no-anthropic, HOLOC-52): one router for the desk and the fleet. A tile's alias puts its routes in FRONT of the default (same base_url+model only once, keeping the default rung's id); the default route still backs it up, so budget_s covers the alias rungs plus the default's 22 s. Keys are op:// item-UUID references only. Never Anthropic: automaticai/auto/fast only on the holocene-converse token (MEMO_CONVERSE_SCOPED_KEY_REFS). The free alias is gone: the fleet scope has no automaticai/free. Changing it changes no Hermes agent's own model.",
  "models": {
   "deepseek-flash": {
    "label": "DeepSeek Flash",
@@ -23,21 +23,12 @@
     {"id": "pro-d", "base_url": "https://api.deepseek.com", "key_ref": "op://DeLoSecrets/35x5d67bgad73f6rypivp35gfa/oa3xka3ys6fhdgvumw7gztmyja", "model": "deepseek-v4-pro", "timeout_s": 12, "temperature": 0.3, "max_tokens": 2000}
    ]
   },
-  "free": {
-   "label": "the free router",
-   "spoken": "the free router",
-   "phrases": ["free", "free model", "free router", "the free one", "automaticai free"],
-   "budget_s": 30,
-   "routes": [
-    {"id": "free", "base_url": "https://api.automaticai.io/v1", "key_ref": "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse", "model": "automaticai/free", "timeout_s": 8, "temperature": 0.7}
-   ]
-  },
   "auto": {
    "label": "the autorouter",
    "spoken": "the auto router",
    "phrases": ["auto", "autorouter", "auto router", "the router", "automatic", "auto fast"],
    "routes": [
-    {"id": "r1", "base_url": "https://api.automaticai.io/v1", "key_ref": "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse", "model": "automaticai/auto/fast", "timeout_s": 22, "temperature": 1}
+    {"id": "r1", "base_url": "https://api-direct.automaticai.io/v1", "key_ref": "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse", "model": "automaticai/auto/fast", "timeout_s": 22, "temperature": 1}
    ]
   }
  }

@@ -764,7 +764,7 @@ record, so the pad tells a barged fast-turn reply (not replayed) from a follow-u
 
 **The default route (never Anthropic; operator decision 2026-10-22).** Operator, verbatim: "use aai/auto/fast and its
 existing fallback chain, as requested. No pinned model or gateway rebuild." `MEMO_CONVERSE_ROUTES` (JSON, in the unit) is
-**one route**, `automaticai/auto/fast` on `api.automaticai.io`; the gateway's own auto chain (fast tier, then strong tier,
+**one route**, `automaticai/auto/fast` on `api-direct.automaticai.io` (the Hermes fleet's endpoint, HOLOC-52); the gateway's own auto chain (fast tier, then strong tier,
 then the free last resort, each intersected with the token's scope) is the fallback, so the desk pins no model and a gateway
 change needs no watcher change. The route's timeout is **22 s** and the budget `MEMO_CONVERSE_BUDGET_S` is **26 s** (the timeout
 plus room for the one bounded same-route re-ask, which still needs `MEMO_CONVERSE_REASK_MIN_S` = 2.5 s left; keep the budget at least the
@@ -813,34 +813,34 @@ The rule: `FORBIDDEN_MODEL_RE` (`claude|anthropic|sonnet|opus|haiku|fable|^autom
 normalised, zero-width characters stripped, a non-ASCII name refused, and the gateway's `aai/` alias spelling read as
 `automaticai/`, because the gateway's `CanonicalModel` rewrites it: `aai/auto/orchestrator` IS the orchestrator pool) refuses
 a configured route (stored and sent in the canonical spelling)
-(`converse_route_refused`; no route left = off), with ONE exception: exactly `automaticai/auto/fast` and `automaticai/free`,
+(`converse_route_refused`; no route left = off), with ONE exception: exactly `automaticai/auto/fast`,
 and only on a route whose key is in `MEMO_CONVERSE_SCOPED_KEY_REFS` (the holocene-converse token; anything else is
-`auto_unscoped`). Bare `automaticai/auto` (an orchestrator-class request, frontier tier), `/orchestrator`, `/subagent` and
+`auto_unscoped`). Bare `automaticai/auto` (an orchestrator-class request, frontier tier), `/orchestrator`, `/subagent`, `automaticai/free` and
 `openrouter/auto` stay refused everywhere, and the delegated turn's model override still refuses every auto name. Such a
 router rung is used only while its **scope proof** is fresh: `GET <base>/models` with the token lists models and none is
 Anthropic (at start-up, re-checked every 10 min in the background; a Claude id in the scope = `scope_unsafe`, no proof yet =
 `scope_unproven`, both skip the rung without sending anything). Every answer is checked: a `model` field that is forbidden or
 not a string at all (a list or an object cannot be checked), or an `X-AutomaticAI-Route` header (the route that served an
-auto/free request) that names Anthropic, is thrown away (`forbidden_model`, a failure of the rung); a router answer with no
+auto request) that names Anthropic, is thrown away (`forbidden_model`, a failure of the rung); a router answer with no
 route header is not used (`route_unproven`), nor one whose served route is not a name the scope proof listed
 (`route_out_of_scope`).
 
 The gateway side (verified in `middleware/automaticai.go` `resolveAutomaticAIAuto` and `auto.go` `evaluate`): auto needs the
 `aai-personal` group and the auto name in the token's scope, then every candidate is intersected with the token's scope
-(`TokenModelLimitAllows`). **`automaticai/free` is not bounded the same way**: `serveAutomaticAIFree`
-(`middleware/automaticai_free.go`) checks only that the free family is in scope, then `ResolveFreeServable` picks from the
-whole free policy (46 members in `ops/routes.json`, none Anthropic today), not the token's names. For free the desk's bound
-is after the fact: an answer from a route outside the proven scope listing is never used (`route_out_of_scope`); the
-prompt has already gone to that free route by then. The free alias is opt-in per tile. The holocene-converse token was re-scoped on 2026-10-22 (`gateway-tokens.py scope
-holocene-converse --models <12 routes> --auto --free`, key and expiry kept) to 37 names, **none Anthropic**:
-`automaticai/personal/{glm-5.3-flash, kimi-k3s, glm-5.3, kimi-k3, kimi-2.8}`, `automaticai/hypercharm/{glm-5.3, kimi-k3,
-minimax-m3}`, `automaticai/deepseek/{deepseek-flash, deepseek-v4-pro}`, `automaticai/mistral-allowance/ministral-14b`,
-`automaticai/gemini-free/gemini-3.5-flash-lite`, the four auto names, `automaticai/free`, and the auto policy's 20 free
-routes (OpenRouter `:free`, kilo-anon, cf, zai-free, mistral-small, groq, agnes, bazaarlink, vercel). `sol-6.1` is left out
-(frontier tier: auto/fast never climbs past rung 3, and Sol's weekly pool is the voice turns'). Auto/fast's fast tier is
-glm-5.3-flash, kimi-k3s and `damien/claude-haiku-4.5`; with this scope the haiku route can never be a candidate. Four live
-calls to `automaticai/auto/fast` were answered by `glm-5.3` (`X-AutomaticAI-Auto: role=fast; rung=3`), two to
-`automaticai/free` by agnes-3.0-flash and cf glm-5.3-flash.
+(`TokenModelLimitAllows`).
+
+**One router with the Hermes fleet (HOLOC-52, 2026-11-28).** The holocene-converse token (id 88) carries the fleet's own
+scope, made by the same command that shapes a Hermes consumer: in `client-portal/gateway`, `python3 ops/gateway-tokens.py
+scope holocene-converse --preset owner-no-anthropic --group aai-personal` (key, group and expiry kept). The route uses the
+fleet's endpoint, `api-direct.automaticai.io` (every Hermes profile's `providers.automaticai.api`). So the desk and the fleet
+share one gateway, one auto chain and one Claude-free scope, and a fleet scope change is a desk scope change: re-run that
+command, never hand-edit the desk's `--models`. Why: the token had been scoped by hand (`--models <12> --auto --free` on
+2026-10-22, later widened) and drifted to four Claude routes, which made the scope proof fail every minute
+(`converse_scope_unproven`), so every car turn skipped its only route. After the rescope the scope is 33 names, none
+Anthropic: the auto family, the personal and hypercharm non-Claude routes, `deepseek/deepseek-flash`, `openai-api/{sol,terra}-6.1`
+and the free members of the auto policy. `automaticai/free` is not in it (the fleet has no free router), so the free alias
+is gone and the name is refused like the other routers: it picked from the gateway's whole free policy, not the token's
+scope.
 
 **Why auto/fast is safe as the only default.** Three independent checks stand between the driver's words and an Anthropic
 model, none of them a pinned name: (1) the **scope proof**, `GET /models` with the holocene-converse token lists 35-37 names
@@ -899,11 +899,10 @@ under the existing fcntl lock (`.converse.json.lock`). A file that only holds ti
   | --- | --- | --- | --- |
   | `deepseek-flash` | deepseek flash, flash | `flash-h` Hyper flash-1017 (4 s), `flash-d` DeepSeek `deepseek-flash` (5 s), budget 31 s | flash-d 1.3-2.8 s (opt-in: it was the old default) |
   | `deepseek-pro` | deepseek pro, pro | `pro-h` Hyper `deepseek-v4-pro-0813` (6 s), `pro-d` DeepSeek `deepseek-v4-pro` (12 s, max_tokens 2000), budget 40 s | pro-h 402; pro-d 1.96-3.6 s, once 8.98 s on a loaded host (hence 12 s, was 9 s) |
-  | `free` | free, free model | `free` gateway `automaticai/free` on the holocene-converse token (8 s), budget 30 s | 1.4-2.7 s, one 8 s timeout (OpenRouter nemotron :free) |
   | `auto` | auto, autorouter | r1 gateway `automaticai/auto/fast` (22 s) = the default | 3.5-10.7 s (glm-5.3) |
   | `default` | default model, reset the model | none (clears the tile's model) | |
 
-**Settings from the car.** Model phrases ("switch to deepseek pro", "use the free model", "reset the model")
+**Settings from the car.** Model phrases ("switch to deepseek pro", "use the pro model", "reset the model")
 and `car_set_model(model: deepseek-flash | deepseek-pro | free | auto | default)` retain the existing locked writer.
 Tools are loaded from the desk's Skillex scope (`MEMO_CONVERSE_TOOLS_DIR`) and validated against their `tool.json`
 contracts before their bounded, shell-free entrypoint runs. Shadow mode never runs a tool.

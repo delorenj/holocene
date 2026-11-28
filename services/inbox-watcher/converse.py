@@ -21,14 +21,13 @@ THE NEVER-ANTHROPIC RULE: no rung may name Claude, Anthropic, Sonnet, Opus, Haik
 gateway spelling: the gateway rewrites aai/<x> to automaticai/<x>, so aai/auto/orchestrator is the same pool). A configured
 route that matches FORBIDDEN_MODEL_RE is refused when the routes are parsed, and an answer whose `model` field matches (or
 is not a string at all) is thrown away and counted as a failure of that rung. The one exception (2026-10-22, operator):
-exactly `automaticai/auto/fast` and `automaticai/free` (or aai/auto/fast, aai/free), and only on a route that carries the
-scoped holocene-converse gateway token (MEMO_CONVERSE_SCOPED_KEY_REFS), whose scope holds no Anthropic route. Such a rung
-is used only while a scope proof (GET /models with that token lists no Anthropic id) is fresh, and its answer must name
-the route that served it (X-AutomaticAI-Route), that route must not be forbidden, and it must be one of the names the
-proof listed. What bounds the PICK differs: the gateway intersects auto/fast's candidates with the token's scope before it
-sends anything, but automaticai/free only checks that the free family is in scope and then picks from its whole free
-policy (ops/routes.json free.members; none Anthropic today). For free, the desk's bound is after the fact: an answer from a
-route outside the proven scope is never used (route_out_of_scope). The free alias is opt-in per tile.
+exactly `automaticai/auto/fast` (or aai/auto/fast), and only on a route that carries the holocene-converse gateway token
+(MEMO_CONVERSE_SCOPED_KEY_REFS). That token has the Hermes fleet's scope, made by the same command
+(client-portal/gateway: `gateway-tokens.py scope holocene-converse --preset owner-no-anthropic --group aai-personal`,
+HOLOC-52), so the desk and the fleet share one router and one Claude-free scope. Such a rung is used only while a scope
+proof (GET /models with that token lists no Anthropic id) is fresh, and its answer must name the route that served it
+(X-AutomaticAI-Route), that route must not be forbidden, and it must be one of the names the proof listed: the gateway
+intersects auto/fast's candidates with the token's scope before it sends anything, and the desk checks it again after.
 
 Per tile (agent) the flag file carries the desk model alias (`car_desk_aliases.json`), written under an fcntl lock
 by `memo_trace.py model`, the car-set-model skill and the model phrase short-circuit. Legacy tile voice fields are
@@ -65,8 +64,11 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- the never-Anthropic rule
 
+# automaticai/free is refused too: it picks from the gateway's whole free policy, not the token's scope, and the fleet's
+# scope (which the desk's token carries, HOLOC-52) has no free router.
 FORBIDDEN_MODEL_RE = re.compile(
-    r"(claude|anthropic|sonnet|opus|haiku|fable|^(?:automaticai/)?auto(?:[/_-]|$)|^automaticai/auto|(?:^|/)openrouter/auto(?:[/_-]|$))",
+    r"(claude|anthropic|sonnet|opus|haiku|fable|^(?:automaticai/)?auto(?:[/_-]|$)|^automaticai/auto|^automaticai/free(?:[/_-]|$)"
+    r"|(?:^|/)openrouter/auto(?:[/_-]|$))",
     re.IGNORECASE | re.MULTILINE)
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"), None)
 
@@ -100,14 +102,14 @@ def forbidden(name) -> bool:
 ANTHROPIC_RE = re.compile(r"(claude|anthropic|sonnet|opus|haiku|fable)", re.IGNORECASE)
 # The only router names a rung may use, and only on a scoped token (MEMO_CONVERSE_SCOPED_KEY_REFS). Never bare
 # automaticai/auto (an orchestrator-class request, frontier tier), never /orchestrator or /subagent, never openrouter/auto.
-SCOPED_AUTO_MODELS = ("automaticai/auto/fast", "automaticai/free")
-# The holocene-converse gateway token (id 88): its scope is Claude-free, so auto/fast and free can only pick from it.
+SCOPED_AUTO_MODELS = ("automaticai/auto/fast",)
+# The holocene-converse gateway token (id 88): the fleet's Claude-free scope (preset owner-no-anthropic, HOLOC-52), so
+# auto/fast can only pick from it. automaticai/free is not in that scope (the fleet has no free router), so it is gone.
 DEFAULT_SCOPED_KEY_REFS = ("op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse",)
 
 
 def scoped_auto(name) -> bool:
-    """Exactly automaticai/auto/fast or automaticai/free, in either gateway spelling (aai/auto/fast, aai/free): the router
-    names a scoped token may use."""
+    """Exactly automaticai/auto/fast, in either gateway spelling (aai/auto/fast): the router name a scoped token may use."""
     return isinstance(name, str) and _clean_name(name) in SCOPED_AUTO_MODELS
 
 
@@ -197,8 +199,8 @@ def parse_routes(raw, scoped_refs: tuple | list | None = None) -> tuple[list[dic
     a forbidden model, id or host (the never-Anthropic rule), a key_ref that is not an op:// reference (a pasted key is a
     plaintext credential), no model, a base_url that is not http(s). Order is the ladder order.
 
-    automaticai/auto/fast and automaticai/free are allowed only on a route whose key_ref is one of `scoped_refs`
-    (MEMO_CONVERSE_SCOPED_KEY_REFS: the holocene-converse token, whose scope holds no Anthropic route); such a route is
+    automaticai/auto/fast is allowed only on a route whose key_ref is one of `scoped_refs`
+    (MEMO_CONVERSE_SCOPED_KEY_REFS: the holocene-converse token, with the fleet's Claude-free scope); such a route is
     marked scoped_auto (the ladder then wants a scope proof and the served route's header)."""
     scoped_refs = tuple(scoped_key_refs() if scoped_refs is None else scoped_refs)
     refused: list[dict] = []
@@ -228,7 +230,7 @@ def parse_routes(raw, scoped_refs: tuple | list | None = None) -> tuple[list[dic
         if not model:
             why = "no model"
         elif is_scoped and ref not in scoped_refs:
-            why = ("auto_unscoped: automaticai/auto/fast and automaticai/free only on the scoped holocene-converse token "
+            why = ("auto_unscoped: automaticai/auto/fast only on the scoped holocene-converse token "
                    "(MEMO_CONVERSE_SCOPED_KEY_REFS)")
         elif (forbidden(model) and not is_scoped) or forbidden(rid) or forbidden(host):
             why = "forbidden_model: the never-Anthropic rule (claude|anthropic|sonnet|opus|haiku|fable|automaticai/auto)"
@@ -746,7 +748,7 @@ class Ladder:
         model = None if model == "" else model
         # what the facts carry: a `model` that is not a string is shown as JSON (and is forbidden below)
         shown = model if model is None or isinstance(model, str) else json.dumps(model, default=str)[:120]
-        # the gateway names the route that served an auto / free request (and may for an explicit one)
+        # the gateway names the route that served an auto request (and may for an explicit one)
         served = (hdr_box.get("x-automaticai-route") or "").strip() or None
         if served:
             att["served_route"] = served
@@ -758,8 +760,8 @@ class Ladder:
             # a router rung must say which route answered: an answer it cannot attribute is never used
             return {"attempt": {**att, "outcome": "route_unproven", "answered_model": shown, "http_status": status}}
         if r.get("scoped_auto") and self.served_ok is not None and not self.served_ok(r, served):
-            # ... and that route must be one the token's proven scope lists. auto/fast only picks inside the scope, but
-            # automaticai/free picks from the gateway's whole free policy: this bounds what the desk ever USES to the scope
+            # ... and that route must be one the token's proven scope lists. auto/fast only picks inside the scope; this
+            # checks it again, so what the desk ever USES stays inside the proven scope
             return {"attempt": {**att, "outcome": "route_out_of_scope", "answered_model": shown, "http_status": status}}
         try:
             content = data["choices"][0]["message"].get("content") or ""
@@ -2633,9 +2635,8 @@ class Desk:
 
     def served_in_scope(self, r: dict, served: str | None) -> bool:
         """The ladder's served-route check for a router rung: the route the gateway says answered (X-AutomaticAI-Route) is
-        one the token's proven scope listing names. auto/fast is intersected with the scope by the gateway itself;
-        automaticai/free is not (the gateway checks only that the free family is in scope, then picks from its whole free
-        policy), so for free this is what keeps every answer the desk uses inside the Claude-free scope."""
+        one the token's proven scope listing names. auto/fast is intersected with the scope by the gateway itself; this
+        is the desk's own check after the fact, so every answer it uses stays inside the Claude-free scope."""
         if not served:
             return False
         with self._proof_lock:
