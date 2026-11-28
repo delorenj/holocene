@@ -34,7 +34,12 @@ const click = async (selector, button = "left", modifiers = 0) => {
   await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", button, modifiers, clickCount: 1, ...p });
 };
 const button = async (text) => { await ev(`(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent===${JSON.stringify(text)});if(!b)throw Error('Missing button '+${JSON.stringify(text)});b.dataset.qaAction='target'})()`); await click('[data-qa-action="target"]'); await ev("document.querySelector('[data-qa-action]')?.removeAttribute('data-qa-action')"); };
-const key = async (key, code, n) => { await cdp("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: n }); await cdp("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: n }); };
+const key = async (key, code, n) => {
+  // Chrome needs the character payload for native button activation, not only the key code.
+  const text = key === "Enter" ? "\r" : key === " " ? " " : undefined;
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: n, ...(text ? { text, unmodifiedText: text } : {}) });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: n });
+};
 const select = async (id) => { await ev(`(()=>{const s=document.querySelector('.hierarchy-selector select');s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`); await wait(`document.querySelector('.project-hierarchy')?.dataset.selection===${JSON.stringify(id)}`); };
 const check = async (name, screenshot = true) => {
   const state = await ev(`({url:location.href,width:innerWidth,scrollWidth:document.documentElement.scrollWidth,headings:[...document.querySelectorAll('h1,h2,h3')].map(e=>e.textContent),selection:document.querySelector('.project-hierarchy')?.dataset.selection,fact:document.querySelector('.activity-marker[aria-pressed=true]')?.dataset.factId})`);
