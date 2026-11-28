@@ -1,4 +1,4 @@
-import type { CandybarPayload, CandybarRow, Evaluation, RunResult, Task, TaskAction, ViewId } from "./types";
+import type { CandybarPayload, CandybarRow, Evaluation, LastRun, RunResult, Task, TaskAction, ViewId } from "./types";
 
 // Pure helpers for the Definitions tab's row actions and signals, and the decisions behind the action bar and the
 // Schedule row actions (labels, what is disabled and why, what a confirm says, what a result says). DOM-free so they
@@ -25,10 +25,63 @@ export function padHistory(history: RunResult[] | undefined, slots = HISTORY_SLO
   return [...Array<null>(slots - h.length).fill(null), ...h];
 }
 
-/** Fix is offered when the last run failed, or at least 3 of the last 10 failed; never for an archived candybar. */
+/**
+ * Whether the last run needs the operator: it failed, or it is stuck (still "running" long after it should have
+ * ended). One predicate for the Failing view, the counts, the row's state and signal, Fix, and the noise filter.
+ */
+export function lastRunFailing(run: LastRun | null | undefined): boolean {
+  return run?.result === "fail" || !!run?.stuck;
+}
+
+/** The plain words for a stuck run: why it reads as stuck and what probably happened. */
+export function stuckNote(run: LastRun, elapsedS: number | undefined): string {
+  const s = run.stuck;
+  if (!s) return "";
+  const bound = durationWords(s.limitMs / 1000);
+  const ran = elapsedS !== undefined ? `Running ${durationWords(elapsedS)}, ` : "Still running, ";
+  if (s.basis === "timeout") {
+    return `${ran}past its ${bound} timeout: the executor should have ended it. Its executor most likely died and left the run open.`;
+  }
+  const why = s.runner === "unread" ? "its timeout could not be read" : "no timeout stops it";
+  const against = s.longestMs !== undefined
+    ? `its longest recent run took ${durationWords(s.longestMs / 1000)}`
+    : "it has no finished run to compare with";
+  return `${ran}longer than ${bound}; ${why} and ${against}. It is most likely hung, or its executor died and left the run open.`;
+}
+
+/** "45 s", "12 min", "3.5 h", "3 days": rounded first, so a boundary never reads as "90 s" or "60 min". */
+export function durationWords(s: number): string {
+  const sec = Math.round(Math.max(0, s));
+  if (sec < 90) return `${sec} s`;
+  const min = Math.round(sec / 60);
+  if (min < 90) return `${min} min`;
+  const h = Math.round(sec / 360) / 10;
+  if (h < 48) return `${h} h`;
+  return `${Math.round(sec / 86_400)} days`;
+}
+
+/** The page's lead sentence over the counts. A stuck run is one of the failing ones and is named apart. */
+export function listStatement(d: Pick<CandybarPayload, "counts" | "source" | "candybars">): string {
+  if (d.source.down && !d.candybars.length) return "Candybar is not answering, and nothing has been read from it yet.";
+  const c = d.counts;
+  const lead = d.source.down ? "Candybar is not answering. From the last good read: " : "";
+  const stuck = Math.min(c.stuck ?? 0, c.failing);
+  const failed = c.failing - stuck;
+  const failing = !c.failing
+    ? " None of the active ones failed on its last run."
+    : !stuck
+      ? ` ${c.failing} of the active ones failed on their last run.`
+      : ` ${c.failing} of the active ones ${c.failing === 1 ? "needs" : "need"} attention: ${failed ? `${failed} failed on the last run, ` : ""}${stuck} ${stuck === 1 ? "is" : "are"} stuck mid-run.`;
+  const archived = c.archived ? ` ${c.archived} archived.` : "";
+  return `${lead}${countOf(c.total, "candybar")}: ${c.active} active, ${c.inactive} inactive.${failing}${archived}`;
+}
+
+const countOf = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Fix is offered when the last run failed or is stuck, or at least 3 of the last 10 failed; never for an archived candybar. */
 export function canFix(c: Pick<CandybarRow, "archived" | "lastRun" | "history">): boolean {
   if (c.archived) return false;
-  if (c.lastRun?.result === "fail") return true;
+  if (lastRunFailing(c.lastRun)) return true;
   return (c.history ?? []).slice(-10).filter((r) => r === "fail").length >= 3;
 }
 
@@ -381,7 +434,7 @@ export function taskSpend(t: Pick<Task, "costUsd" | "tokens">): string | undefin
 
 /** The row button's name, kept short: name, state, next fire. Everything else is its description. */
 export function rowName(c: Pick<CandybarRow, "name" | "enabled" | "archived" | "nextFire" | "lastRun">, now: number, windowKnown: boolean): string {
-  const state = c.archived ? "archived" : !c.enabled ? "inactive" : c.lastRun?.result === "fail" ? "failing" : "active";
+  const state = c.archived ? "archived" : !c.enabled ? "inactive" : c.lastRun?.stuck ? "stuck" : c.lastRun?.result === "fail" ? "failing" : "active";
   let next: string;
   if (c.archived || !c.enabled) next = "not scheduled";
   else if (!windowKnown) next = "next fire unknown";
@@ -399,7 +452,7 @@ export function rowDescription(c: CandybarRow, now: number): string {
   if (c.description) parts.push(c.description);
   if (c.lastRun === null) parts.push("Never run.");
   else if (c.lastRun) {
-    const word = c.lastRun.result === "success" ? "passed" : c.lastRun.result === "fail" ? "failed" : "is running";
+    const word = c.lastRun.stuck ? "is stuck" : c.lastRun.result === "success" ? "passed" : c.lastRun.result === "fail" ? "failed" : "is running";
     parts.push(`Last run ${word}.`);
   }
   if (c.history) parts.push(`${summarizeHistory(c.history).label}.`);
@@ -418,7 +471,7 @@ export function splitViews<T extends Pick<CandybarRow, "archived" | "enabled" | 
   return {
     active: live.filter((c) => c.enabled),
     inactive: live.filter((c) => !c.enabled),
-    failing: live.filter((c) => c.enabled && c.lastRun?.result === "fail"),
+    failing: live.filter((c) => c.enabled && lastRunFailing(c.lastRun)),
     archived: rows.filter((c) => c.archived)
   };
 }

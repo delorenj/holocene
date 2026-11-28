@@ -257,6 +257,8 @@
 .hub-root .cb-run-age { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .hub-root .cb-run.is-success .cb-run-word { color: var(--cleared); }
 .hub-root .cb-run.is-fail .cb-run-word { color: var(--broken); }
+.hub-root .cb-run.is-stuck .cb-run-word { color: var(--broken); }
+.hub-root .cb-stuck-note { color: var(--broken); }
 .hub-root .cb-run.is-running .cb-run-word { color: var(--working); }
 .hub-root .cb-run.is-never,
 .hub-root .cb-run.is-unknown { color: var(--ink-3); }

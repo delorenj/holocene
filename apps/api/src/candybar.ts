@@ -33,6 +33,23 @@ export type LastRun = {
   finishedAt?: string;
   runtimeMs?: number;
   errorMessage?: string;
+  /** Set on a run still "running" long after it should have ended: its executor most likely died with the claim open. */
+  stuck?: StuckRun;
+};
+
+/**
+ * Why a running run reads as stuck. `timeout`: past its runner's kill-after plus a grace, so the executor should have
+ * killed it and recorded a result. `history`: no timeout applies (an exec without timeout_s, a systemd unit, a bare
+ * entrypoint, or a runner that could not be read), and it has run far longer than any recent finished run.
+ * `limitMs` is the bound it passed.
+ */
+export type StuckRun = {
+  basis: "timeout" | "history";
+  limitMs: number;
+  /** History basis only: "none" when no kill-after applies, "unread" when the runner could not be read. */
+  runner?: "none" | "unread";
+  /** History basis only: the longest recent finished run it was compared with; absent when none finished. */
+  longestMs?: number;
 };
 
 export type RunResult = LastRun["result"];
@@ -129,7 +146,8 @@ export type CandybarPayload = {
   generated_at: string;
   source: CandybarSource;
   /** Archived rows are counted only in `archived`, never in the others. */
-  counts: { total: number; active: number; inactive: number; failing: number; archived: number };
+  /** `failing` counts a stuck last run as failing too; `stuck` is how many of those are stuck. */
+  counts: { total: number; active: number; inactive: number; failing: number; stuck: number; archived: number };
   /** Whether nextFire is known, and how far ahead it looks. */
   window: { known: boolean; to?: string };
   /** Partial reads that did not fail the list (schedule window, last runs). */
@@ -241,6 +259,81 @@ export function projectHistory(raw: unknown): RunResult[] | undefined {
     if (result) out.push(result);
   }
   return out.reverse();
+}
+
+/** The longest runtime among the finished runs in an invocation list; undefined when none finished with a runtime. */
+export function projectLongestMs(raw: unknown): number | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.invocations)) return undefined;
+  let longest: number | undefined;
+  for (const inv of raw.invocations.slice(0, HISTORY_LIMIT)) {
+    if (!isRecord(inv) || (inv.result !== "success" && inv.result !== "fail")) continue;
+    const ms = num(inv.runtimeMs);
+    if (ms !== undefined && ms >= 0 && (longest === undefined || ms > longest)) longest = ms;
+  }
+  return longest;
+}
+
+// Candybar's runner semantics (candybar/src/candybar/runners.py and executor/): the executor kills a hermes run after
+// timeout_s (default 3600) + 60 s and an n8n run after timeout_s (default 3600) + 30 s; an exec run only when it sets
+// timeout_s; a systemd unit and a bare entrypoint never (the unit's own TimeoutStartSec is not visible here).
+const RUNNER_DEFAULT_TIMEOUT_S = 3600;
+const RUNNER_GRACE_S: Record<string, number> = { hermes: 60, n8n: 30, exec: 0 };
+
+/**
+ * When the executor kills this candybar's run, in ms, from a GET /candybars/{id}/runner body: null when nothing kills
+ * it, undefined when the body is unreadable or names a kind this code does not know.
+ */
+export function runnerLimitMs(raw: unknown): number | null | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.runner === null) return str(raw.entrypoint) ? null : undefined;
+  if (!isRecord(raw.runner)) return undefined;
+  const kind = raw.runner.kind ?? "exec";
+  const t = num(raw.runner.timeout_s);
+  const timeout = t !== undefined && t > 0 ? t : undefined;
+  if (kind === "systemd") return null;
+  if (kind === "exec") return timeout === undefined ? null : timeout * 1000;
+  if (kind === "hermes" || kind === "n8n") return ((timeout ?? RUNNER_DEFAULT_TIMEOUT_S) + RUNNER_GRACE_S[kind]) * 1000;
+  return undefined;
+}
+
+/** Past the kill-after, how long before a run that is still open counts as stuck (the executor records within seconds). */
+export const STUCK_GRACE_MS = 15 * 60_000;
+/**
+ * A `retry-on-abandon` candybar re-runs a lost invocation when its command is redelivered, up to the executor's ack
+ * wait (executor/role.py ACK_WAIT_SECONDS, 1 h) after the loss, under the SAME row and its first startedAt
+ * (worker._handle_lost_run, claimed=True). Its timeout bound allows for that, so a healthy re-run is not called stuck.
+ */
+export const RETRY_REDELIVERY_MS = 3_600_000;
+export const RETRY_ON_ABANDON_TAG = "retry-on-abandon";
+/** With no timeout: stuck after this many times the longest recent finished run... */
+export const STUCK_HISTORY_FACTOR = 3;
+/** ...and never before this. */
+export const STUCK_HISTORY_FLOOR_MS = 6 * 3_600_000;
+/** With no timeout and no finished run to compare with. */
+export const STUCK_NO_HISTORY_MS = 24 * 3_600_000;
+
+/**
+ * Whether a run still "running" at `now` is stuck. A known kill-after decides alone (a run inside it is never stuck,
+ * however unusual its length); without one, its own history does.
+ */
+export function stuckOf(
+  run: LastRun,
+  limitMs: number | null | undefined,
+  longestMs: number | undefined,
+  now: number,
+  opts: { retryOnAbandon?: boolean } = {}
+): StuckRun | undefined {
+  if (run.result !== "running") return undefined;
+  const started = Date.parse(run.startedAt);
+  if (!Number.isFinite(started)) return undefined;
+  const elapsed = now - started;
+  if (typeof limitMs === "number") {
+    const bound = limitMs + STUCK_GRACE_MS + (opts.retryOnAbandon ? RETRY_REDELIVERY_MS : 0);
+    return elapsed > bound ? { basis: "timeout", limitMs } : undefined;
+  }
+  const bound = longestMs === undefined ? STUCK_NO_HISTORY_MS : Math.max(STUCK_HISTORY_FACTOR * longestMs, STUCK_HISTORY_FLOOR_MS);
+  if (elapsed <= bound) return undefined;
+  return { basis: "history", limitMs: bound, runner: limitMs === null ? "none" : "unread", ...(longestMs !== undefined ? { longestMs } : {}) };
 }
 
 const TEXT_MAX = 4_000;
@@ -416,6 +509,10 @@ export function composePayload(input: {
   scheduleError?: string;
   lastRuns: Map<string, LastRun | null | undefined>;
   histories?: Map<string, RunResult[] | undefined>;
+  /** The longest recent finished runtime per candybar, for stuck detection. */
+  longest?: Map<string, number | undefined>;
+  /** Runner kill-after per candybar whose last run is still running (see runnerLimitMs). */
+  runnerLimits?: Map<string, number | null | undefined>;
   lastRunErrors: number;
   /** Absent when profiles were never readable (or the route is a 404). */
   profiles?: Map<string, Profile>;
@@ -429,7 +526,12 @@ export function composePayload(input: {
 }): CandybarPayload {
   const { now, definitions, fires, lastRuns, histories, profiles, tasks } = input;
   const candybars: CandybarRow[] = [...definitions].sort(byName).map((d) => {
-    const lastRun = lastRuns.get(d.id);
+    const read = lastRuns.get(d.id);
+    // A copy: the cached run is shared between refreshes, and stuck depends on `now`.
+    const stuck = read
+      ? stuckOf(read, input.runnerLimits?.get(d.id), input.longest?.get(d.id), now, { retryOnAbandon: d.tags.includes(RETRY_ON_ABANDON_TAG) })
+      : undefined;
+    const lastRun = read && stuck ? { ...read, stuck } : read;
     const history = histories?.get(d.id);
     return {
       ...d,
@@ -466,7 +568,8 @@ export function composePayload(input: {
       total: live.length,
       active,
       inactive: live.length - active,
-      failing: live.filter((c) => c.enabled && c.lastRun?.result === "fail").length,
+      failing: live.filter((c) => c.enabled && (c.lastRun?.result === "fail" || c.lastRun?.stuck)).length,
+      stuck: live.filter((c) => c.enabled && c.lastRun?.stuck).length,
       archived: candybars.length - live.length
     },
     window: fires ? { known: true, ...(input.windowTo ? { to: new Date(input.windowTo).toISOString() } : {}) } : { known: false },
@@ -482,7 +585,13 @@ export function composePayload(input: {
 type Cached<T> = { at: number; value: T };
 type ListRead = { definitions: Definition[]; at?: number; down?: string };
 type ScheduleRead = { fires?: Map<string, number[]>; to?: number; error?: string; fingerprint: string };
-type LastRunEntry = { at: number; value: LastRun | null | undefined; history: RunResult[] | undefined; failed: boolean };
+type LastRunEntry = { at: number; value: LastRun | null | undefined; history: RunResult[] | undefined; longestMs?: number; failed: boolean };
+/**
+ * A runner read for stuck detection. Only running rows are read, so the TTL can be short: a `candybar edit` of the
+ * timeout counts within a minute (the definition list does not carry the runner, so no fingerprint can catch it).
+ */
+type RunnerEntry = { at: number; limitMs: number | null | undefined };
+const RUNNER_TTL_MS = 60_000;
 type ProfilesRead = { profiles?: Map<string, Profile>; error?: string; staleAt?: number };
 type TasksRead = { tasks?: Task[]; error?: string; staleAt?: number };
 
@@ -490,6 +599,7 @@ let lastGoodList: Cached<Definition[]> | undefined;
 let listCache: Cached<ListRead> | undefined;
 let scheduleCache: Cached<ScheduleRead> | undefined;
 const lastRunCache = new Map<string, LastRunEntry>();
+const runnerCache = new Map<string, RunnerEntry>();
 let profilesCache: Cached<ProfilesRead> | undefined;
 let tasksCache: Cached<TasksRead> | undefined;
 // The last good profiles and tasks. A transient failure of either read (a timeout, a 5xx) serves these, marked stale,
@@ -506,6 +616,7 @@ export function resetCandybarCache() {
   listCache = undefined;
   scheduleCache = undefined;
   lastRunCache.clear();
+  runnerCache.clear();
   profilesCache = undefined;
   tasksCache = undefined;
   lastGoodProfiles = undefined;
@@ -546,6 +657,7 @@ async function readList(fetchImpl: Fetch, baseUrl: string, now: number): Promise
     read = { definitions, at: now };
     const ids = new Set(definitions.map((d) => d.id));
     for (const id of lastRunCache.keys()) if (!ids.has(id)) lastRunCache.delete(id);
+    for (const id of runnerCache.keys()) if (!ids.has(id)) runnerCache.delete(id);
   } else {
     const error = raw.ok ? "GET /candybars did not return a list" : raw.error;
     read = { definitions: lastGoodList?.value ?? [], at: lastGoodList?.at, down: error };
@@ -642,12 +754,14 @@ async function readSchedule(fetchImpl: Fetch, baseUrl: string, now: number, fing
 async function readLastRuns(fetchImpl: Fetch, baseUrl: string, ids: string[], now: number) {
   const out = new Map<string, LastRun | null | undefined>();
   const histories = new Map<string, RunResult[] | undefined>();
+  const longest = new Map<string, number | undefined>();
   let errors = 0;
   const due = ids.filter((id) => {
     const hit = lastRunCache.get(id);
     if (hit && now - hit.at < LAST_RUN_TTL_MS) {
       out.set(id, hit.value);
       histories.set(id, hit.history);
+      longest.set(id, hit.longestMs);
       if (hit.failed) errors += 1;
       return false;
     }
@@ -665,14 +779,43 @@ async function readLastRuns(fetchImpl: Fetch, baseUrl: string, ids: string[], no
       // still counted in the warning.
       const value = failed ? lastRunCache.get(id)?.value : run;
       const kept = failed ? lastRunCache.get(id)?.history : history;
+      const longestMs = failed ? lastRunCache.get(id)?.longestMs : projectLongestMs(raw.ok ? raw.body : undefined);
       if (failed) errors += 1;
-      lastRunCache.set(id, { at: now, value, history: kept, failed });
+      lastRunCache.set(id, { at: now, value, history: kept, longestMs, failed });
       out.set(id, value);
       histories.set(id, kept);
+      longest.set(id, longestMs);
     }
   };
   await Promise.all(Array.from({ length: Math.min(LAST_RUN_CONCURRENCY, due.length) }, worker));
-  return { lastRuns: out, histories, errors };
+  return { lastRuns: out, histories, longest, errors };
+}
+
+/**
+ * The runner kill-after of each candybar whose last run is still running: only those can be stuck, so a refresh reads
+ * none in the usual case. An unreadable runner is undefined, which falls back to the run's history.
+ */
+async function readRunnerLimits(fetchImpl: Fetch, baseUrl: string, ids: string[], now: number, offline = false) {
+  const out = new Map<string, number | null | undefined>();
+  const due: string[] = [];
+  for (const id of ids) {
+    const hit = runnerCache.get(id);
+    if (hit && (offline || now - hit.at < RUNNER_TTL_MS)) out.set(id, hit.limitMs);
+    else if (!offline) due.push(id);
+  }
+  let next = 0;
+  const worker = async () => {
+    while (next < due.length) {
+      const id = due[next++];
+      const raw = await getJson(fetchImpl, baseUrl, `/candybars/${encodeURIComponent(id)}/runner`);
+      const limitMs = raw.ok ? runnerLimitMs(raw.body) : undefined;
+      // An unreadable answer is not cached: the next refresh asks again.
+      if (raw.ok && limitMs !== undefined) runnerCache.set(id, { at: now, limitMs });
+      out.set(id, limitMs);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LAST_RUN_CONCURRENCY, due.length) }, worker));
+  return out;
 }
 
 export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string; now?: () => number } = {}): Promise<CandybarPayload> {
@@ -689,6 +832,7 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
       ? {
           lastRuns: new Map(list.definitions.map((d) => [d.id, lastRunCache.get(d.id)?.value] as const)),
           histories: new Map(list.definitions.map((d) => [d.id, lastRunCache.get(d.id)?.history] as const)),
+          longest: new Map(list.definitions.map((d) => [d.id, lastRunCache.get(d.id)?.longestMs] as const)),
           errors: 0
         }
       : readLastRuns(fetchImpl, baseUrl, list.definitions.map((d) => d.id), now),
@@ -696,6 +840,8 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
     list.down ? (lastGoodProfiles ? ({ profiles: lastGoodProfiles.value, staleAt: lastGoodProfiles.at } as ProfilesRead) : ({} as ProfilesRead)) : readProfiles(fetchImpl, baseUrl, now),
     list.down ? (lastGoodTasks ? ({ tasks: lastGoodTasks.value, staleAt: lastGoodTasks.at } as TasksRead) : ({} as TasksRead)) : readTasks(fetchImpl, baseUrl, now)
   ]);
+  const running = [...runs.lastRuns].filter(([, r]) => r?.result === "running").map(([id]) => id);
+  const runnerLimits = running.length ? await readRunnerLimits(fetchImpl, baseUrl, running, now, !!list.down) : undefined;
   return composePayload({
     now: clock(),
     definitions: list.definitions,
@@ -706,6 +852,8 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
     scheduleError: schedule.error,
     lastRuns: runs.lastRuns,
     histories: runs.histories,
+    longest: runs.longest,
+    runnerLimits,
     lastRunErrors: runs.errors,
     profiles: profiles.profiles,
     profilesError: profiles.error,

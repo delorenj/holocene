@@ -73,3 +73,45 @@ test("revealPatch changes only what hides a row opened from the Schedule tab", (
   assert.deepEqual(revealPatch({ ...on, archived: true, enabled: false }, "all", none), { view: "archived" });
   assert.deepEqual(revealPatch(on, "all", { byNoise: true, bySearch: true }), { noise: false, q: "" });
 });
+
+test("a stuck last run counts as failing everywhere the operator looks, and says why", async () => {
+  const { lastRunFailing, stuckNote, canFix, rowName, splitViews } = await import("./candybar-model");
+  const started = "2026-11-28T15:00:00Z";
+  const stuck = { result: "running" as const, startedAt: started, stuck: { basis: "timeout" as const, limitMs: 3_660_000 } };
+  const open = { result: "running" as const, startedAt: started };
+  assert.equal(lastRunFailing(stuck), true);
+  assert.equal(lastRunFailing(open), false);
+  assert.equal(lastRunFailing({ result: "fail", startedAt: started }), true);
+  assert.equal(lastRunFailing(null), false);
+  assert.equal(lastRunFailing(undefined), false);
+  assert.equal(stuckNote(stuck, 3 * 3600), "Running 3 h, past its 61 min timeout: the executor should have ended it. Its executor most likely died and left the run open.");
+  assert.equal(stuckNote({ ...open, stuck: { basis: "history", limitMs: 24 * 3_600_000, runner: "none" } }, 30 * 3600),
+    "Running 30 h, longer than 24 h; no timeout stops it and it has no finished run to compare with. It is most likely hung, or its executor died and left the run open.");
+  assert.equal(stuckNote({ ...open, stuck: { basis: "history", limitMs: 6 * 3_600_000, runner: "unread", longestMs: 600_000 } }, 7 * 3600),
+    "Running 7 h, longer than 6 h; its timeout could not be read and its longest recent run took 10 min. It is most likely hung, or its executor died and left the run open.");
+  assert.equal(stuckNote(open, 10), "");
+  assert.equal(canFix({ archived: false, lastRun: stuck, history: [] }), true);
+  assert.equal(canFix({ archived: false, lastRun: open, history: [] }), false);
+  const row = { name: "agent-digest", enabled: true, archived: false, nextFire: null, lastRun: stuck };
+  assert.match(rowName(row, Date.parse("2026-11-28T18:00:00Z"), true), /^agent-digest, stuck,/);
+  const views = splitViews([row, { ...row, name: "fine", lastRun: open }, { ...row, name: "off", enabled: false }]);
+  assert.deepEqual(views.failing.map((c) => c.name), ["agent-digest"]);
+});
+
+test("durationWords rounds before choosing its unit", async () => {
+  const { durationWords } = await import("./candybar-model");
+  assert.deepEqual([89, 89.6, 90, 5369, 5370, 5399, 5400, 3600 * 47.9, 3600 * 47.96, 3600 * 48, 3600 * 60].map(durationWords),
+    ["89 s", "2 min", "2 min", "89 min", "1.5 h", "1.5 h", "1.5 h", "47.9 h", "2 days", "2 days", "3 days"]);
+});
+
+test("the lead sentence names stuck runs apart from failed ones, in agreement", async () => {
+  const { listStatement } = await import("./candybar-model");
+  const d = (failing: number, stuck?: number) => ({
+    source: { name: "candybar" } as never, candybars: [],
+    counts: { total: 10, active: 8, inactive: 2, failing, ...(stuck !== undefined ? { stuck } : {}), archived: 0 }
+  });
+  assert.equal(listStatement(d(0, 0)), "10 candybars: 8 active, 2 inactive. None of the active ones failed on its last run.");
+  assert.equal(listStatement(d(2)), "10 candybars: 8 active, 2 inactive. 2 of the active ones failed on their last run.", "an older API without stuck");
+  assert.equal(listStatement(d(1, 1)), "10 candybars: 8 active, 2 inactive. 1 of the active ones needs attention: 1 is stuck mid-run.");
+  assert.equal(listStatement(d(3, 2)), "10 candybars: 8 active, 2 inactive. 3 of the active ones need attention: 1 failed on the last run, 2 are stuck mid-run.");
+});

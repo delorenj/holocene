@@ -7,7 +7,7 @@ import { HubShell } from "../hub/hub-shell";
 import type { Signal, Source } from "../hub/types";
 import { ActionBar, Announcer } from "./action-bar";
 import { actionStore } from "./action-store";
-import { groupByProject, homeView, projectOf, revealPatch, rowDescription, rowName, splitViews, staleNote, type Group } from "./candybar-model";
+import { groupByProject, homeView, lastRunFailing, listStatement, projectOf, revealPatch, rowDescription, rowName, splitViews, staleNote, stuckNote, type Group } from "./candybar-model";
 import { endOnInteraction } from "./focus-intent";
 import { NOISE_MINUTES, describeCron, isFrequent } from "./cron";
 import { ProfileView, TasksView } from "./profile-panel";
@@ -113,7 +113,6 @@ function zoned(kind: "clock" | "dayClock" | "stamp", zone: string): Intl.DateTim
 }
 const DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const ms = (iso?: string | null) => (iso ? Date.parse(iso) : NaN);
 const valid = (iso?: string | null): iso is string => Number.isFinite(ms(iso));
 
@@ -132,24 +131,18 @@ function countdown(iso: string, now: number): string {
 function lastRunSignal(run: LastRun | null | undefined): Signal {
   if (run === undefined) return "unknown";
   if (run === null) return "quiet";
-  return run.result === "success" ? "cleared" : run.result === "fail" ? "broken" : "working";
+  if (lastRunFailing(run)) return "broken";
+  return run.result === "success" ? "cleared" : "working";
 }
 
 function rowSignal(c: CandybarRow): Signal {
   if (!c.enabled) return "quiet";
-  if (c.lastRun?.result === "fail") return "broken";
+  if (lastRunFailing(c.lastRun)) return "broken";
   if (c.lastRun?.result === "running") return "working";
   return c.lastRun ? "cleared" : "unknown";
 }
 
-function statement(d: CandybarPayload): string {
-  if (d.source.down && !d.candybars.length) return "Candybar is not answering, and nothing has been read from it yet.";
-  const c = d.counts;
-  const lead = d.source.down ? "Candybar is not answering. From the last good read: " : "";
-  const failing = c.failing ? ` ${c.failing} of the active ones failed on their last run.` : " None of the active ones failed on its last run.";
-  const archived = c.archived ? ` ${c.archived} archived.` : "";
-  return `${lead}${plural(c.total, "candybar")}: ${c.active} active, ${c.inactive} inactive.${failing}${archived}`;
-}
+const statement = listStatement;
 
 // ---------- small parts ----------
 
@@ -183,9 +176,9 @@ function LastRunCell({ run, now }: { run: LastRun | null | undefined; now: numbe
   if (run === undefined) return <span className="cb-run is-unknown"><Glyph signal="unknown" /> unread</span>;
   if (run === null) return <span className="cb-run is-never"><Glyph signal="quiet" /> never run</span>;
   const age = sinceSeconds(run.finishedAt ?? run.startedAt, now);
-  const word = run.result === "success" ? "passed" : run.result === "fail" ? "failed" : "running";
+  const word = run.stuck ? "stuck" : run.result === "success" ? "passed" : run.result === "fail" ? "failed" : "running";
   return (
-    <span className={`cb-run is-${run.result}`} title={run.errorMessage}>
+    <span className={`cb-run is-${run.stuck ? "stuck" : run.result}`} title={run.stuck ? stuckNote(run, age) : run.errorMessage}>
       <Glyph signal={lastRunSignal(run)} />
       <span className="cb-run-word">{word}</span>
       {age !== undefined ? <span className="cb-run-age">{run.result === "running" ? `for ${formatDuration(age)}` : `${formatDuration(age)} ago`}</span> : null}
@@ -211,6 +204,7 @@ function Panel({ c, now, id, onChanged, stale }: { c: CandybarRow; now: number; 
       ["Last run", `${stampIn(run.startedAt, c.timezone)}${run.trigger && run.trigger !== "scheduled" ? ` · ${run.trigger}` : ""}`],
       ["Runtime", run.runtimeMs !== undefined ? (run.runtimeMs < 1000 ? `${run.runtimeMs} ms` : formatDuration(run.runtimeMs / 1000)) : run.result === "running" ? "still running" : "—"]
     );
+    if (run.stuck) dd.push(["Stuck", <span key="stuck" className="cb-stuck-note">{stuckNote(run, sinceSeconds(run.startedAt, now))} <code>candybar show {c.name}</code> lists its runs and its runner.</span>]);
   }
   return (
     <div className="cb-panel" id={id}>
@@ -417,7 +411,7 @@ export function CandybarApp() {
     if (!state.q) return data?.candybars ?? [];
     return (data?.candybars ?? []).filter((c) => matchesSearch(c, state.q));
   }, [data, state.q]);
-  const hideable = (c: CandybarRow) => !c.archived && isNoise(c) && c.lastRun?.result !== "fail";
+  const hideable = (c: CandybarRow) => !c.archived && isNoise(c) && !lastRunFailing(c.lastRun);
   const filtered = useMemo(() => (state.noise ? searched.filter((c) => !hideable(c)) : searched), [searched, state.noise]);
   const hiddenNoise = state.noise ? searched.length - filtered.length : 0;
 

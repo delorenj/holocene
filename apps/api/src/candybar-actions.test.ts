@@ -139,7 +139,7 @@ test("an active task older than the newest 200 still shows; a failed active read
 test("archived candybars are counted on their own and left out of every other total", async () => {
   const { impl } = fake(healthy());
   const p = await readCandybars({ fetchImpl: impl, baseUrl: BASE, now: () => NOW });
-  assert.deepEqual(p.counts, { total: 2, active: 2, inactive: 0, failing: 1, archived: 1 });
+  assert.deepEqual(p.counts, { total: 2, active: 2, inactive: 0, failing: 1, stuck: 0, archived: 1 });
   const old = p.candybars.find((c) => c.id === OLD)!;
   assert.equal(old.archived, true);
   assert.equal(old.nextFire, null);

@@ -9,7 +9,12 @@ export type LastRun = {
   finishedAt?: string;
   runtimeMs?: number;
   errorMessage?: string;
+  /** Still running long after it should have ended (see StuckRun in apps/api/src/candybar.ts). */
+  stuck?: StuckRun;
 };
+
+/** `timeout`: past the runner's kill-after plus 15 min. `history`: no timeout applies; far longer than its recent runs. */
+export type StuckRun = { basis: "timeout" | "history"; limitMs: number; runner?: "none" | "unread"; longestMs?: number };
 
 export type RunResult = LastRun["result"];
 
@@ -100,7 +105,8 @@ export type CandybarRow = {
 export type CandybarPayload = {
   generated_at: string;
   source: Source;
-  counts: { total: number; active: number; inactive: number; failing: number; archived: number };
+  /** `failing` includes stuck last runs; `stuck` counts those alone (absent from an older API). */
+  counts: { total: number; active: number; inactive: number; failing: number; stuck?: number; archived: number };
   window: { known: boolean; to?: string };
   warnings: string[];
   /** Seconds old (at `generated_at`) of the profiles and steward tasks, when they come from an earlier good read. */

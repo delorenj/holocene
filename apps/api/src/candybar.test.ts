@@ -133,7 +133,7 @@ test("composePayload counts active, inactive and failing; disabled candybars nev
     lastRuns: new Map([[BACKUP.id, { result: "fail", startedAt: "2026-11-03T04:30:00Z" }]]),
     lastRunErrors: 0
   });
-  assert.deepEqual(p.counts, { total: 3, active: 2, inactive: 1, failing: 1, archived: 0 });
+  assert.deepEqual(p.counts, { total: 3, active: 2, inactive: 1, failing: 1, stuck: 0, archived: 0 });
   assert.deepEqual(p.candybars.map((c) => c.name), ["backup-drill", "deploy-smoke", "honda-hunt-daily-check"]);
   assert.equal(p.candybars.find((c) => c.id === HONDA.id)?.nextFire, null);
   assert.equal("lastRun" in p.candybars.find((c) => c.id === SMOKE.id)!, false, "an unread last run is absent, not null");
@@ -143,7 +143,7 @@ test("readCandybars composes list, next fire and last run from the live shapes",
   const { impl, calls } = fakeFetch(healthy());
   const p = await readCandybars({ fetchImpl: impl, baseUrl: "http://candybar.test", now: () => NOW });
   assert.equal(p.source.down, undefined);
-  assert.deepEqual(p.counts, { total: 3, active: 2, inactive: 1, failing: 1, archived: 0 });
+  assert.deepEqual(p.counts, { total: 3, active: 2, inactive: 1, failing: 1, stuck: 0, archived: 0 });
   assert.equal(p.window.known, true);
   assert.deepEqual(p.warnings, []);
   const smoke = p.candybars.find((c) => c.id === SMOKE.id)!;

@@ -17,7 +17,10 @@ export type Fire = {
   noise: boolean;
   /** The candybar's own zone (a rest-of-day skip covers one date in it); absent when the API could not say. */
   timezone?: string;
-  /** Started on the stream and not completed yet. A snapshot cannot tell running from never-ran. */
+  /**
+   * Started on the stream and not completed yet. A snapshot cannot tell running from never-ran, so this tab never
+   * calls a run stuck: it only sees runs that start while it is open. Definitions flags a stuck last run (lastRun.stuck).
+   */
   running?: boolean;
 };
 
