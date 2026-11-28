@@ -14,18 +14,18 @@
 import { load } from "js-yaml";
 import type { ProjectRecord } from "./hub-model.js";
 import { normalizePath } from "./hub-model.js";
+import { normalize as normalizeFilesystemPath } from "node:path";
+
+// Normalize syntax only, against registry-owned roots; do not invent repo aliases
+// or resolve symlinks against today's filesystem for historical facts.
+const canonicalPath = (value: string) => normalizeFilesystemPath(normalizePath(value));
 
 // ---------------------------------------------------------------------------
 // Work vs evidence collection
 //
-// Actual work candidate types (the same scalar activity vocabulary the hub
-// already reads): invocations, turns, tools and session boundaries. Everything
-// else — cron ticks, candybar/crank executions, hook receipts and registry
-// refreshes, LLM metering, binding lifecycle, system and audio metadata — is
-// evidence collection. A crank check run (a `crank-*` candybar execution that
-// decides not to send, or an idle probe) never produces these types, so it can
-// never reset a project's work recency; crank presence and last check are
-// labelled separately from the inventory instead.
+// Candidate vocabulary only: origin/purpose evidence is checked separately.
+// Routine Hermes checks emit ordinary turn/tool events too; event type alone
+// cannot establish actual work.
 export const WORK_FACT_TYPES = [
   "bloodbank.conversation.turn.started",
   "bloodbank.conversation.turn.completed",
@@ -36,7 +36,11 @@ export const WORK_FACT_TYPES = [
   "bloodbank.agent.invocation.completed",
   "bloodbank.agent.invocation.failed",
   "bloodbank.agent.session.started",
-  "bloodbank.agent.session.ended"
+  "bloodbank.agent.session.ended",
+  "bloodbank.repo.task.created",
+  "bloodbank.repo.task.updated",
+  "bloodbank.repo.task.completed",
+  "bloodbank.repo.task.recorded"
 ] as const;
 const WORK_TYPE_SET: ReadonlySet<string> = new Set(WORK_FACT_TYPES);
 
@@ -109,7 +113,7 @@ export function projectModeFromDeclaration(decl: { raw?: string; commit: string 
   } catch {
     return { state: "unavailable", reason: "Committed .launch.yaml is invalid YAML.", commit: decl.commit };
   }
-  const mode = record(doc) && typeof doc.mode === "string" ? doc.mode.trim().toLowerCase() : undefined;
+  const mode = record(doc) && typeof doc.mode === "string" ? doc.mode : undefined;
   if (!mode || !(["develop", "launch", "live", "polish", "steady"] as const).includes(mode as never)) {
     return { state: "unavailable", reason: "Committed .launch.yaml has a missing or unknown mode.", commit: decl.commit };
   }
@@ -172,23 +176,26 @@ export function parseCrankInventory(stdout: string): CrankBinding[] {
   });
 }
 
-export type CrankPresence = { open: boolean; bindings: number; lastCheckAt?: string };
+export type CrankPresence = { open: boolean; bindings: number; lastCheckAt?: string; observedAt?: string };
 
 /** Resolve open bindings to canonical ids. Contradictory or unknown identity is flagged, never spread. */
 export function resolveCrankPresence(
   bindings: CrankBinding[],
   projects: ProjectRecord[]
 ): { byProject: Map<string, CrankPresence>; unbound: Array<{ name: string; reason: string }> } {
-  const byId = new Map(projects.map((p) => [p.id, p]));
-  const byPath = new Map(projects.map((p) => [normalizePath(p.repoPath), p]));
   const byProject = new Map<string, CrankPresence>();
   const unbound: Array<{ name: string; reason: string }> = [];
   for (const binding of bindings) {
     if (!binding.enabled || !binding.alive) continue; // disabled/dead bindings are not open
-    const slug = binding.projectSlug?.toLowerCase();
-    const bySlugId = slug && byId.has(slug) ? slug : undefined;
-    const root = binding.projectRoot ? normalizePath(binding.projectRoot) : undefined;
-    const byRootId = root ? byPath.get(root)?.id : undefined;
+    const slug = binding.projectSlug;
+    const slugMatches = projects.filter((p) => p.id === slug);
+    const root = binding.projectRoot ? canonicalPath(binding.projectRoot) : undefined;
+    const rootMatches = root ? projects.filter((p) => canonicalPath(p.repoPath) === root) : [];
+    if (slugMatches.length > 1 || rootMatches.length > 1) {
+      unbound.push({ name: binding.name, reason: "ambiguous canonical project identity" }); continue;
+    }
+    const bySlugId = slugMatches[0]?.id;
+    const byRootId = rootMatches[0]?.id;
     const id = bySlugId ?? byRootId;
     if (bySlugId && byRootId && bySlugId !== byRootId) {
       unbound.push({ name: binding.name, reason: `contradictory identity: slug ${bySlugId} vs path ${byRootId}` });
@@ -229,6 +236,16 @@ export type WorkFact = {
   invocationId?: string;
   parentInvocationId?: string;
   toolId?: string;
+  turnId?: string;
+  commandId?: string;
+  causationId?: string;
+  projectId?: string;
+  identityConflict?: boolean;
+  taskKey?: string;
+  taskId?: string;
+  routine?: boolean;
+  scheduled?: boolean;
+  noReply?: boolean;
 };
 
 export type AttributedFact = {
@@ -236,15 +253,20 @@ export type AttributedFact = {
   at: string;
   atMs: number;
   type: string;
-  kind: "turn" | "tool" | "invocation" | "session";
+  kind: "turn" | "tool" | "invocation" | "session" | "change";
   outcome: "completed" | "failed" | "started" | "other";
   actor: string;
-  basis: "path" | "causal";
+  basis: "path" | "causal" | "canonical";
+  /** Internal path evidence only; the serializer never returns absolute paths. */
   cwd?: string;
+  taskKey?: string;
+  taskId?: string;
 };
 
 export type AttributionResult = {
-  byProject: Map<string, { facts: AttributedFact[]; lastWorkAtMs: number; bases: Set<"path" | "causal"> }>;
+  byProject: Map<string, { facts: AttributedFact[]; lastWorkAtMs: number; bases: Set<AttributedFact["basis"]> }>;
+  ignoredRoutine: number;
+  unknownPurpose: number;
   duplicates: number;
   rejectedInvalidTime: number;
   rejectedFutureTime: number;
@@ -255,13 +277,13 @@ export type AttributionResult = {
 const UNATTRIBUTED_SAMPLE_CAP = 50;
 
 export function actorOf(f: WorkFact): string {
-  if (f.producer?.startsWith("hermes-agent:")) return f.producer.slice("hermes-agent:".length) || "unknown";
-  if (f.actorAgent) return f.actorAgent.replace(/^bloodbank\.agent\./, "") || f.actorAgent;
-  if (f.producer) return f.producer;
-  return f.cli ?? "unknown";
+  const candidate = f.producer?.startsWith("hermes-agent:") ? f.producer.slice("hermes-agent:".length)
+    : f.actorAgent?.replace(/^bloodbank\.agent\./, "") ?? f.producer ?? f.cli;
+  return candidate && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.test(candidate) ? candidate : "unknown";
 }
 
 function kindOf(type: string): AttributedFact["kind"] {
+  if (type.startsWith("bloodbank.repo.")) return "change";
   if (type.includes(".turn.")) return "turn";
   if (type.includes(".tool.")) return "tool";
   if (type.includes(".invocation.")) return "invocation";
@@ -277,115 +299,166 @@ function outcomeOf(f: WorkFact): AttributedFact["outcome"] {
 
 /** Session key for the causal join only; not the live-status fold's reassignment. */
 function sessionKey(f: WorkFact): string | undefined {
-  if (f.producer?.startsWith("hermes-agent:")) return `${f.producer}:${f.correlationId ?? "main"}`;
+  if (f.correlationId) return `${f.producer ?? f.cli ?? "agent"}:${f.correlationId}`;
   if (f.session && f.pane !== undefined) return `${f.cli ?? "agent"}:zellij:${f.session}:${f.pane}`;
-  if (f.correlationId) return `${f.cli ?? "agent"}:${f.correlationId}`;
   return undefined;
 }
 
-/**
- * Attribute every fact independently, in time order:
- * 1. A verified working directory at that fact: deepest registered repository
- *    containment wins (nested repos); an exact tie of two canonical ids on one
- *    path is ambiguous. The actor's binding never overrides a verified repo.
- * 2. A fact without a path joins its own session's most recent verified
- *    attribution (causal join carrying that evidence). When a session crosses
- *    repos, facts before the crossing keep the earlier project.
- * 3. Anything else is unattributed and flagged — never fanned out across every
- *    project the actor is bound to.
- * Replayed events dedupe by identity; invalid or future times are rejected.
- * Facts older than `fromMs` still feed the causal join but never count as work
- * in the window or order a project.
+function exactKeys(f: WorkFact): string[] {
+  return [
+    // Hermes tool envelopes use the session id as invocation_id: it is not an
+    // exact invocation anchor in that dialect.
+    f.invocationId && (f.invocationId !== f.correlationId || f.type.includes(".invocation.")) ? `i:${f.invocationId}` : undefined,
+    f.turnId ? `t:${f.turnId}` : undefined,
+    f.commandId ? `i:${f.commandId}` : undefined,
+    f.toolId ? `tool:${f.toolId}` : undefined,
+    `e:${f.id}`
+  ].filter((k): k is string => !!k);
+}
+
+/** Historical joins use exact anchors before bounded session continuity.
+ * Direct canonical/path evidence is checked per fact; unknown paths taint the
+ * session. Display filtering happens only after evidence has been resolved.
  */
 export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[], nowMs: number, fromMs = 0): AttributionResult {
-  const placed = projects
-    .map((p) => ({ id: p.id, path: normalizePath(p.repoPath) }))
-    .filter((p) => p.path.startsWith("/"));
-  const seen = new Set<string>();
-  const byProject = new Map<string, { facts: AttributedFact[]; lastWorkAtMs: number; bases: Set<"path" | "causal"> }>();
-  const sessionOwner = new Map<string, string>();
+  const placed = projects.map((p) => ({ id: p.id, path: canonicalPath(p.repoPath) })).filter((p) => p.path.startsWith("/"));
+  const byProject: AttributionResult["byProject"] = new Map();
   const unattributed: AttributionResult["unattributed"] = { total: 0, sample: [] };
-  let duplicates = 0;
-  let rejectedInvalidTime = 0;
-  let rejectedFutureTime = 0;
-
+  let duplicates = 0, rejectedInvalidTime = 0, rejectedFutureTime = 0, ignoredRoutine = 0, unknownPurpose = 0;
+  const seen = new Set<string>();
+  const ordered: Array<{ fact: WorkFact; ms: number }> = [];
+  for (const fact of facts) {
+    if (seen.has(fact.id)) { duplicates++; continue; }
+    seen.add(fact.id);
+    const time = validFactTime(fact.at, nowMs);
+    if ("reject" in time) { if (time.reject === "future-time") rejectedFutureTime++; else rejectedInvalidTime++; continue; }
+    if (isWorkFactType(fact.type)) ordered.push({ fact, ms: time.ms });
+  }
+  ordered.sort((a, b) => a.ms - b.ms || a.fact.id.localeCompare(b.fact.id));
   const flag = (f: WorkFact, reason: string) => {
-    unattributed.total += 1;
-    if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) {
-      unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });
-    }
+    unattributed.total++;
+    if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });
   };
 
-  const ordered = facts
-    .map((fact, index) => ({ fact, index, time: validFactTime(fact.at, nowMs) }))
-    .sort((a, b) => {
-      const ams = "ms" in a.time ? a.time.ms : -1;
-      const bms = "ms" in b.time ? b.time.ms : -1;
-      return ams - bms || a.index - b.index;
-    });
-
-  for (const { fact, time } of ordered) {
-    if (seen.has(fact.id)) {
-      duplicates += 1;
-      continue;
-    }
-    seen.add(fact.id);
-    if ("reject" in time) {
-      if (time.reject === "future-time") rejectedFutureTime += 1;
-      else rejectedInvalidTime += 1;
-      continue;
-    }
-    if (!isWorkFactType(fact.type)) continue; // evidence collection, queried out upstream
-
-    let projectId: string | undefined;
-    let basis: "path" | "causal" | undefined;
-    const cwd = fact.cwd ? normalizePath(fact.cwd) : undefined;
-    if (cwd?.startsWith("/")) {
-      const containing = placed.filter((p) => cwd === p.path || cwd.startsWith(`${p.path}/`));
-      if (!containing.length) {
-        flag(fact, "working directory is outside every registered repository");
-        continue;
-      }
-      const deepest = Math.max(...containing.map((p) => p.path.length));
-      const winners = containing.filter((p) => p.path.length === deepest);
-      if (winners.length > 1) {
-        flag(fact, `ambiguous repository containment: ${winners.map((w) => w.id).sort().join(", ")}`);
-        continue;
-      }
-      projectId = winners[0].id;
-      basis = "path";
-    } else {
-      const key = sessionKey(fact);
-      const joined = key ? sessionOwner.get(key) : undefined;
-      if (!joined) {
-        flag(fact, "no verified path and no causal session join");
-        continue;
-      }
-      projectId = joined;
-      basis = "causal";
-    }
-
-    const key = sessionKey(fact);
-    if (key && basis === "path") sessionOwner.set(key, projectId);
-    if (time.ms < fromMs) continue; // pre-window evidence feeds the join but never the window's work
-    const attributed: AttributedFact = {
-      id: fact.id,
-      at: new Date(time.ms).toISOString(),
-      atMs: time.ms,
-      type: fact.type,
-      kind: kindOf(fact.type),
-      outcome: outcomeOf(fact),
-      actor: actorOf(fact),
-      basis,
-      ...(cwd ? { cwd } : {})
-    };
-    const entry = byProject.get(projectId) ?? { facts: [], lastWorkAtMs: 0, bases: new Set<"path" | "causal">() };
-    entry.facts.push(attributed);
-    entry.lastWorkAtMs = Math.max(entry.lastWorkAtMs, time.ms);
-    entry.bases.add(basis);
-    byProject.set(projectId, entry);
+  // Scope no-send/scheduled evidence to a turn, not the actor's entire history.
+  // Raw prompts/replies are never needed: the reader supplies only booleans.
+  const runByFact = new Map<string, string>();
+  const activeRuns = new Map<string, string>();
+  const routineRuns = new Set<string>(), unknownRuns = new Set<string>();
+  for (const { fact: f } of ordered) {
+    const session = sessionKey(f);
+    if (f.type.endsWith("turn.started") && session) activeRuns.set(session, f.turnId ?? f.id);
+    const run = f.turnId ?? (session ? activeRuns.get(session) : undefined) ?? f.id;
+    runByFact.set(f.id, run);
+    if (f.routine || (f.scheduled && f.noReply)) routineRuns.add(run);
+    else if (f.scheduled || f.noReply) unknownRuns.add(run);
+    if ((f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) && session) activeRuns.delete(session);
   }
-  return { byProject, duplicates, rejectedInvalidTime, rejectedFutureTime, unattributed };
+
+  const direct = new Map<string, { id?: string; basis?: AttributedFact["basis"]; error?: string; cwd?: string }>();
+  const graph = new Map<string, Set<string>>();
+  const taintedKeys = new Map<string, number>();
+  const owners = new Map<string, Set<string>>();
+  const queue: Array<[string, string]> = [];
+  const addOwner = (key: string, id: string) => {
+    const ids = owners.get(key) ?? new Set<string>();
+    if (ids.has(id)) return;
+    ids.add(id); owners.set(key, ids); queue.push([key, id]);
+  };
+  for (const { fact: f, ms } of ordered) {
+    const cwd = f.cwd === undefined ? undefined : canonicalPath(f.cwd);
+    let id: string | undefined, basis: AttributedFact["basis"] | undefined, error: string | undefined;
+    if (cwd !== undefined) {
+      const containing = placed.filter((p) => cwd === p.path || cwd.startsWith(`${p.path}/`));
+      const deepest = containing.length ? Math.max(...containing.map((p) => p.path.length)) : 0;
+      const winners = containing.filter((p) => p.path.length === deepest);
+      if (!winners.length) error = "working directory is outside every registered repository";
+      else if (winners.length !== 1) error = "ambiguous repository containment";
+      else { id = winners[0].id; basis = "path"; }
+    }
+    if (f.projectId !== undefined) {
+      const matches = projects.filter((p) => p.id === f.projectId);
+      if (matches.length !== 1) error = "unknown or ambiguous canonical project identity";
+      else if (id && id !== f.projectId) error = "contradictory canonical identity and repository path";
+      else if (!error) { id = f.projectId; basis = basis ?? "canonical"; }
+    }
+    if (f.identityConflict) error = "contradictory canonical project identities";
+    direct.set(f.id, { id: error ? undefined : id, basis, error, cwd });
+    if (error || routineRuns.has(runByFact.get(f.id)!) || unknownRuns.has(runByFact.get(f.id)!)) {
+      for (const key of exactKeys(f)) taintedKeys.set(key, Math.min(taintedKeys.get(key) ?? ms, ms));
+      continue;
+    }
+    const keys = exactKeys(f);
+    if (!id) {
+      // Parent/cause links flow into a pathless child's own identities so its
+      // later completions/descendants can use the same verified anchor.
+      const causes = [f.causationId ? `e:${f.causationId}` : undefined, f.parentInvocationId ? `i:${f.parentInvocationId}` : undefined];
+      for (const cause of causes) if (cause) {
+        const edges = graph.get(cause) ?? new Set<string>();
+        for (const key of keys) edges.add(key);
+        graph.set(cause, edges);
+      }
+    }
+    for (const key of keys) {
+      const edges = graph.get(key) ?? new Set<string>();
+      for (const other of keys) if (other !== key) edges.add(other);
+      graph.set(key, edges);
+      if (id) addOwner(key, id);
+    }
+  }
+  // Linear graph propagation, capped at two distinct owners per key: anything
+  // beyond one is ambiguous, never an arbitrary winner.
+  for (let i = 0; i < queue.length; i++) {
+    const [key, id] = queue[i];
+    for (const next of graph.get(key) ?? []) if ((owners.get(next)?.size ?? 0) < 2) addOwner(next, id);
+  }
+  const taintQueue = [...taintedKeys.entries()];
+  for (let i = 0; i < taintQueue.length; i++) {
+    const [key, at] = taintQueue[i];
+    for (const next of graph.get(key) ?? []) if ((taintedKeys.get(next) ?? Infinity) > at) {
+      taintedKeys.set(next, at); taintQueue.push([next, at]);
+    }
+  }
+  const sessionOwner = new Map<string, { id: string; at: number }>();
+  for (const { fact: f, ms } of ordered) {
+    const d = direct.get(f.id)!;
+    const session = sessionKey(f);
+    const run = runByFact.get(f.id)!;
+    if ((f.type.endsWith("session.started") || f.type.endsWith("session.ended")) && session) sessionOwner.delete(session);
+    if (f.type.endsWith("session.ended")) continue;
+    if (d.error) { if (session) sessionOwner.delete(session); flag(f, d.error); continue; }
+    if (routineRuns.has(run)) { ignoredRoutine++; if (session) sessionOwner.delete(session); continue; }
+    if (unknownRuns.has(run)) { unknownPurpose++; if (session) sessionOwner.delete(session); continue; }
+    let id = d.id, basis = d.basis;
+    if (!id) {
+      if (exactKeys(f).some((k) => (taintedKeys.get(k) ?? Infinity) <= ms)) {
+        if (session) sessionOwner.delete(session);
+        flag(f, "causal anchor has unknown or contradictory evidence"); continue;
+      }
+      const ids = new Set(exactKeys(f).flatMap((k) => [...(owners.get(k) ?? [])]));
+      if (ids.size > 1) { if (session) sessionOwner.delete(session); flag(f, "ambiguous causal anchors"); continue; }
+      if (ids.size === 1) { id = [...ids][0]; basis = "causal"; }
+      else if (f.parentInvocationId) {
+        const parent = owners.get(`i:${f.parentInvocationId}`);
+        if (parent?.size === 1 && (taintedKeys.get(`i:${f.parentInvocationId}`) ?? Infinity) > ms) { id = [...parent][0]; basis = "causal"; }
+      }
+      // An explicit unresolved cause must never silently fall back to a newer
+      // session cwd. Pathless session-only facts have bounded continuity.
+      const explicit = !!(f.invocationId || f.parentInvocationId || f.causationId || f.commandId || f.turnId || f.toolId);
+      const prior = session ? sessionOwner.get(session) : undefined;
+      if (!id && !explicit && prior && ms - prior.at <= 2 * 60 * 60 * 1000) { id = prior.id; basis = "causal"; }
+    }
+    if (!id || !basis) { flag(f, "no verified path and no causal session join"); continue; }
+    if (session && d.id) sessionOwner.set(session, { id, at: ms });
+    if (f.type.endsWith("session.ended") && session) sessionOwner.delete(session);
+    if (f.type.includes(".session.")) continue; // presence/lifecycle evidence is not actual project work
+    if (ms < fromMs) continue;
+    const entry = byProject.get(id) ?? { facts: [], lastWorkAtMs: 0, bases: new Set<AttributedFact["basis"]>() };
+    entry.facts.push({ id: f.id, at: new Date(ms).toISOString(), atMs: ms, type: f.type, kind: kindOf(f.type), outcome: outcomeOf(f), actor: actorOf(f), basis,
+      ...(d.cwd ? { cwd: d.cwd } : {}), ...(f.taskKey ? { taskKey: f.taskKey } : {}), ...(f.taskId ? { taskId: f.taskId } : {}) });
+    entry.lastWorkAtMs = Math.max(entry.lastWorkAtMs, ms); entry.bases.add(basis); byProject.set(id, entry);
+  }
+  return { byProject, duplicates, rejectedInvalidTime, rejectedFutureTime, ignoredRoutine, unknownPurpose, unattributed };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +476,7 @@ export type ActivityRow = {
   boardUrl?: string;
   mode: ProjectModeView;
   lastWorkAt: string | null;
-  work?: { facts: number; basis: "path" | "causal" | "mixed" };
+  work?: { facts: number; basis: AttributedFact["basis"] | "mixed" };
   crank: CrankPresence & { open: boolean };
 };
 
@@ -438,6 +511,11 @@ export function isTimelineWindow(value: string): value is TimelineWindow {
 
 export type TimelineCoverage = {
   state: "observed" | "incomplete" | "unavailable";
+  intervals?: Array<{ from: string; to: string; state: "unobserved" | "observed" }>;
+  retention?: Array<{ types: string[]; from: string }>;
+  ignoredRoutine?: number;
+  unknownPurpose?: number;
+  unattributedCount?: number;
   detail?: string;
   capped: boolean;
   duplicates: number;
@@ -484,11 +562,12 @@ export function buildProjectTimeline(input: {
     outcome: f.outcome,
     actor: f.actor,
     basis: f.basis,
-    ...(f.cwd ? { cwd: f.cwd } : {})
+    ...(f.taskKey ? { taskKey: f.taskKey } : {}),
+    ...(f.taskId ? { taskId: f.taskId } : {})
   }));
   const metadata: ProjectTimeline["metadata"] = [];
-  if (input.crank?.open) {
-    metadata.push({ at: new Date(nowMs).toISOString(), kind: "crank-open", detail: `${input.crank.bindings} open Crank binding(s)` });
+  if (input.crank?.open && input.crank.observedAt) {
+    metadata.push({ at: input.crank.observedAt, kind: "crank-open", detail: `${input.crank.bindings} open Crank binding(s) at inventory observation` });
     if (input.crank.lastCheckAt) {
       metadata.push({ at: input.crank.lastCheckAt, kind: "crank-check", detail: "last scheduled Crank check" });
     }
@@ -515,7 +594,7 @@ export function buildProjectTimeline(input: {
     lastWorkAt: lastWorkAtMs ? new Date(lastWorkAtMs).toISOString() : null,
     work,
     workCapped,
-    metadata: metadata.slice(0, TIMELINE_METADATA_CAP),
+    metadata: metadata.filter((m) => { const t = validFactTime(m.at, nowMs); return "ms" in t && t.ms >= fromMs; }).slice(0, TIMELINE_METADATA_CAP),
     actors: [...actors.entries()]
       .map(([actor, a]) => ({ actor, facts: a.facts, lastAt: new Date(a.lastAtMs).toISOString() }))
       .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.actor.localeCompare(b.actor)),

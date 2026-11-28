@@ -14,6 +14,8 @@ export type ActivityRow = {
   cursor: number; id: string; type: string; collectedAt: string; time?: string; cli?: string; actorType?: string;
   actorAgent?: string; producer?: string; correlationId?: string; cwd?: string; pane?: string; session?: string; outcome?: string;
   invocationId?: string; parentInvocationId?: string; toolId?: string;
+  projectId?: string; turnId?: string; commandId?: string; causationId?: string;
+  taskKey?: string; taskId?: string; routine?: boolean; scheduled?: boolean; noReply?: boolean; identityConflict?: boolean;
 };
 export type HookReceiptRef = { invocationId: string; cli: string; native: string; status: string; publishStatus?: string };
 export type StoreChange = { cursor: number; kind: "event" | "receipt" | "snapshot"; invocation_id?: string };
@@ -233,7 +235,8 @@ export class EventStore {
   }
 
   /** The newest agent activity facts after `after`, oldest first, reduced to the scalar fields the hub joins on. */
-  activity(after: number, types: string[], limit = 30000): ActivityRow[] {
+  /** Project history opts into additional scalars; legacy agent/pad callers keep exactly their existing row shape. */
+  activity(after: number, types: string[], limit = 30000, projectEvidence = false): ActivityRow[] {
     if (!types.length) return [];
     const placeholders = types.map(() => "?").join(",");
     return this.db.prepare(`SELECT cursor,event_id,type,collected_at,
@@ -244,6 +247,17 @@ export class EventStore {
         json_extract(envelope,'$.data.zellij_session_name') AS zsession, json_extract(envelope,'$.data.outcome') AS outcome,
         json_extract(envelope,'$.data.invocation_id') AS invocation, json_extract(envelope,'$.data.parent_invocation_id') AS parent_invocation,
         coalesce(json_extract(envelope,'$.data.tool_use_id'), json_extract(envelope,'$.data.tool_call_id')) AS tool_id
+        ${projectEvidence ? `,
+        coalesce(json_extract(envelope,'$.data.context.repo'),json_extract(envelope,'$.data.repo')) AS project_id,
+        (json_extract(envelope,'$.data.context.repo') IS NOT NULL AND json_extract(envelope,'$.data.repo') IS NOT NULL AND json_extract(envelope,'$.data.context.repo') != json_extract(envelope,'$.data.repo')) AS identity_conflict,
+        json_extract(envelope,'$.data.turn_id') AS turn_id,
+        json_extract(envelope,'$.data.command_id') AS command_id,
+        json_extract(envelope,'$.causationid') AS cause_id,
+        coalesce(json_extract(envelope,'$.data.context.ticket_key'),json_extract(envelope,'$.data.ticket_key')) AS task_key,
+        coalesce(json_extract(envelope,'$.data.task_id'),json_extract(envelope,'$.data.ticket_id')) AS task_id,
+        coalesce(json_extract(envelope,'$.data.purpose'),json_extract(envelope,'$.data.context.reason'),json_extract(envelope,'$.data.payload.purpose'),json_extract(envelope,'$.data.payload.extra.purpose')) IN ('health-check','health-probe','crank-check','no-send','idle-check','registry-refresh','monitoring') AS routine,
+        coalesce(json_extract(envelope,'$.data.platform'),json_extract(envelope,'$.data.payload.platform'),json_extract(envelope,'$.data.payload.extra.platform')) = 'cron' AS scheduled,
+        coalesce(json_extract(envelope,'$.data.reply_text'), '') = 'NO_REPLY' AS no_reply` : ""}
       FROM events WHERE cursor>? AND type IN (${placeholders}) ORDER BY cursor DESC LIMIT ?`)
       .all(after, ...types, Math.max(1, Math.min(limit, 60000)))
       .reverse()
@@ -262,6 +276,16 @@ export class EventStore {
         invocationId: typeof row.invocation === "string" ? row.invocation : undefined,
         parentInvocationId: typeof row.parent_invocation === "string" ? row.parent_invocation : undefined,
         toolId: typeof row.tool_id === "string" ? row.tool_id : undefined,
+        ...(projectEvidence ? {
+          identityConflict: row.identity_conflict === 1,
+          projectId: typeof row.project_id === "string" ? row.project_id : undefined,
+          turnId: typeof row.turn_id === "string" ? row.turn_id : undefined,
+          commandId: typeof row.command_id === "string" ? row.command_id : undefined,
+          causationId: typeof row.cause_id === "string" ? row.cause_id : undefined,
+          taskKey: typeof row.task_key === "string" && /^[A-Z][A-Z0-9]*-[0-9]+$/.test(row.task_key) ? row.task_key : undefined,
+          taskId: typeof row.task_id === "string" && /^(?:[A-Z][A-Z0-9]*-[0-9]+|[a-f0-9-]{36})$/.test(row.task_id) ? row.task_id : undefined,
+          routine: row.routine === 1, scheduled: row.scheduled === 1, noReply: row.no_reply === 1
+        } : {}),
       }));
   }
 

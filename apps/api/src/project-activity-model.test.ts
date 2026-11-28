@@ -97,6 +97,9 @@ test("mode matrix: declared modes render, steady is the legacy develop alias, co
 test("mode matrix: arrays, mappings, null, booleans, numbers and empty strings are unavailable, never coerced", () => {
   const commit = "b".repeat(40);
   for (const raw of [
+    "mode: LIVE\n",
+    "mode: ' live'\n",
+    "mode: 'live '\n",
     "mode: [launch]\n",
     "mode: [steady]\n",
     "mode: [live]\n",
@@ -215,8 +218,8 @@ test("attribution: pre-window facts feed the causal join but never count as work
   const projects = [project("alpha", "/repos/alpha")];
   const corr = "windowed";
   const facts = [
-    fact({ id: "old-path", at: "2026-11-20T09:00:00Z", cwd: "/repos/alpha", producer: "hermes-agent:pm", correlationId: corr }),
-    fact({ id: "joined", at: "2026-11-28T10:00:00Z", producer: "hermes-agent:pm", correlationId: corr, type: "bloodbank.agent.tool.completed" })
+    fact({ id: "old-path", at: "2026-11-20T09:00:00Z", cwd: "/repos/alpha", producer: "hermes-agent:pm", correlationId: corr, invocationId: "anchored" }),
+    fact({ id: "joined", at: "2026-11-28T10:00:00Z", producer: "hermes-agent:pm", correlationId: corr, invocationId: "anchored", type: "bloodbank.agent.tool.completed" })
   ];
   const result = attributeWorkFacts(facts, projects, NOW, NOW - 3 * 24 * 60 * 60 * 1000);
   assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["joined"], "the 8-day-old fact is outside the window");
@@ -261,7 +264,7 @@ test("timeline: fixed real-time axis, windowed facts, failed facts distinct from
   const t24 = buildProjectTimeline({
     project: project("alpha", "/repos/alpha"),
     facts,
-    crank: { open: true, bindings: 1, lastCheckAt: "2026-11-28T11:55:00Z" },
+    crank: { open: true, bindings: 1, observedAt: "2026-11-28T12:00:00Z", lastCheckAt: "2026-11-28T11:55:00Z" },
     coverage,
     window: "24h",
     nowMs: NOW
@@ -310,6 +313,66 @@ test("timeline: capped and retention-edge coverage is reported, never empty-quie
   assert.match(timeline.coverage.detail!, /unobserved, not quiet/);
   assert.equal(timeline.work.length, 0);
   assert.equal(timeline.lastWorkAt, null);
+});
+
+test("review causal identity: exact parent/tool/cause joins, ambiguity and tainted anchors fail closed", () => {
+  const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
+  const result = attributeWorkFacts([
+    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "a", toolId: "tool", at: "2026-11-28T09:00:00Z" }),
+    fact({ id: "child", parentInvocationId: "a", at: "2026-11-28T09:01:00Z" }),
+    fact({ id: "tool-result", toolId: "tool", at: "2026-11-28T09:02:00Z" }),
+    fact({ id: "caused", causationId: "anchor", at: "2026-11-28T09:03:00Z" }),
+    fact({ id: "bad-path", cwd: "/unknown", invocationId: "a", at: "2026-11-28T09:04:00Z" }),
+    fact({ id: "tainted", invocationId: "a", at: "2026-11-28T09:05:00Z" }),
+    fact({ id: "conflict-a", cwd: "/repos/alpha", invocationId: "shared", at: "2026-11-28T09:06:00Z" }),
+    fact({ id: "conflict-b", cwd: "/repos/beta", invocationId: "shared", at: "2026-11-28T09:07:00Z" }),
+    fact({ id: "conflict-end", invocationId: "shared", at: "2026-11-28T09:08:00Z" }),
+    fact({ id: "canonical-conflict", cwd: "/repos/alpha", projectId: "beta", at: "2026-11-28T09:09:00Z" })
+  ], projects, NOW);
+  // Known direct history remains, but unknown paths poison borrowed anchors.
+  assert.ok(result.byProject.get("alpha")!.facts.some((f) => f.id === "anchor"));
+  assert.deepEqual(result.byProject.get("alpha")!.facts.filter((f) => ["child", "tool-result", "caused"].includes(f.id)).map((f) => f.id), ["child", "tool-result", "caused"], "later unknown path does not rewrite earlier causal history");
+  for (const id of ["tainted", "conflict-end", "canonical-conflict"]) {
+    assert.ok(![...result.byProject.values()].some((p) => p.facts.some((f) => f.id === id)), id);
+  }
+  const safe = attributeWorkFacts([
+    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "safe", toolId: "safe-tool" }),
+    fact({ id: "child", parentInvocationId: "safe", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "tool-result", toolId: "safe-tool", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "cause", causationId: "anchor", at: "2026-11-28T10:03:00Z" })
+  ], projects, NOW);
+  assert.deepEqual(safe.byProject.get("alpha")!.facts.map((f) => f.id), ["anchor", "child", "tool-result", "cause"]);
+  const nested = attributeWorkFacts([
+    fact({ id: "root", cwd: "/repos/alpha", invocationId: "parent" }),
+    fact({ id: "child-start", invocationId: "child", parentInvocationId: "parent", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "child-end", invocationId: "child", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "grandchild", parentInvocationId: "child", at: "2026-11-28T10:03:00Z" })
+  ], projects, NOW);
+  assert.deepEqual(nested.byProject.get("alpha")!.facts.map((f) => f.id), ["root", "child-start", "child-end", "grandchild"]);
+});
+
+test("review classification: monitoring purposes and their children never count; ambiguous scheduled work is explicit unknown", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  const result = attributeWorkFacts([
+    fact({ id: "start", type: "bloodbank.conversation.turn.started", correlationId: "s", turnId: "t", cwd: "/repos/alpha", routine: true }),
+    fact({ id: "tool", type: "bloodbank.agent.tool.completed", correlationId: "s", cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "end", type: "bloodbank.conversation.turn.completed", correlationId: "s", turnId: "t", cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "scheduled", cwd: "/repos/alpha", scheduled: true, at: "2026-11-28T10:03:00Z" }),
+    fact({ id: "silent-unknown", cwd: "/repos/alpha", noReply: true, at: "2026-11-28T10:03:30Z" }),
+    fact({ id: "session", type: "bloodbank.agent.session.started", cwd: "/repos/alpha", at: "2026-11-28T10:04:00Z" })
+  ], projects, NOW);
+  assert.equal(result.byProject.size, 0);
+  assert.equal(result.ignoredRoutine, 3);
+  assert.equal(result.unknownPurpose, 2);
+});
+
+test("review session continuity expires instead of borrowing an arbitrarily old cwd", () => {
+  const result = attributeWorkFacts([
+    fact({ id: "old", cwd: "/repos/alpha", correlationId: "s", at: "2026-11-28T08:00:00Z" }),
+    fact({ id: "unknown", correlationId: "s", at: "2026-11-28T11:00:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.equal(result.unattributed.total, 1);
+  assert.equal(result.byProject.get("alpha")!.lastWorkAtMs, Date.parse("2026-11-28T08:00:00Z"));
 });
 
 test("window vocabulary is exactly 1h, 24h and 3d", () => {

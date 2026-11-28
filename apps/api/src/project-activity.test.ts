@@ -7,11 +7,14 @@ import { test } from "node:test";
 import Fastify from "fastify";
 import type { ProjectRecord } from "./hub-model.js";
 import { committedDeclaration } from "./products.js";
-import type { ActivityRow as StoreActivityRow } from "./event-store.js";
+import { EventStore, type ActivityRow as StoreActivityRow } from "./event-store.js";
+import { pruneEvents, DEFAULT_RETENTION } from "./event-retention.js";
+import { getProjectActivityProjects, getRegisteredProjects } from "./hub.js";
 import {
   createProjectActivity,
   defaultCrankReader,
   registerProjectActivityRoutes,
+  storeEvents,
   type EventRead,
   type ProjectActivityDeps
 } from "./project-activity.js";
@@ -209,9 +212,7 @@ test("actual GET: the read reveals no private bodies, transcripts, payloads or c
   for (const leak of ["op://", "buyer@example.com", "delorenj", "/home/"]) {
     assert.ok(!text.includes(leak), `leaked ${leak}`);
   }
-  assert.match(scrubbed.sources.registry.detail, /<ref>/);
-  assert.match(scrubbed.sources.registry.detail, /<email>/);
-  assert.match(scrubbed.sources.registry.detail, /<path>/);
+  assert.equal(scrubbed.sources.registry.detail, "Project registry unavailable.");
 });
 
 test("actual GET: timeline serves the fixed axis, work facts with outcomes, actors, metadata lane and honest coverage", async () => {
@@ -237,7 +238,7 @@ test("actual GET: timeline serves the fixed axis, work facts with outcomes, acto
   );
   assert.equal(body.work[1].outcome, "failed", "explicit failure, distinct from quiet");
   assert.equal(body.work[0].basis, "path");
-  assert.equal(body.work[0].cwd, "/repos/alpha");
+  assert.equal(body.work[0].cwd, undefined, "absolute evidence paths are internal only");
   assert.deepEqual(body.actors, [{ actor: "alpha-pm", facts: 2, lastAt: "2026-11-28T10:30:00.000Z" }]);
   assert.deepEqual(body.metadata.map((m: { kind: string }) => m.kind), ["crank-check", "crank-open"]);
   assert.equal(body.coverage.state, "incomplete", "retention begins after the window start");
@@ -248,7 +249,7 @@ test("actual GET: timeline serves the fixed axis, work facts with outcomes, acto
 
   const t1h = await h.get("/api/modules/project-activity/alpha/timeline?window=1h");
   assert.deepEqual(t1h.work, [], "both facts are outside 1h; quiet under observed coverage is not fabricated work");
-  assert.equal(t1h.coverage.state, "observed");
+  assert.equal(t1h.coverage.state, "incomplete", "display controls cannot establish collection continuity");
   assert.equal(t1h.axis.from, "2026-11-28T11:00:00.000Z");
 });
 
@@ -358,7 +359,7 @@ test("actual GET: mode renders from the real pinned committed declaration; matri
     assert.equal(dirty.projects.find((p: { id: string }) => p.id === "alpha").mode.mode, "launch");
 
     // Non-string modes are unavailable for the invalid repo and never reclassify the neighbor.
-    for (const raw of ["mode: [launch]\n", "mode: {value: live}\n", "mode: null\n", "mode: 123\n", "mode: true\n", "mode: ''\n"]) {
+    for (const raw of ["mode: LIVE\n", "mode: ' live'\n", "mode: 'live '\n", "mode: [launch]\n", "mode: {value: live}\n", "mode: null\n", "mode: 123\n", "mode: true\n", "mode: ''\n"]) {
       await writeFile(join(repo, ".launch.yaml"), raw);
       gitAt(repo, "add", ".launch.yaml");
       gitAt(repo, "commit", "-m", "invalid mode");
@@ -414,4 +415,244 @@ test("actual GET: attribution ambiguity is flagged and never spread; replay and 
   assert.match(body.coverage.unattributed.sample[0].reason, /no verified path/);
   const unboundWork = body.unbound.find((u: { source: string }) => u.source === "work");
   assert.equal(unboundWork.name, "unbound-director", "flagged identity is visible, never fanned across projects");
+});
+
+// Review regressions: actual shared store + actual routes (never server.ts).
+let sequence = 0;
+function seed(store: EventStore, env: Record<string, unknown>, collected = String(env.time)) {
+  const event: Record<string, unknown> = { type: "bloodbank.conversation.turn.completed", producer: "hermes-agent:director", ...env };
+  store.ingest({ stream: "PRIVATE_TEST", sequence: ++sequence, subject: String(event.type), data: Buffer.from(JSON.stringify(event)) });
+  store.db.prepare("UPDATE events SET collected_at=? WHERE event_id=?").run(collected, String(event.id));
+}
+function realHarness(store: EventStore, over: Partial<ProjectActivityDeps> = {}) {
+  const clock = { t: T0 };
+  const deps: ProjectActivityDeps = {
+    projects: async () => ({ projects: [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")] }),
+    crank: async () => "[]", declaration: async () => ({ commit: "a".repeat(40) }),
+    events: storeEvents(store), now: () => clock.t, ...over
+  };
+  const app = Fastify();
+  registerProjectActivityRoutes(app, createProjectActivity(deps));
+  const response = (url = "/api/modules/project-activity") => app.inject({ method: "GET", url });
+  const get = async (url?: string) => { const r = await response(url); assert.equal(r.statusCode, 200, r.body); return r.json(); };
+  return { app, deps, clock, get, response };
+}
+
+test("review Q2: inclusive singleton/boundary/no-match EventStore reads survive the GET adapter", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "at-boundary", time: "2026-11-25T12:00:00.000Z", data: { working_directory: "/repos/alpha" } });
+  const h = realHarness(s);
+  try {
+    assert.equal(storeEvents(s)("2026-11-25T12:00:00.000Z", 20).rows.length, 1);
+    assert.equal(storeEvents(s)("2026-11-25T12:00:00.001Z", 20).rows.length, 0);
+    assert.equal((await h.get()).projects[0].lastWorkAt, "2026-11-25T12:00:00.000Z");
+    assert.deepEqual((await h.get("/api/modules/project-activity/alpha/timeline?window=3d")).work.map((f: { id: string }) => f.id), ["at-boundary"]);
+  } finally { await h.app.close(); s.close(); }
+  const empty = new EventStore(":memory:");
+  assert.equal(storeEvents(empty)("2026-11-25T12:00:00Z", 20).rows.length, 0); empty.close();
+});
+
+test("review Q3/Q9: exact invocation anchors win over overlapping session work and display windows", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "a-start", type: "bloodbank.agent.invocation.started", time: "2026-11-28T10:00:00Z", correlationid: "director-session", data: { working_directory: "/repos/alpha", invocation_id: "invoke-a" } });
+  seed(s, { id: "b-start", type: "bloodbank.agent.invocation.started", time: "2026-11-28T10:05:00Z", correlationid: "director-session", data: { working_directory: "/repos/beta", invocation_id: "invoke-b" } });
+  seed(s, { id: "a-end", type: "bloodbank.agent.invocation.completed", time: "2026-11-28T11:30:00Z", correlationid: "director-session", data: { invocation_id: "invoke-a" } });
+  const h = realHarness(s);
+  try {
+    for (const window of ["1h", "24h", "3d"]) {
+      const t = await h.get(`/api/modules/project-activity/alpha/timeline?window=${window}`);
+      assert.equal(t.lastWorkAt, "2026-11-28T11:30:00.000Z");
+      assert.ok(t.work.some((f: { id: string; basis: string }) => f.id === "a-end" && f.basis === "causal"));
+    }
+    const beta = await h.get("/api/modules/project-activity/beta/timeline");
+    assert.ok(!beta.work.some((f: { id: string }) => f.id === "a-end"));
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review Q3: missing session, unknown path, explicit missing cause and ended session never borrow stale ownership", async () => {
+  const s = new EventStore(":memory:");
+  const facts = [
+    { id: "a", time: "2026-11-28T09:00:00Z", data: { working_directory: "/repos/alpha" } },
+    { id: "no-session", time: "2026-11-28T09:01:00Z", data: {} },
+    { id: "b", time: "2026-11-28T09:02:00Z", correlationid: "s", data: { working_directory: "/repos/alpha" } },
+    { id: "outside", time: "2026-11-28T09:03:00Z", correlationid: "s", data: { working_directory: "/unregistered" } },
+    { id: "after-outside", time: "2026-11-28T09:04:00Z", correlationid: "s", data: {} },
+    { id: "c", time: "2026-11-28T09:05:00Z", correlationid: "s", data: { working_directory: "/repos/alpha" } },
+    { id: "unknown-cause", time: "2026-11-28T09:06:00Z", correlationid: "s", data: { invocation_id: "not-observed" } },
+    { id: "end", type: "bloodbank.agent.session.ended", time: "2026-11-28T09:07:00Z", correlationid: "s", data: {} },
+    { id: "after-end", time: "2026-11-28T09:08:00Z", correlationid: "s", data: {} }
+  ];
+  for (const f of facts) seed(s, f);
+  const h = realHarness(s);
+  try {
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    for (const id of ["no-session", "outside", "after-outside", "unknown-cause", "after-end"]) assert.ok(!t.work.some((f: { id: string }) => f.id === id), id);
+    assert.equal((await h.get()).coverage.unattributed.total, 5);
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review Q4: gateway canonical context, exact turn/command/causation and repo changes are scalar work evidence", async () => {
+  const s = new EventStore(":memory:");
+  // Source-contract-shaped quartet: gateway turn events omit cwd/context;
+  // invocation events carry context.repo and all four share command/turn ids.
+  const data = { command_id: "cmd", turn_id: "cmd" };
+  seed(s, { id: "turn-start", type: "bloodbank.conversation.turn.started", time: "2026-11-28T11:00:00Z", data: { ...data, prompt_text: "PRIVATE PROMPT" } });
+  seed(s, { id: "invoke-start", type: "bloodbank.agent.invocation.started", time: "2026-11-28T11:00:00Z", causationid: "turn-start", data: { ...data, invocation_id: "cmd", context: { repo: "alpha", ticket_key: "A-1" } } });
+  seed(s, { id: "invoke-end", type: "bloodbank.agent.invocation.completed", time: "2026-11-28T11:10:00Z", causationid: "invoke-start", data: { ...data, invocation_id: "cmd", context: { repo: "alpha", ticket_key: "A-1" } } });
+  seed(s, { id: "turn-end", type: "bloodbank.conversation.turn.completed", time: "2026-11-28T11:10:00Z", causationid: "invoke-end", data });
+  seed(s, { id: "task", type: "bloodbank.repo.task.completed", time: "2026-11-28T11:15:00Z", data: { repo: "alpha", task_id: "11111111-1111-4111-8111-111111111111", ticket_key: "A-1", title: "PRIVATE TITLE" } });
+  seed(s, { id: "conflicting-identities", type: "bloodbank.repo.task.completed", time: "2026-11-28T11:20:00Z", data: { context: { repo: "alpha" }, repo: "beta", title: "PRIVATE CONFLICT" } });
+  const h = realHarness(s, { boardUrl: () => "https://plane.example/33god/projects/board/issues/" });
+  try {
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.equal(t.work.length, 5);
+    assert.equal(t.work.find((f: { id: string }) => f.id === "task").kind, "change");
+    assert.equal(t.work.find((f: { id: string }) => f.id === "invoke-start").basis, "canonical");
+    assert.equal(t.workLinks[0].key, "A-1");
+    assert.ok(!JSON.stringify(t).includes("PRIVATE"));
+    assert.ok(!JSON.stringify(t).includes("/repos/"));
+    assert.ok(!("projectId" in s.activity(0, ["bloodbank.agent.invocation.started"])[0]), "legacy activity shape is unchanged");
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review Q5: empty, stale, disconnected, catch-up and per-type retention are never observed-quiet", async () => {
+  for (const observation of [undefined, { state: "stopped", pending: 0 }, { state: "live", pending: 2, catching_up: true }, { state: "live", pending: 0 }]) {
+    const s = new EventStore(":memory:");
+    const h = realHarness(s, { events: storeEvents(s, observation ? () => observation : undefined) });
+    try {
+      let t = await h.get("/api/modules/project-activity/alpha/timeline");
+      assert.equal(t.coverage.state, "incomplete");
+      assert.notEqual((await h.get()).sources.events.state, "ok");
+      seed(s, { id: "old", type: "bloodbank.repo.task.completed", time: "2026-11-20T12:00:00Z", data: { repo: "alpha" } });
+      h.clock.t += 6000;
+      t = await h.get("/api/modules/project-activity/alpha/timeline");
+      assert.equal(t.coverage.state, "incomplete");
+      assert.equal(t.coverage.intervals[0].state, "unobserved");
+      assert.notEqual((await h.get()).sources.events.state, "ok");
+    } finally { await h.app.close(); s.close(); }
+  }
+  const s = new EventStore(":memory:");
+  seed(s, { id: "durable", type: "bloodbank.repo.task.completed", time: "2026-11-20T12:00:00Z", data: { repo: "alpha" } });
+  seed(s, { id: "tool-pruned", type: "bloodbank.agent.tool.completed", time: "2026-11-26T12:00:00Z", data: { working_directory: "/repos/alpha" } });
+  const pruned = await pruneEvents(s, { ...DEFAULT_RETENTION, telemetryDays: 1 }, { now: T0, yieldBetweenBatches: false });
+  assert.equal(pruned.telemetry, 1);
+  const h = realHarness(s);
+  try {
+    const t = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    assert.deepEqual(t.work, []); assert.equal(t.coverage.state, "incomplete");
+    assert.equal(t.coverage.retention.length, 14, "bounds are per vocabulary type, not any-type oldest row");
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review Q6: Hermes-shaped health NO_REPLY turn and children are excluded without exposing bodies", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "health-start", type: "bloodbank.conversation.turn.started", time: "2026-11-28T11:00:00Z", correlationid: "health-session", data: { working_directory: "/repos/alpha", turn_id: "health-turn", prompt_text: "PRIVATE routine health only" } });
+  seed(s, { id: "health-tool", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:01:00Z", correlationid: "health-session", data: { working_directory: "/repos/alpha", invocation_id: "health-session", tool_call_id: "health-tool", arguments: { command: "PRIVATE health command" }, result: "PRIVATE" } });
+  seed(s, { id: "health-end", type: "bloodbank.conversation.turn.completed", time: "2026-11-28T11:02:00Z", correlationid: "health-session", data: { working_directory: "/repos/alpha", turn_id: "health-turn", reply_text: "NO_REPLY", payload: { platform: "cron", final_response: "NO_REPLY" } } });
+  seed(s, { id: "real-work", time: "2026-11-28T11:10:00Z", correlationid: "health-session", data: { working_directory: "/repos/alpha" } });
+  const h = realHarness(s);
+  try {
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(t.work.map((f: { id: string }) => f.id), ["real-work"]);
+    assert.equal(t.coverage.ignoredRoutine, 3);
+    assert.ok(!JSON.stringify(t).includes("PRIVATE"));
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review Q7/Q8: mixed concurrent routes share executable reads; stale presence keeps original timestamp and failure sources", async () => {
+  const root = await mkdtemp(join(tmpdir(), "holoc77-mixed-"));
+  const bin = join(root, "pj"); const log = join(root, "calls");
+  const s = new EventStore(":memory:");
+  await writeFile(bin, `#!/bin/sh\nprintf x >> '${log}'\nsleep 0.1\nprintf '%s' '[{"name":"b","enabled":true,"alive":true,"projectSlug":"alpha"}]'\n`); await chmod(bin, 0o700);
+  let broken = false;
+  const reader = defaultCrankReader(bin);
+  const h = realHarness(s, {
+    crank: () => { if (broken) throw new Error("Bearer PRIVATE_CREDENTIAL"); return reader(); },
+    projects: async () => broken ? { projects: [], down: "Bearer PRIVATE_CREDENTIAL" } : { projects: [project("alpha", "/repos/alpha")] }
+  });
+  try {
+    await Promise.all(Array.from({ length: 16 }, (_, i) => h.get(i % 2 ? "/api/modules/project-activity/alpha/timeline?window=1h" : undefined)));
+    assert.equal(await readFile(log, "utf8"), "x", "one executable for all list/detail/window fanout");
+    broken = true; h.clock.t += 3600000;
+    const t = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    assert.equal(t.sources.registry.state, "stale"); assert.equal(t.sources.crank.state, "stale");
+    assert.equal(t.sources.crank.ageSeconds, 3600);
+    assert.equal(t.metadata.find((m: { kind: string }) => m.kind === "crank-open").at, "2026-11-28T12:00:00.000Z");
+    assert.ok(!JSON.stringify(t).includes("PRIVATE_CREDENTIAL"));
+    broken = false; h.clock.t += 6000;
+    assert.equal((await h.get()).sources.crank.state, "ok");
+    assert.equal(await readFile(log, "utf8"), "xx");
+  } finally { await h.app.close(); s.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("review concurrency: declarations coalesce per project and are globally bounded across list/detail", async () => {
+  const s = new EventStore(":memory:");
+  const projects = Array.from({ length: 12 }, (_, i) => project(`p${i}`, `/repos/p${i}`));
+  for (const p of projects) seed(s, { id: p.id, time: "2026-11-28T11:00:00Z", data: { working_directory: p.repoPath } });
+  let active = 0, max = 0, calls = 0;
+  const h = realHarness(s, {
+    projects: async () => ({ projects }),
+    declaration: async () => {
+      calls++; active++; max = Math.max(max, active);
+      await new Promise((resolve) => setTimeout(resolve, 10)); active--;
+      return { commit: "a".repeat(40) };
+    }
+  });
+  try {
+    await Promise.all([h.get(), ...projects.flatMap((p) => [h.get(`/api/modules/project-activity/${p.id}/timeline`), h.get(`/api/modules/project-activity/${p.id}/timeline?window=1h`)])]);
+    assert.equal(calls, projects.length);
+    assert.ok(max <= 4, `maximum declaration concurrency ${max}`);
+  } finally { await h.app.close(); s.close(); }
+});
+
+test("review concurrency: a slow declaration stays single-flight beyond cache TTL", async () => {
+  const s = new EventStore(":memory:");
+  let entered!: () => void, release!: () => void, calls = 0;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = realHarness(s, { declaration: async () => { calls++; entered(); await gate; return { commit: "a".repeat(40) }; } });
+  try {
+    const first = h.get("/api/modules/project-activity/alpha/timeline");
+    await started;
+    h.clock.t += 6000;
+    const second = h.get("/api/modules/project-activity/alpha/timeline?window=1h");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(calls, 1);
+    release(); await Promise.all([first, second]);
+  } finally { release(); await h.app.close(); s.close(); }
+});
+
+test("review Q1: real executable stderr and all adapter failures have fixed classified response messages", async () => {
+  const root = await mkdtemp(join(tmpdir(), "holoc77-private-error-")); const bin = join(root, "pj");
+  await writeFile(bin, "#!/bin/sh\nprintf '%s' 'Authorization: Bearer PRIVATE_SENTINEL password=PRIVATE_BODY' >&2\nexit 1\n"); await chmod(bin, 0o700);
+  const s = new EventStore(":memory:");
+  const h = realHarness(s, { crank: defaultCrankReader(bin), events: () => { throw new Error("Authorization: Bearer PRIVATE_SENTINEL"); } });
+  try {
+    const list = await h.get(); const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.equal(list.sources.crank.detail, "Crank inventory unavailable.");
+    assert.equal(t.coverage.state, "unavailable");
+    assert.ok(!JSON.stringify([list, t]).includes("PRIVATE"));
+  } finally { await h.app.close(); s.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("review Q10/F9: dot segments normalize to registry roots; lossless registry claims flag duplicate identity without changing legacy reader", async () => {
+  const s = new EventStore(":memory:");
+  seed(s, { id: "dot", time: "2026-11-28T11:00:00Z", data: { working_directory: "/repos/alpha/../beta" } });
+  const h = realHarness(s);
+  try { assert.deepEqual((await h.get()).projects.map((p: { id: string }) => p.id), ["beta"]); }
+  finally { await h.app.close(); s.close(); }
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ projects: { one: { project_id: "alpha", repo_path: "/repos/alpha" }, two: { project_id: "alpha", repo_path: "/repos/beta" } } }));
+  const empty = new EventStore(":memory:");
+  const conflicting = realHarness(empty, { projects: getProjectActivityProjects });
+  try {
+    assert.equal((await getProjectActivityProjects()).projects.length, 2);
+    assert.equal((await getRegisteredProjects()).projects.length, 1, "legacy Products/hub behavior unchanged");
+    const list = await conflicting.get();
+    assert.equal(list.sources.registry.state, "down"); assert.equal(list.unbound[0].source, "registry"); assert.deepEqual(list.projects, []);
+    assert.equal((await conflicting.response("/api/modules/project-activity/alpha/timeline")).statusCode, 409);
+  } finally { globalThis.fetch = original; await conflicting.app.close(); empty.close(); }
+  const unavailable = new EventStore(":memory:");
+  const down = realHarness(unavailable, { projects: async () => ({ projects: [], down: "private" }) });
+  assert.equal((await down.response("/api/modules/project-activity/alpha/timeline")).statusCode, 503); await down.app.close(); unavailable.close();
 });
