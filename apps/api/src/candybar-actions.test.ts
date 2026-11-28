@@ -105,8 +105,7 @@ test("the list reads 30 invocations per candybar, keeps lastRun as the newest, a
   const p = await readCandybars({ fetchImpl: impl, baseUrl: BASE, now: () => NOW });
   assert.ok(calls.some((c) => c.path === `/candybars/${UTC_ID}/invocations` && c.search === "?limit=30"));
   assert.equal(calls.filter((c) => c.path === "/profiles").length, 1, "one profiles call per refresh");
-  assert.equal(calls.filter((c) => c.path === "/steward/tasks").length, 1);
-  assert.equal(calls.find((c) => c.path === "/steward/tasks")?.search, "?limit=200");
+  assert.deepEqual(calls.filter((c) => c.path === "/steward/tasks").map((c) => c.search).sort(), ["?active=1&limit=200", "?limit=200"]);
   const row = p.candybars.find((c) => c.id === UTC_ID)!;
   assert.equal(row.lastRun?.result, "fail");
   assert.deepEqual(row.history, ["success", "running", "fail"]);
@@ -119,6 +118,22 @@ test("the list reads 30 invocations per candybar, keeps lastRun as the newest, a
   assert.equal(p.candybars.find((c) => c.id === NY)?.profile, null, "readable profiles, none for this candybar");
   assert.deepEqual(p.candybars.find((c) => c.id === NY)?.tasks, { active: [], latest: {} });
   assert.equal(JSON.stringify(p).includes("planted"), false);
+});
+
+test("an active task older than the newest 200 still shows; a failed active read leaves the newest list", async () => {
+  const routes = healthy();
+  const newest = routes["GET /steward/tasks"];
+  const stuck = task({ id: "t-old", status: "queued", createdAt: "2026-10-01T00:00:00Z", startedAt: null });
+  routes["GET /steward/tasks"] = (call) => call.search.includes("active=1") ? json({ tasks: [task(), stuck] }) : newest(call);
+  let p = await readCandybars({ fetchImpl: fake(routes).impl, baseUrl: BASE, now: () => NOW });
+  let row = p.candybars.find((c) => c.id === UTC_ID)!;
+  assert.deepEqual(row.tasks?.active.map((t) => t.id).sort(), ["t-old", "t1"], "t1 is in both reads and shows once");
+  resetCandybarCache();
+  routes["GET /steward/tasks"] = (call) => call.search.includes("active=1") ? new Response("bad gateway", { status: 502 }) : newest(call);
+  p = await readCandybars({ fetchImpl: fake(routes).impl, baseUrl: BASE, now: () => NOW });
+  row = p.candybars.find((c) => c.id === UTC_ID)!;
+  assert.deepEqual(row.tasks?.active.map((t) => t.id), ["t1"]);
+  assert.equal(p.warnings.some((w) => /steward tasks/.test(w)), false);
 });
 
 test("archived candybars are counted on their own and left out of every other total", async () => {
@@ -583,7 +598,7 @@ test("cancel forwards to Candybar's cancel route and answers the cancelled task 
   assert.equal(calls.filter((c) => c.path === `/steward/tasks/${TASK_ID}/cancel`).length, 1, "the id is lowercased and forwarded once");
   // The write dropped the caches: the next list goes back to Candybar.
   await app.inject({ method: "GET", url: "/api/modules/candybar/list" });
-  assert.equal(calls.filter((c) => c.path === "/steward/tasks").length, 2);
+  assert.equal(calls.filter((c) => c.path === "/steward/tasks" && c.search === "?limit=200").length, 2);
   await app.close();
 });
 
@@ -756,7 +771,7 @@ test("Last-Event-ID replays the moves a dropped viewer missed; a bad cursor is 4
 
 test("a steward fact drops the cached tasks, so the next list read has the move", async () => {
   let reads = 0;
-  const routes = { ...healthy(), "GET /steward/tasks": () => { reads += 1; return json({ tasks: [task({ status: reads > 1 ? "succeeded" : "running" })] }); } };
+  const routes = { ...healthy(), "GET /steward/tasks": (call: Call) => { if (!call.search.includes("active=1")) reads += 1; return json({ tasks: [task({ status: reads > 1 ? "succeeded" : "running" })] }); } };
   const f = fakeFeed();
   const app = Fastify();
   registerCandybarRoutes(app, { fetchImpl: fake(routes).impl, baseUrl: BASE, steward: f.feed });

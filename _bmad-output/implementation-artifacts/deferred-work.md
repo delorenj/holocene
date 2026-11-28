@@ -39,6 +39,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Read active tasks with `GET /steward/tasks?active=1` as well as the newest 200, so an old stuck task still holds its button.
   evidence: maybe-false, would be low. The list reads `?limit=200` across all candybars, so a queued task older than the 200 newest would not show. Candybar's startup reaper now fails expired queued tasks, which makes this unlikely.
+  status: done 2026-11-28. Each list refresh reads `?limit=200` and `?active=1&limit=200` together and adds any active task the newest read missed (once, by id). A failed active read leaves the newest list as it was, with no warning.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Run the impeccable detector as a URL scan of the live Candybar tab at 1440 and 390.
   evidence: The file scan of every changed web file returns []. The URL scan needs puppeteer, which is not installed for the skill's scripts.

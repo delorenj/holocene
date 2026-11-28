@@ -582,10 +582,20 @@ async function readProfiles(fetchImpl: Fetch, baseUrl: string, now: number): Pro
 async function readTasks(fetchImpl: Fetch, baseUrl: string, now: number): Promise<TasksRead> {
   if (tasksCache && now - tasksCache.at < LIST_TTL_MS) return tasksCache.value;
   const gen = generation;
-  const raw = await getJson(fetchImpl, baseUrl, `/steward/tasks?limit=${TASKS_LIMIT}`);
+  // The newest tasks, plus every active one: a task queued or running longer than the newest TASKS_LIMIT reach back
+  // would otherwise drop out of the list and its button would stop saying it is busy. The active read only adds; if it
+  // fails, the newest read stands alone.
+  const [raw, active] = await Promise.all([
+    getJson(fetchImpl, baseUrl, `/steward/tasks?limit=${TASKS_LIMIT}`),
+    getJson(fetchImpl, baseUrl, `/steward/tasks?active=1&limit=${TASKS_LIMIT}`)
+  ]);
   let read: TasksRead;
   if (raw.ok && isRecord(raw.body) && Array.isArray(raw.body.tasks)) {
     const tasks = raw.body.tasks.map(projectTask).filter((t): t is Task => t !== undefined);
+    const seen = new Set(tasks.map((t) => t.id));
+    if (active.ok && isRecord(active.body) && Array.isArray(active.body.tasks)) {
+      for (const t of active.body.tasks.map(projectTask)) if (t && !seen.has(t.id)) { seen.add(t.id); tasks.push(t); }
+    }
     read = { tasks };
     lastGoodTasks = { at: now, value: tasks };
   } else {
