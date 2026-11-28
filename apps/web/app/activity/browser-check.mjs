@@ -1,4 +1,5 @@
 // Actual Next application QA, attached only to a workspace-owned loopback Chrome.
+import { repairChecks } from "./repair-browser-checks.mjs";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -184,6 +185,7 @@ try {
   await nav("/?view=projects", "!!document.querySelector('.hub-canvas')"); await check("existing-project-dependency-map");
   await nav("/projects/alpha", "!!document.querySelector('.activity-track')");
   assert.equal(await ev("getComputedStyle(document.querySelector('.activity-marker')).transitionDuration"), "0s"); await check("timeline-reduced-motion");
+  await repairChecks({ cdp, ev, nav, wait, click, key, button, control, get, targets, check, base, results });
   assert.deepEqual(errors, [], "no browser runtime exceptions");
   assert.ok(requests.every((r) => r.method === "GET"), "UI is read-only; no capture, annotation, Send or other mutation requests");
   assert.ok(requests.every((r) => r.url.startsWith(base) || r.url.startsWith("data:")), "candidate browser requested no operational or external sources");

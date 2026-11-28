@@ -31,6 +31,13 @@
 .activity-panel .activity-marker { position:absolute; transform:translateX(-50%); width:44px; height:44px; padding:0; border:0; z-index:2; font-size:24px; color:var(--ink,#121210); }
 .activity-panel .activity-marker.is-failed { color:var(--pop,#bb2d14); font-size:32px; font-weight:bold; }
 .activity-marker[aria-pressed=true] { outline:2px solid currentColor; }
+.activity-panel .activity-cluster { font-size:15px; font-weight:650; border:1px solid currentColor; border-radius:50%; background:var(--surface,#fbfaf7); }
+.activity-cluster-range { position:absolute; top:34px; height:2px; background:var(--ink,#121210); }
+.activity-picker { border:1px solid var(--line,#8b8b80); padding:12px; margin:12px 0; }
+.activity-picker ul { list-style:none; padding:0; max-height:320px; overflow:auto; }
+.activity-picker li+li { margin-top:8px; }
+.activity-picker li button { width:100%; text-align:left; overflow-wrap:anywhere; }
+.activity-picker [aria-pressed=true] { outline:2px solid var(--pop,#bb2d14); outline-offset:-2px; }
 .activity-now { position:absolute; right:0; top:0; height:100%; border-left:2px solid var(--ink,#121210); }
 .activity-detail { border-top:1px solid var(--line,#8b8b80); margin:12px 0; padding-top:12px; }
 .activity-detail dl { display:grid; grid-template-columns:110px minmax(0,1fr); gap:8px; }

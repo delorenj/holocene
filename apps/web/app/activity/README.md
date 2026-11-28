@@ -30,6 +30,15 @@ verification remain required. No worker acceptance/board-close is implied.
   observed quiet, explicit failure, separate neutral metadata, keyboard detail
   list, source/retention/cap details. Current connectivity never proves historical
   observation. No private bodies, transcript prose or raw errors are rendered.
+- Agent-focus project-name/Open project and inherited/inactive project actions
+  also use native canonical home anchors. A separately labelled Dependency map
+  anchor retains the old project-focused map destination; agent focus URLs stay.
+- Nearby hit targets are measured with ResizeObserver. Up to three neighbouring
+  facts use non-overlapping vertical lanes at their exact timestamps; larger
+  bursts become a failure-aware count marker at the time-range midpoint, with a
+  proportional range line and a selectable full fact list. Clustering changes
+  hit targets only, not timestamps, fixed axis, coverage or the all-facts list.
+  Picker/selected identity uses immutable fact IDs across polling and resize.
 - Existing catalog/revision/annotation/Send/access implementation is unchanged.
   The candidate's home fixture exercises a nonempty catalog and preserved revision
   link, not revision capture or Send. Existing signed proxy tests remain in the
@@ -53,7 +62,11 @@ pnpm --filter @holocene/api typecheck
 pnpm --filter @holocene/web typecheck
 ```
 
-Stop any **owned** earlier candidate server before rebuilding. Do not start the
+Stop any **owned** earlier candidate server before rebuilding. Use a non-login
+`/bin/bash --noprofile --norc` child (unset `BASH_ENV`/`ENV` for it) for the commands
+below rather than intentionally sourcing shell/mise directory hooks. This does
+not sandbox the host terminal backend if it runs its own ambient hooks.
+Do not start the
 normal API. Both build and start require the loopback rewrites; setting only the
 runtime environment can silently use the wrong API. Check the ports are unused;
 do not kill another owner's listener.
@@ -112,6 +125,11 @@ changes. UI routes: `/?view=agents` (default Recent),
   without losing keyed DOM/focus or hierarchy/fact identity.
 - `observedCoverage:true`: **synthetically** labels first 25% observed and rest
   unobserved, to verify quiet-vs-unknown rendering. This isn't live continuity.
+- `burst:"coincident"|"near"|"dense"`: replace source rows with 4 equal-time,
+  4 one-second-separated, or 500 one-second-separated alpha facts respectively.
+  First immutable fact is an explicit failure, others completed. These go through
+  the real adapter/GET, not browser interception. `reverseFacts:true` reverses
+  source row order without changing IDs/timestamps. `reset:true` restores baseline.
 - `reset:true`: reseed initial facts (does not rewind the clock).
 - `advanceMs`: advance synthetic time, clamped to 6–600 seconds per control.
   Every request expires A's 5s snapshot cache. Browser polling is 5s foreground,
@@ -161,7 +179,11 @@ The browser suite measures actual application DOM/geometry and native Ctrl/middl
 new-page targets, keyboard navigation/focus, history, all windows at desktop/
 390px/320px, failed markers, coverage gaps, selection through polls/outages,
 all-project hierarchy/fit/inspector, dependency map, existing focus deep links,
-reduced motion, day/night and catalog/source independence. It writes local
+reduced motion, day/night and catalog/source independence. It also runs
+`repair-browser-checks.mjs` for native agent-focus anchors and equal/near/500-fact
+failure picking at desktop/390/320 in all windows, hit-target rectangles,
+keyboard, poll/reverse/outage identity. No browser response interception is used.
+It writes local
 screenshots, request list, startup provenance and results even on assertion
 failure. Preserve failed runs separately; don't replace original reviewer reports.
 The fixture's `quiet` project is absent from Recent but present in Hierarchy.

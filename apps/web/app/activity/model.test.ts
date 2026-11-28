@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentsTab, coverageSegments, position, recentRows, type ActivityPayload } from "./model";
+import { agentsTab, coverageSegments, markerGroups, position, recentRows, type Fact, type ActivityPayload } from "./model";
 import { projectHref } from "../projects/review-model";
 const axis = { from: "2026-11-27T12:00:00Z", to: "2026-11-28T12:00:00Z" };
 const coverage = { state: "incomplete" as const, capped: false, queriedFrom: axis.from };
@@ -41,4 +41,28 @@ test("Agents defaults recent, explicit secondary hierarchy, old focus URLs retai
   assert.equal(agentsTab("?agents=hierarchy"), "hierarchy"); assert.equal(agentsTab("?focus=director&agents=hierarchy"), "focus");
   assert.equal(agentsTab("?agents=focus"), "focus");
   assert.equal(projectHref("alpha"), "/projects/alpha"); assert.equal(projectHref("opaque/id"), "/projects/opaque%2Fid");
+});
+const factAt = (id: string, milliseconds: number): Fact => ({ id, at: new Date(Date.parse(axis.from) + milliseconds).toISOString(), type: "bloodbank.agent.tool.completed", kind: "tool", outcome: id.endsWith("0") ? "failed" : "completed", actor: "director", basis: "verified path" });
+test("coincident and near-neighbour bursts preserve distinct immutable facts in stable groups", () => {
+  for (const count of [4, 500]) for (const step of [0, 1000]) {
+    const facts = Array.from({ length: count }, (_, i) => factAt(`burst-${i}`, 3600000 + i * step));
+    const groups = markerGroups(facts, axis, 1200);
+    assert.equal(groups.length, 1); assert.equal(groups[0].facts.length, count);
+    assert.ok(groups[0].facts.some((f) => f.outcome === "failed"));
+    assert.deepEqual(markerGroups([...facts].reverse(), axis, 1200), groups);
+    assert.equal(groups[0].left, (groups[0].from + groups[0].to) / 2);
+  }
+});
+test("width-aware groups keep every 44px hit target disjoint at phone/desktop and preserve time gaps", () => {
+  const facts = Array.from({ length: 500 }, (_, i) => factAt(`fact-${i}`, i * 173123));
+  for (const width of [180, 250, 1200]) {
+    const groups = markerGroups(facts, axis, width);
+    assert.equal(groups.flatMap((g) => g.facts).length, facts.length);
+    const boxes = groups.flatMap((g) => g.facts.length <= 3 ? g.facts.map((f, lane) => ({ x: position(f.at, axis)! * width / 100, y: lane * 46 })) : [{ x: g.left * width / 100, y: 0 }]);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) assert.ok(Math.abs(boxes[i].x - boxes[j].x) >= 44 || Math.abs(boxes[i].y - boxes[j].y) >= 44);
+  }
+  const sparse = markerGroups([factAt("a", 3600000), factAt("b", 23 * 3600000)], axis, 180);
+  assert.equal(sparse.length, 2); assert.ok(sparse[1].left - sparse[0].left > 90);
+  assert.equal(markerGroups(facts, axis, 0).length, 1);
+  assert.equal(markerGroups([{ ...facts[0], at: "invalid" }, factAt("future", 100 * 3600000)], axis, 300).length, 0);
 });

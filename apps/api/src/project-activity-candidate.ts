@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { merge } from "@holocene/org-model";
 import { createProjectActivity, registerProjectActivityRoutes } from "./project-activity.js";
+import { burstRows, type Burst } from "./project-activity-candidate-fixtures.js";
 import type { ActivityRow } from "./event-store.js";
 const loadedSha = execFileSync("git", ["--no-replace-objects", "rev-parse", "HEAD"], { encoding: "utf8", timeout: 1000, maxBuffer: 65536 }).trim();
 const loadedDirty = !!execFileSync("git", ["--no-replace-objects", "status", "--porcelain", "--untracked-files=normal"], { encoding: "utf8", timeout: 1000, maxBuffer: 65536 }).trim();
@@ -64,13 +65,18 @@ app.get<{ Params: { id: string } }>("/api/modules/projects/:id/home", async (req
   return { project, walkthroughs: [{ id: "fixture-walk", title: "Synthetic walkthrough", originalUrl: "https://example.invalid/fixture-walk/index.html", files: 1, collection: project.id }], otherArtifacts: 0, revisions: [{ revisionId: "b".repeat(64), projectId: project.id, artifactId: "fixture-walk", title: "Synthetic walkthrough", entry: "index.html", sourceUrl: "https://example.invalid/fixture-walk/index.html", snapshotUrl: "https://example.invalid/preserved/index.html", entrySha256: "c".repeat(64), createdAt: new Date(baseline).toISOString(), createdBy: "fixture", saved: 1, drafts: 0, latest: { state: "current" } }], unattributed: { share: 0, video: 0 }, sources: { fixture: { ok: true, stale: false, fetchedAt: new Date(clock).toISOString() } }, complete: true };
 });
 app.get("/api/modules/fixture/provenance", () => ({ fixture: "Synthetic bounded adapter, NOT live data", sha: loadedSha, dirty: loadedDirty, nextBuildId, cwd: process.cwd(), clock: new Date(clock).toISOString(), revision, down: [...down], pid: process.pid }));
-app.post<{ Body: { down?: string[]; advanceMs?: number; reorder?: boolean; reset?: boolean; observedCoverage?: boolean } }>("/api/modules/fixture/control", (req, reply) => {
+app.post<{ Body: { down?: string[]; advanceMs?: number; reorder?: boolean; reset?: boolean; observedCoverage?: boolean; burst?: Burst; reverseFacts?: boolean } }>("/api/modules/fixture/control", (req, reply) => {
   const body = req.body;
   if (!body || typeof body !== "object" || (body.down !== undefined && (!Array.isArray(body.down) || body.down.some((s) => typeof s !== "string")))) return reply.code(400).send({ error: "Invalid fixture control" });
   observedCoverage = body.observedCoverage === true;
   down = new Set((body.down ?? []).filter((s) => ["registry", "crank", "events", "mode", "org", "catalog", "activity"].includes(s)));
   clock += Math.min(600000, Math.max(6000, Number(body.advanceMs) || 6000));
   if (body.reset) seed();
+  if (body.burst !== undefined) {
+    if (!["coincident", "near", "dense"].includes(body.burst)) return reply.code(400).send({ error: "Invalid synthetic burst" });
+    rows = burstRows(body.burst, clock);
+  }
+  if (body.reverseFacts) rows.reverse();
   if (body.reorder) rows.push({ id: `beta-update-${++revision}`, cursor: 100 + revision, collectedAt: new Date(clock).toISOString(), time: new Date(clock - 1000).toISOString(), type: "bloodbank.conversation.turn.completed", cwd: "/fixture/beta", actorAgent: "director" });
   rows = rows.slice(-512);
   return { fixture: true, down: [...down], clock: new Date(clock).toISOString(), revision };

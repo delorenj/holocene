@@ -63,4 +63,19 @@ export function recentRows(current?: ActivityPayload, lastGood?: ActivityPayload
   }).sort((a, b) => (Date.parse(b.lastWorkAt ?? "") || 0) - (Date.parse(a.lastWorkAt ?? "") || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) : current?.projects ?? [];
   return { retained, rows };
 }
+export type MarkerGroup = { facts: Fact[]; left: number; from: number; to: number };
+/** Group intersecting 44px hit targets without moving the real-time axis or losing fact IDs. */
+export function markerGroups(work: Fact[], axis: Timeline["axis"], width: number): MarkerGroup[] {
+  // Before measurement, one conservative group avoids temporarily overlapping targets.
+  const separation = Number.isFinite(width) && width > 0 ? 48 * 100 / width : Infinity;
+  const points = work.flatMap((fact) => { const x = position(fact.at, axis); return x === undefined ? [] : [{ fact, x }]; })
+    .sort((a, b) => a.x - b.x || (a.fact.id < b.fact.id ? -1 : a.fact.id > b.fact.id ? 1 : 0));
+  const groups: MarkerGroup[] = [];
+  for (const { fact, x } of points) {
+    const last = groups.at(-1);
+    if (last && x - last.to < separation) { last.facts.push(fact); last.to = x; last.left = (last.from + x) / 2; }
+    else groups.push({ facts: [fact], left: x, from: x, to: x });
+  }
+  return groups;
+}
 export const dateLabel = (at?: string | null) => at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString() : "Unknown timestamp";
