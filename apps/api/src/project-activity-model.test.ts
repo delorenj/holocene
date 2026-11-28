@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ProjectRecord } from "./hub-model.js";
+import {
+  attributeWorkFacts,
+  buildProjectTimeline,
+  isMetadataType,
+  isTimelineWindow,
+  isWorkFactType,
+  parseCrankInventory,
+  projectModeFromDeclaration,
+  resolveCrankPresence,
+  sortActivityRows,
+  unavailableMode,
+  validFactTime,
+  type ActivityRow,
+  type AttributedFact,
+  type CrankBinding,
+  type TimelineCoverage,
+  type WorkFact
+} from "./project-activity-model.js";
+
+// Pure-model coverage for HOLOC-77 phase A: attribution per fact, mode matrix,
+// union/sort, crank presence and the timeline data contract. No IO here.
+
+const NOW = Date.parse("2026-11-28T12:00:00Z");
+const at = (iso: string) => iso;
+
+const project = (id: string, repoPath: string): ProjectRecord => ({ id, name: id, repoPath, indexed: true });
+
+const fact = (over: Partial<WorkFact> & { id: string; at?: string }): WorkFact => ({
+  type: "bloodbank.conversation.turn.completed",
+  at: at("2026-11-28T10:00:00Z"),
+  ...over
+});
+
+test("work vs evidence collection: invocations/turns/tools count; ticks, hook receipts, metering and crank checks never do", () => {
+  for (const type of [
+    "bloodbank.conversation.turn.started",
+    "bloodbank.conversation.turn.completed",
+    "bloodbank.agent.tool.requested",
+    "bloodbank.agent.tool.invoked",
+    "bloodbank.agent.tool.completed",
+    "bloodbank.agent.invocation.started",
+    "bloodbank.agent.invocation.completed",
+    "bloodbank.agent.invocation.failed",
+    "bloodbank.agent.session.started",
+    "bloodbank.agent.session.ended"
+  ]) {
+    assert.ok(isWorkFactType(type), type);
+    assert.ok(!isMetadataType(type), type);
+  }
+  for (const type of [
+    "bloodbank.cron.tick.fired",
+    "bloodbank.cron.candybar.invoked",
+    "bloodbank.cron.candybar.completed",
+    "bloodbank.cron.candybar.failed",
+    "bloodbank.cron.candybar.skipped",
+    "bloodbank.agent.hook.updated",
+    "bloodbank.system.hook.updated",
+    "bloodbank.llm.usage.recorded",
+    "bloodbank.llm.allowance.observed",
+    "bloodbank.crank.binding.created",
+    "bloodbank.crank.binding.ended",
+    "bloodbank.crank.alert.raised",
+    "bloodbank.crank.duty.started",
+    "bloodbank.system.process.exited"
+  ]) {
+    assert.ok(!isWorkFactType(type), type);
+    assert.ok(isMetadataType(type), type);
+  }
+});
+
+test("time validation: calendar-valid zone-bearing stamps pass; impossible dates, zone-less and future times reject", () => {
+  assert.deepEqual(validFactTime("2026-11-28T11:59:00Z", NOW), { ms: Date.parse("2026-11-28T11:59:00Z") });
+  assert.deepEqual(validFactTime("2026-11-28T07:00:00-05:00", NOW), { ms: Date.parse("2026-11-28T07:00:00-05:00") });
+  assert.deepEqual(validFactTime("2026-02-30T10:00:00Z", NOW), { reject: "invalid-time" });
+  assert.deepEqual(validFactTime("2026-11-28T10:00:00", NOW), { reject: "invalid-time" });
+  assert.deepEqual(validFactTime("not a time", NOW), { reject: "invalid-time" });
+  assert.deepEqual(validFactTime(undefined, NOW), { reject: "invalid-time" });
+  assert.deepEqual(validFactTime("2026-11-28T12:00:01Z", NOW), { reject: "future-time" });
+  assert.deepEqual(validFactTime("2026-11-28T25:00:00Z", NOW), { reject: "invalid-time" });
+});
+
+test("mode matrix: declared modes render, steady is the legacy develop alias, confirmed absence is the default", () => {
+  const commit = "a".repeat(40);
+  const declared = (raw: string) => projectModeFromDeclaration({ raw, commit });
+  assert.deepEqual(declared("mode: develop\n"), { state: "ok", mode: "develop", provenance: "declared", commit });
+  assert.deepEqual(declared("mode: steady\n"), { state: "ok", mode: "develop", provenance: "declared", legacyAlias: "steady", commit });
+  assert.deepEqual(declared("mode: launch\n"), { state: "ok", mode: "launch", provenance: "declared", commit });
+  assert.deepEqual(declared("mode: polish\n"), { state: "ok", mode: "polish", provenance: "declared", commit });
+  assert.deepEqual(declared("mode: live\nlive:\n  name: X\n"), { state: "ok", mode: "live", provenance: "declared", commit });
+  assert.deepEqual(projectModeFromDeclaration({ commit }), { state: "ok", mode: "develop", provenance: "default", commit });
+  assert.equal(unavailableMode().state, "unavailable");
+});
+
+test("mode matrix: arrays, mappings, null, booleans, numbers and empty strings are unavailable, never coerced", () => {
+  const commit = "b".repeat(40);
+  for (const raw of [
+    "mode: [launch]\n",
+    "mode: [steady]\n",
+    "mode: [live]\n",
+    "mode: {toString: launch}\n",
+    "mode: {value: live}\n",
+    "mode: null\n",
+    "mode: 123\n",
+    "mode: true\n",
+    "mode: ''\n",
+    "mode: [develop]\n",
+    "not yaml: [:\n"
+  ]) {
+    const view = projectModeFromDeclaration({ raw, commit });
+    assert.equal(view.state, "unavailable", raw);
+    assert.ok(view.reason, raw);
+    assert.equal(view.commit, commit, raw);
+  }
+});
+
+test("crank inventory: only enabled AND alive bindings resolve; binding-created events and enabled policy alone are not open", () => {
+  const stdout = JSON.stringify([
+    { name: "crank-live", enabled: true, alive: true, projectSlug: "earshot", projectRoot: "/repos/earshot", lastRuns: [{ startedAt: "2026-11-28T11:55:00Z" }, { startedAt: "2026-11-28T11:50:00Z" }] },
+    { name: "crank-dead", enabled: true, alive: false, projectSlug: "tolt" },
+    { name: "crank-disabled", enabled: false, alive: true, projectSlug: "gruvato" },
+    { name: "crank-unbound", enabled: true, alive: true, projectSlug: "ghost", projectRoot: "/repos/ghost" },
+    { name: "crank-contradictory", enabled: true, alive: true, projectSlug: "earshot", projectRoot: "/repos/tolt" }
+  ]);
+  const bindings = parseCrankInventory(stdout);
+  const projects = [project("earshot", "/repos/earshot"), project("tolt", "/repos/tolt"), project("gruvato", "/repos/gruvato")];
+  const { byProject, unbound } = resolveCrankPresence(bindings, projects);
+  assert.equal(byProject.size, 1);
+  const earshot = byProject.get("earshot")!;
+  assert.equal(earshot.open, true);
+  assert.equal(earshot.bindings, 1);
+  assert.equal(earshot.lastCheckAt, "2026-11-28T11:55:00.000Z");
+  assert.deepEqual(
+    unbound.map((u) => [u.name, u.reason]),
+    [
+      ["crank-unbound", "no canonical PJangler project matches this binding"],
+      ["crank-contradictory", "contradictory identity: slug earshot vs path tolt"]
+    ]
+  );
+});
+
+test("crank inventory: malformed payloads reject the whole read instead of a healthy filtered list", () => {
+  assert.throws(() => parseCrankInventory("not json"), /not JSON/);
+  assert.throws(() => parseCrankInventory("{}"), /not a list/);
+  assert.throws(() => parseCrankInventory(JSON.stringify([{ name: "x", enabled: "yes", alive: true }])), /enabled\/alive/);
+  assert.throws(() => parseCrankInventory(JSON.stringify([{ enabled: true, alive: true }])), /name/);
+  assert.throws(() => parseCrankInventory(JSON.stringify(["row"])), /object/);
+});
+
+test("attribution: deepest repository containment wins; actor binding cannot override a verified acted-on repo", () => {
+  const projects = [project("33god", "/repos/33god"), project("holocene", "/repos/33god/holocene"), project("other", "/repos/other")];
+  const facts = [
+    fact({ id: "nested", cwd: "/repos/33god/holocene/apps/api", producer: "hermes-agent:33god-director" }),
+    fact({ id: "outer", cwd: "/repos/33god/scripts", at: "2026-11-28T09:00:00Z" })
+  ];
+  const result = attributeWorkFacts(facts, projects, NOW);
+  assert.deepEqual([...result.byProject.keys()].sort(), ["33god", "holocene"]);
+  assert.equal(result.byProject.get("holocene")!.facts[0].basis, "path");
+  assert.equal(result.byProject.get("33god")!.facts[0].cwd, "/repos/33god/scripts");
+});
+
+test("attribution: an unbound director crossing repos keeps earlier history; causal join carries evidence for path-less facts", () => {
+  const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
+  const corr = "session-1";
+  const facts = [
+    // A first, then B: the A facts stay A even though the same actor later works in B.
+    fact({ id: "a1", at: "2026-11-28T08:00:00Z", cwd: "/repos/alpha", producer: "hermes-agent:director", correlationId: corr }),
+    fact({ id: "a2", at: "2026-11-28T08:05:00Z", producer: "hermes-agent:director", correlationId: corr, type: "bloodbank.agent.tool.completed" }),
+    fact({ id: "b1", at: "2026-11-28T09:00:00Z", cwd: "/repos/beta", producer: "hermes-agent:director", correlationId: corr }),
+    fact({ id: "b2", at: "2026-11-28T09:05:00Z", producer: "hermes-agent:director", correlationId: corr, type: "bloodbank.agent.invocation.completed" })
+  ];
+  const result = attributeWorkFacts(facts, projects, NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["a1", "a2"]);
+  assert.deepEqual(result.byProject.get("beta")!.facts.map((f) => f.id), ["b1", "b2"]);
+  assert.equal(result.byProject.get("alpha")!.facts[1].basis, "causal");
+  assert.equal(result.byProject.get("beta")!.facts[1].basis, "causal");
+  assert.equal(result.unattributed.total, 0);
+});
+
+test("attribution: unknown or contradictory identity is flagged, never spread across every bound project", () => {
+  const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta"), project("tied-1", "/repos/same"), project("tied-2", "/repos/same")];
+  const facts = [
+    fact({ id: "outside", cwd: "/home/nobody/scratch" }),
+    fact({ id: "no-path", producer: "hermes-agent:director", correlationId: "lone" }),
+    fact({ id: "tied", cwd: "/repos/same/apps" })
+  ];
+  const result = attributeWorkFacts(facts, projects, NOW);
+  assert.equal(result.byProject.size, 0);
+  assert.equal(result.unattributed.total, 3);
+  const reasons = result.unattributed.sample.map((u) => u.reason);
+  assert.ok(reasons.some((r) => r.includes("outside every registered repository")));
+  assert.ok(reasons.some((r) => r.includes("no verified path")));
+  assert.ok(reasons.some((r) => r.includes("ambiguous repository containment")));
+});
+
+test("attribution: replayed events dedupe by identity; out-of-order input sorts by time; future/invalid times reject", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  const facts = [
+    fact({ id: "late", at: "2026-11-28T10:00:00Z", cwd: "/repos/alpha" }),
+    fact({ id: "early", at: "2026-11-28T08:00:00Z", cwd: "/repos/alpha" }),
+    fact({ id: "late", at: "2026-11-28T10:00:01Z", cwd: "/repos/alpha" }), // replay with drifted time
+    fact({ id: "future", at: "2026-11-28T13:00:00Z", cwd: "/repos/alpha" }),
+    fact({ id: "invalid", at: "February 30", cwd: "/repos/alpha" })
+  ];
+  const result = attributeWorkFacts(facts, projects, NOW);
+  assert.equal(result.duplicates, 1);
+  assert.equal(result.rejectedFutureTime, 1);
+  assert.equal(result.rejectedInvalidTime, 1);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["early", "late"]);
+});
+
+test("attribution: pre-window facts feed the causal join but never count as work in the window", () => {
+  const projects = [project("alpha", "/repos/alpha")];
+  const corr = "windowed";
+  const facts = [
+    fact({ id: "old-path", at: "2026-11-20T09:00:00Z", cwd: "/repos/alpha", producer: "hermes-agent:pm", correlationId: corr }),
+    fact({ id: "joined", at: "2026-11-28T10:00:00Z", producer: "hermes-agent:pm", correlationId: corr, type: "bloodbank.agent.tool.completed" })
+  ];
+  const result = attributeWorkFacts(facts, projects, NOW, NOW - 3 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["joined"], "the 8-day-old fact is outside the window");
+  assert.equal(result.byProject.get("alpha")!.facts[0].basis, "causal", "the in-window path-less fact still joins the pre-window evidence");
+  const unwindowed = attributeWorkFacts(facts, projects, NOW);
+  assert.deepEqual(unwindowed.byProject.get("alpha")!.facts.map((f) => f.id), ["old-path", "joined"]);
+});
+
+test("union sort: actual work descending, unknown timestamps last, canonical id tie-break", () => {
+  const row = (id: string, lastWorkAt: string | null): ActivityRow => ({
+    id,
+    name: id,
+    href: `/projects/${id}`,
+    mode: { state: "ok", mode: "develop", provenance: "default", commit: "c" },
+    lastWorkAt,
+    crank: { open: false, bindings: 0 }
+  });
+  const sorted = sortActivityRows([
+    row("zeta", null),
+    row("alpha", "2026-11-28T09:00:00Z"),
+    row("beta", "2026-11-28T11:00:00Z"),
+    row("gamma", "2026-11-28T09:00:00Z"),
+    row("delta", null)
+  ]);
+  assert.deepEqual(sorted.map((r) => r.id), ["beta", "alpha", "gamma", "delta", "zeta"]);
+});
+
+test("timeline: fixed real-time axis, windowed facts, failed facts distinct from quiet, metadata lane separate, caps honest", () => {
+  const facts: AttributedFact[] = [
+    { id: "old", at: "2026-11-26T10:00:00Z", atMs: Date.parse("2026-11-26T10:00:00Z"), type: "bloodbank.conversation.turn.completed", kind: "turn", outcome: "completed", actor: "pm", basis: "path", cwd: "/repos/alpha" },
+    { id: "failed", at: "2026-11-28T10:30:00Z", atMs: Date.parse("2026-11-28T10:30:00Z"), type: "bloodbank.agent.invocation.failed", kind: "invocation", outcome: "failed", actor: "pm", basis: "causal" },
+    { id: "work", at: "2026-11-28T11:00:00Z", atMs: Date.parse("2026-11-28T11:00:00Z"), type: "bloodbank.agent.tool.completed", kind: "tool", outcome: "completed", actor: "director", basis: "path", cwd: "/repos/alpha" }
+  ];
+  const coverage: TimelineCoverage = {
+    state: "observed",
+    capped: false,
+    duplicates: 0,
+    rejectedInvalidTime: 0,
+    rejectedFutureTime: 0,
+    queriedFrom: "2026-11-27T12:00:00Z"
+  };
+  const t24 = buildProjectTimeline({
+    project: project("alpha", "/repos/alpha"),
+    facts,
+    crank: { open: true, bindings: 1, lastCheckAt: "2026-11-28T11:55:00Z" },
+    coverage,
+    window: "24h",
+    nowMs: NOW
+  });
+  assert.equal(t24.axis.from, "2026-11-27T12:00:00.000Z");
+  assert.equal(t24.axis.to, "2026-11-28T12:00:00.000Z");
+  assert.deepEqual(t24.work.map((f) => f.id), ["failed", "work"], "the 26th fact is outside 24h");
+  assert.equal(t24.work[0].outcome, "failed", "explicit failure is a fact, not a quiet gap");
+  assert.equal(t24.lastWorkAt, "2026-11-28T11:00:00.000Z", "last work spans all facts, not only the window");
+  assert.deepEqual(t24.metadata.map((m) => m.kind), ["crank-check", "crank-open"]);
+  assert.deepEqual(t24.actors.map((a) => [a.actor, a.facts]), [["director", 1], ["pm", 1]]);
+  assert.equal(t24.project.href, "/projects/alpha");
+  assert.equal(t24.coverage.state, "observed");
+  assert.ok(!("reply_text" in t24) && !("payload" in t24));
+
+  const t3d = buildProjectTimeline({ project: project("alpha", "/repos/alpha"), facts, crank: undefined, coverage, window: "3d", nowMs: NOW });
+  assert.deepEqual(t3d.work.map((f) => f.id), ["old", "failed", "work"]);
+  assert.deepEqual(t3d.metadata, [], "no crank metadata is fabricated when there is no open binding");
+
+  const t1h = buildProjectTimeline({ project: project("alpha", "/repos/alpha"), facts, crank: undefined, coverage, window: "1h", nowMs: NOW });
+  assert.deepEqual(t1h.work.map((f) => f.id), ["work"], "the 10:30 failure is outside the 1h window");
+  assert.equal(t1h.axis.from, "2026-11-28T11:00:00.000Z");
+});
+
+test("timeline: capped and retention-edge coverage is reported, never empty-quiet for unobserved periods", () => {
+  const coverage: TimelineCoverage = {
+    state: "incomplete",
+    detail: "retention begins after the window start; earlier work is unobserved, not quiet",
+    capped: true,
+    duplicates: 0,
+    rejectedInvalidTime: 0,
+    rejectedFutureTime: 0,
+    queriedFrom: "2026-11-27T12:00:00Z",
+    earliestCollectedAt: "2026-11-27T20:00:00Z",
+    historyGapAt: "2026-11-27T21:00:00Z"
+  };
+  const timeline = buildProjectTimeline({
+    project: project("alpha", "/repos/alpha"),
+    facts: [],
+    crank: undefined,
+    coverage,
+    window: "24h",
+    nowMs: NOW
+  });
+  assert.equal(timeline.coverage.state, "incomplete");
+  assert.match(timeline.coverage.detail!, /unobserved, not quiet/);
+  assert.equal(timeline.work.length, 0);
+  assert.equal(timeline.lastWorkAt, null);
+});
+
+test("window vocabulary is exactly 1h, 24h and 3d", () => {
+  assert.ok(isTimelineWindow("1h") && isTimelineWindow("24h") && isTimelineWindow("3d"));
+  for (const bad of ["", "1d", "24", "3h", "7d", "1H", " 24h"]) assert.ok(!isTimelineWindow(bad), bad);
+});

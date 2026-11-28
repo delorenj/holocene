@@ -31,6 +31,7 @@ import { getOrgTree } from "./org.js";
 import { getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects } from "./hub.js";
 import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
+import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import {
   getToolingStat,
@@ -61,6 +62,7 @@ registerTranscriptRoutes(app, eventCollector.store);
 registerCandybarRoutes(app);
 registerAgentVoiceRoutes(app);
 registerProductsRoutes(app, createProductsDirectory(defaultProductsDeps(getRegisteredProjects)));
+registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityDeps({ projects: getRegisteredProjects, store: eventCollector.store })));
 registerLiveRoutes(app, createLiveHub(defaultLiveDeps({ projects: getRegisteredProjects, tickets: () => getRecentTickets(eventCollector.store) })));
 registerAvatarRoutes(app);
 const artifactCatalog = liveArtifactCatalog();
