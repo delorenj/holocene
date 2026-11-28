@@ -369,6 +369,7 @@ html[data-hub-theme="ledger-night"] body {
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 80ch;
   font: 400 12px/16px var(--font-mono);
   color: var(--broken);
 }
@@ -398,6 +399,8 @@ html[data-hub-theme="ledger-night"] body {
   font: 400 11px/16px var(--font-mono);
   color: var(--ink-3);
 }
+/* Footer prose keeps a readable measure on wide screens (every module's footer). */
+.hub-root .hub-foot > span { max-width: 80ch; }
 .hub-root .hub-foot a {
   color: var(--ink-2);
   text-underline-offset: 3px;

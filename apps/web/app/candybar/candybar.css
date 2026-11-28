@@ -229,7 +229,7 @@
 .hub-root .cb-state {
   display: inline-block;
   padding: 0 7px;
-  font: 600 10.5px/16px var(--font-mono);
+  font: 600 11px/16px var(--font-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   border: 1px solid var(--line-strong);
@@ -460,7 +460,7 @@
   cursor: pointer;
 }
 .hub-root .cb-more:hover { color: var(--ink); background: var(--wash); }
-.hub-root .cb-note { margin: 10px 0 0; font: 400 11.5px/16px var(--font-mono); color: var(--ink-3); }
+.hub-root .cb-note { margin: 10px 0 0; max-width: 80ch; font: 400 11.5px/16px var(--font-mono); color: var(--ink-3); }
 
 /* ---- Definitions: run health, chips, actions, the steward's notes ------ */
 
@@ -491,7 +491,7 @@
 .hub-root .cb-task-chip {
   display: inline-block;
   padding: 0 6px;
-  font: 600 10.5px/16px var(--font-mono);
+  font: 600 11px/16px var(--font-mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   border: 1px solid var(--ink-3);
@@ -680,7 +680,7 @@
     opacity: 1;
     pointer-events: auto;
   }
-  .hub-root .cb-fa { height: 24px; padding: 0 8px; font-size: 10.5px; }
+  .hub-root .cb-fa { height: 24px; padding: 0 8px; font-size: 11px; }
 }
 
 /* ---- narrow screens --------------------------------------------------- */
@@ -697,6 +697,8 @@
   .hub-root .cb-fire-columns { display: none; }
   .hub-root .cb-fire { grid-template-columns: 58px 12px minmax(0, 1fr) auto 28px; gap: 0 8px; }
   .hub-root .cb-fire-cron { display: none; }
+  /* At phone width a long name wraps rather than losing its tail to an ellipsis. */
+  .hub-root .cb-fire-name { white-space: normal; overflow-wrap: anywhere; }
   .hub-root .cb-controls { align-items: stretch; }
   .hub-root .cb-tabs { width: 100%; }
   .hub-root .cb-tab { flex: 1 1 auto; justify-content: center; padding: 0 8px; }
