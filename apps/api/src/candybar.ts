@@ -1,6 +1,7 @@
 import { PassThrough, Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { streamHeaders } from "./event-stream.js";
+import { fetchRegistry, lookupProject } from "./project-identity.js";
 
 // Projection of Candybar, the host's single clock for recurring work (HOLOC-24: Definitions and Schedule), plus the
 // row actions. Upstream contracts: candybar/_bmad-output/specs/spec-cron-framework/holocene-view-contract.md (reads)
@@ -919,8 +920,9 @@ export function parseFireTime(v: unknown): string | undefined {
   return new Date(t).toISOString().replace(".000Z", "Z");
 }
 
-export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?: Fetch; baseUrl?: string; pingMs?: number } = {}) {
+export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?: Fetch; baseUrl?: string; pingMs?: number; registry?: () => Promise<unknown> } = {}) {
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const registry = opts.registry ?? (() => fetchRegistry());
   const baseUrl = opts.baseUrl ?? CANDYBAR_API_URL;
   const pingMs = opts.pingMs ?? STREAM_PING_MS;
 
@@ -1022,6 +1024,24 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     const detail = isRecord(r.body) ? r.body : {};
     // Archiving also disables; unarchiving leaves it disabled until it is enabled on purpose.
     return { ok: true, archived: body.archived, enabled: typeof detail.enabled === "boolean" ? detail.enabled : body.archived ? false : undefined };
+  });
+
+  // The operator's own project for a candybar (steward-contract.md: PUT profile with method "manual"). The id is
+  // resolved against the PJangler registry here, so only a canonical project is ever written, under its own name;
+  // null clears it. The steward keeps a manual project when it enriches again.
+  write("/project", async (id, body, reply) => {
+    const raw = body.projectId;
+    if (raw !== null && typeof raw !== "string") return bad(reply, "projectId must be a canonical project id, or null to clear it");
+    let project: { id: string; name: string; confidence: 1; method: "manual" } | null = null;
+    if (raw !== null) {
+      const who = await lookupProject(encodeURIComponent(raw), registry);
+      if (who.status !== 200) return reply.status(who.status === 404 ? 422 : who.status).send({ error: who.error });
+      project = { id: who.project.id, name: who.project.name, confidence: 1, method: "manual" };
+    }
+    const r = await sendJson(fetchImpl, baseUrl, "PUT", `/candybars/${id}/profile`, { project });
+    if (!r.ok) return refused(reply, r);
+    invalidateAfterWrite();
+    return { ok: true, project };
   });
 
   write("/steward", async (id, body, reply) => {

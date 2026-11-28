@@ -11,6 +11,7 @@ import { groupByProject, homeView, projectOf, rowDescription, rowName, splitView
 import { endOnInteraction } from "./focus-intent";
 import { NOISE_MINUTES, describeCron, isFrequent } from "./cron";
 import { ProfileView, TasksView } from "./profile-panel";
+import { ProjectPicker } from "./project-picker";
 import { OutcomeChip, RunStrip, TaskChip, activeTask } from "./row-parts";
 import { ScheduleView } from "./schedule-view";
 import type { CandybarPayload, CandybarRow, LastRun, TabId, ViewId } from "./types";
@@ -195,7 +196,7 @@ function Panel({ c, now, id, onChanged, stale }: { c: CandybarRow; now: number; 
     ["Schedule", <><code>{c.schedule}</code>{describeCron(c.schedule) ? ` · ${describeCron(c.schedule)}` : ""}</>],
     ["Timezone", c.timezone],
     ["State", c.archived ? "Archived — disabled and hidden from the lists and the schedule" : c.enabled ? "Active — dispatched on schedule" : "Inactive — registered, never fires"],
-    ...(projectOf(c) ? [["Project", `${projectOf(c)}${c.profile?.project ? ` (${c.profile.project.method})` : ""}`] as [string, React.ReactNode]] : []),
+    ["Project", <ProjectPicker key="project" c={c} onChanged={onChanged} />],
     ["Next fire", c.enabled && c.nextFire ? `${stampIn(c.nextFire, c.timezone)} (${countdown(c.nextFire, now)})` : c.enabled ? "not within 24h" : "—"],
     ["Noise", c.noise ? "in the noise collection" : isFrequent(c.schedule) ? "fires more often than every 10 min" : "no"],
     ["Registered", valid(c.createdAt) ? DATE.format(ms(c.createdAt)) : "—"]

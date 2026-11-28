@@ -1,3 +1,5 @@
+import type { FastifyInstance } from "fastify";
+
 // HOLOC-70: the project home's identity contract, agreed with PJAN-234 on 2026-11-26.
 // https://holocene.delo.sh/projects/{encodeURIComponent(canonical_project_id)} — one path segment,
 // encoded once, canonical lowercase PJangler identity. No aliases: the repo name and board key are
@@ -56,6 +58,38 @@ export async function fetchRegistry(fetcher: typeof fetch = fetch): Promise<unkn
   const res = await fetcher(`${PJ_REGISTRY_URL}/v1/registry`, { signal: AbortSignal.timeout(2500) });
   if (!res.ok) throw Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+/** A project as a picker offers it: the canonical id and its display name. */
+export type ProjectChoice = { id: string; name: string };
+
+/**
+ * Every project a Holocene control may attribute something to, by canonical id, A to Z by name. An id that two
+ * registry rows claim is left out: resolveProject answers 409 for it, so offering it would only fail on save.
+ */
+export function listProjects(registry: unknown): ProjectChoice[] | undefined {
+  if (!record(registry) || !record(registry.projects)) return undefined;
+  const byId = new Map<string, ProjectChoice | null>();
+  for (const [key, snap] of Object.entries(registry.projects)) {
+    if (!record(snap)) continue;
+    const id = (text(snap.project_id) ?? text(snap.project_slug) ?? key).toLowerCase();
+    if (!CANONICAL_ID.test(id)) continue;
+    byId.set(id, byId.has(id) ? null : { id, name: text(snap.project_name) ?? text(snap.name) ?? id });
+  }
+  return [...byId.values()].filter((p): p is ProjectChoice => p !== null)
+    .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.id.localeCompare(b.id));
+}
+
+/** GET /api/modules/projects: the canonical project list every Holocene picker shares (503 when the registry is down). */
+export function registerProjectListRoute(app: FastifyInstance, read: () => Promise<unknown> = fetchRegistry) {
+  app.get("/api/modules/projects", async (_req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    let registry: unknown;
+    try { registry = await read(); } catch { return reply.status(503).send({ error: "Project registry unavailable" }); }
+    const projects = listProjects(registry);
+    if (!projects) return reply.status(503).send({ error: "Project registry answered with an invalid payload" });
+    return { projects };
+  });
 }
 
 export async function lookupProject(segment: string, read: () => Promise<unknown> = fetchRegistry): Promise<IdentityResult> {

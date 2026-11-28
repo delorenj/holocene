@@ -5,9 +5,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-surface.md`
   summary: Flag a last run with `result: null` as stuck when it has been "running" far longer than its runner timeout.
   evidence: maybe-false, would be medium: a claim row whose executor died reads "running" forever and hides from the failing count; no stuck claim exists live on 2026-11-03, so it is unverified. A row older than its timeout_s in /candybars/{id}/invocations would prove it.
+  status: checked 2026-11-28, not seen. Across the 50 newest invocations of all 163 live candybars, nothing has been unfinished for 6 h or more. The one running row (restic-dbdumps, about 3 h) matches its usual runtime. Keep this deferred until a stuck row shows up.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-surface.md`
   summary: Show a date for weekly and monthly candybars' next fire instead of "after 24h".
   evidence: Six live candybars fire less than daily; the 25 h window cannot reach them, and a longer window would need many more /schedule slices.
+  status: waiting on Candybar, CAND-56 (a skip-aware nextFire on each GET /candybars row). Holocene never computes fire times itself.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-live-schedule.md`
   summary: Add the Schedule tab's write actions from the HOLOC-24 brief (skip one fire, skip rest of day, noise add/remove), which need a Holocene write path to Candybar.
   evidence: The live view shipped read-only; Holocene has no write route to Candybar yet and every skip still goes through `candybar skip`.
@@ -23,6 +25,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Let the operator override a candybar's project (`PUT /candybars/{id}/profile` with `method: "manual"`) from the panel.
   evidence: The contract allows a manual project; Holocene only displays the steward's choice.
+  status: done 2026-11-28. The panel's Project row is now a picker over the canonical PJangler projects (GET /api/modules/projects). POST /api/modules/candybar/:id/project resolves the id against the registry and writes method "manual"; null clears it. The steward keeps a manual project when it enriches again (candybar steward/worker.py).
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Verify the write proxies and the profile/task panels against the real Candybar steward routes.
   evidence: When this slice shipped, https://candybar.delo.sh answered 404 for `/profiles` and `/steward/tasks`; the routes were tested against contract fakes and a local fake Candybar only.
@@ -30,6 +33,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Offer Cancel for a queued or running steward task (`POST /steward/tasks/{taskId}/cancel`, contract v1.1) beside the "queued 5m: is candybar-steward running?" hint.
   evidence: The route landed in candybar d1b3796 during round 1. Holocene only says the steward may be down, and the way out is still `candybar steward cancel <task-id>`.
+  status: done (HOLOC-24 round 2, N2): the Cancel button and the /api/modules/candybar/tasks/:taskId/cancel proxy.
 - source_spec: `_bmad-output/implementation-artifacts/spec-holoc-24-candybar-row-actions.md`
   summary: Read active tasks with `GET /steward/tasks?active=1` as well as the newest 200, so an old stuck task still holds its button.
   evidence: maybe-false, would be low. The list reads `?limit=200` across all candybars, so a queued task older than the 200 newest would not show. Candybar's startup reaper now fails expired queued tasks, which makes this unlikely.

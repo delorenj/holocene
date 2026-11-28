@@ -81,6 +81,12 @@ const healthy = (): Record<string, Handler> => ({
 });
 
 beforeEach(() => resetCandybarCache());
+// The PJangler registry as /v1/registry answers it: "dup" is claimed twice, so it is conflicting.
+const REGISTRY = { projects: {
+  holocene: { project_id: "holocene", project_name: "Holocene" },
+  candy: { project_id: "candybar", project_name: "Candybar" },
+  dupA: { project_id: "dup", project_name: "Dup A" }, dupB: { project_id: "dup", project_name: "Dup B" }
+} };
 const BASE = "http://candybar.test";
 
 test("history is the last 30 results oldest first, with running for an unfinished one", () => {
@@ -172,10 +178,10 @@ test("a failed write does not invalidate the caches", async () => {
   await app.close();
 });
 
-async function post(routes: Record<string, Handler>, path: string, payload?: unknown, id = UTC_ID) {
+async function post(routes: Record<string, Handler>, path: string, payload?: unknown, id = UTC_ID, registry: () => Promise<unknown> = async () => REGISTRY) {
   const { impl, calls } = fake(routes);
   const app = Fastify();
-  registerCandybarRoutes(app, { fetchImpl: impl, baseUrl: BASE });
+  registerCandybarRoutes(app, { fetchImpl: impl, baseUrl: BASE, registry });
   const res = await app.inject({ method: "POST", url: `/api/modules/candybar/${id}${path}`, ...(payload === undefined ? {} : { payload: payload as object }) });
   await app.close();
   return { res, calls, body: res.json() as Record<string, unknown> };
@@ -185,7 +191,8 @@ test("every write validates the id and its body before anything is forwarded", a
   const cases: Array<[string, unknown]> = [
     ["/skip", {}], ["/skip", { fireTime: "tomorrow" }], ["/skip", { fireTime: "2026-11-04T09:00:30Z" }],
     ["/skip-rest-of-day", { fireTime: 5 }], ["/noise", { noise: "yes" }], ["/noise", {}], ["/enabled", { enabled: 1 }],
-    ["/archived", {}], ["/steward", { action: "refactor" }], ["/steward", { action: "rm -rf" }], ["/steward", {}]
+    ["/archived", {}], ["/steward", { action: "refactor" }], ["/steward", { action: "rm -rf" }], ["/steward", {}],
+    ["/project", {}], ["/project", { projectId: 7 }], ["/project", { projectId: "Holocene/../x" }]
   ];
   for (const [path, payload] of cases) {
     const { res, calls } = await post(healthy(), path, payload);
@@ -603,5 +610,58 @@ test("cancel validates the task id, and Candybar's 409 and 404 come back as { er
   const r = await down.inject({ method: "POST", url: `/api/modules/candybar/tasks/${TASK_ID}/cancel`, payload: {} });
   assert.equal(r.statusCode, 502);
   await app.close();
+  await down.close();
+});
+
+test("project sets the operator's canonical project, resolved from the registry and written as manual", async () => {
+  let put: unknown;
+  const routes = { ...healthy(), [`PUT /candybars/${UTC_ID}/profile`]: (c: Call) => { put = c.body; return json({ ...PROFILE, project: (c.body as { project: unknown }).project }); } };
+  const { res, body } = await post(routes, "/project", { projectId: "holocene" });
+  assert.equal(res.statusCode, 200);
+  const project = { id: "holocene", name: "Holocene", confidence: 1, method: "manual" };
+  assert.deepEqual(put, { project }, "the registry's own name goes upstream, never the client's");
+  assert.deepEqual(body, { ok: true, project });
+});
+
+test("project null clears it; an unknown, conflicting or unreadable project writes nothing", async () => {
+  let put: unknown;
+  const routes = { ...healthy(), [`PUT /candybars/${UTC_ID}/profile`]: (c: Call) => { put = c.body; return json(PROFILE); } };
+  const cleared = await post(routes, "/project", { projectId: null });
+  assert.equal(cleared.res.statusCode, 200);
+  assert.deepEqual(put, { project: null });
+  assert.deepEqual(cleared.body, { ok: true, project: null });
+
+  const unknown = await post(routes, "/project", { projectId: "nope" });
+  assert.equal(unknown.res.statusCode, 422);
+  assert.match(String(unknown.body.error), /No PJangler project/);
+  assert.equal(unknown.calls.length, 0);
+  const dup = await post(routes, "/project", { projectId: "dup" });
+  assert.equal(dup.res.statusCode, 409);
+  assert.equal(dup.calls.length, 0);
+  const down = await post(routes, "/project", { projectId: "holocene" }, UTC_ID, async () => { throw Error("down"); });
+  assert.equal(down.res.statusCode, 503);
+  assert.equal(down.calls.length, 0);
+});
+
+test("a Candybar refusal of the profile write comes back with its status and keeps the caches", async () => {
+  const routes = { ...healthy(), [`PUT /candybars/${UTC_ID}/profile`]: () => json({ title: "Candybar not found", detail: "no candybar registered with id x" }, 404) };
+  const { res, body } = await post(routes, "/project", { projectId: "candybar" });
+  assert.equal(res.statusCode, 404);
+  assert.match(String(body.error), /no candybar registered/);
+});
+
+test("the project list offers every canonical project A to Z and leaves out a conflicting id", async () => {
+  const { listProjects, registerProjectListRoute } = await import("./project-identity.js");
+  assert.deepEqual(listProjects(REGISTRY), [{ id: "candybar", name: "Candybar" }, { id: "holocene", name: "Holocene" }]);
+  assert.equal(listProjects({ nope: 1 }), undefined);
+  const app = Fastify();
+  registerProjectListRoute(app, async () => REGISTRY);
+  const ok = await app.inject({ method: "GET", url: "/api/modules/projects" });
+  assert.equal(ok.statusCode, 200);
+  assert.equal((ok.json() as { projects: unknown[] }).projects.length, 2);
+  await app.close();
+  const down = Fastify();
+  registerProjectListRoute(down, async () => { throw Error("x"); });
+  assert.equal((await down.inject({ method: "GET", url: "/api/modules/projects" })).statusCode, 503);
   await down.close();
 });
