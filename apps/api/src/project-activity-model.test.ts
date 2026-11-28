@@ -318,7 +318,7 @@ test("timeline: capped and retention-edge coverage is reported, never empty-quie
 test("review causal identity: exact parent/tool/cause joins, ambiguity and tainted anchors fail closed", () => {
   const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
   const result = attributeWorkFacts([
-    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "a", toolId: "tool", correlationId: "tool-session", at: "2026-11-28T09:00:00Z" }),
+    fact({ id: "anchor", type: "bloodbank.conversation.turn.started", turnId: "proved-run", cwd: "/repos/alpha", invocationId: "a", toolId: "tool", correlationId: "tool-session", at: "2026-11-28T09:00:00Z" }),
     fact({ id: "child", parentInvocationId: "a", at: "2026-11-28T09:01:00Z" }),
     fact({ id: "tool-result", toolId: "tool", correlationId: "tool-session", at: "2026-11-28T09:02:00Z" }),
     fact({ id: "caused", causationId: "anchor", at: "2026-11-28T09:03:00Z" }),
@@ -336,7 +336,7 @@ test("review causal identity: exact parent/tool/cause joins, ambiguity and taint
     assert.ok(![...result.byProject.values()].some((p) => p.facts.some((f) => f.id === id)), id);
   }
   const safe = attributeWorkFacts([
-    fact({ id: "anchor", cwd: "/repos/alpha", invocationId: "safe", toolId: "safe-tool", correlationId: "tool-session" }),
+    fact({ id: "anchor", type: "bloodbank.conversation.turn.started", turnId: "safe-run", cwd: "/repos/alpha", invocationId: "safe", toolId: "safe-tool", correlationId: "tool-session" }),
     fact({ id: "child", parentInvocationId: "safe", at: "2026-11-28T10:01:00Z" }),
     fact({ id: "tool-result", toolId: "safe-tool", correlationId: "tool-session", at: "2026-11-28T10:02:00Z" }),
     fact({ id: "cause", causationId: "anchor", at: "2026-11-28T10:03:00Z" })
@@ -467,4 +467,77 @@ test("rereview A3: supplied unknown Crank slug or root cannot silently borrow it
   assert.equal(result.unbound.length, 2);
   assert.ok(result.unbound.every((b) => b.reason.includes("does not match")));
   assert.equal(result.byProject.get("alpha")!.bindings, 1);
+});
+
+for (const [nativeSessionId, correlationId] of [
+  ["20261128_130000_a1b2c3", "ff7ad6fc-d14a-55cc-8029-88a37b625134"],
+  ["88000000-0000-4000-8000-000000000001", "88000000-0000-4000-8000-000000000001"],
+  ["arbitrary-native-session", "different-envelope-correlation"]
+]) test(`temporal native boundaries: ${nativeSessionId} preserves work across reused turn/tool ids`, () => {
+  const session = { nativeSessionId, correlationId, producer: "hermes-agent:alpha-pm" };
+  const turn = (id: string, minute: number, start: boolean, routine = false) => fact({
+    ...session, id, at: `2026-11-28T11:${String(minute).padStart(2, "0")}:00Z`,
+    type: `bloodbank.conversation.turn.${start ? "started" : "completed"}`,
+    threadId: nativeSessionId, turnId: "repeatable-turn", cwd: "/repos/alpha",
+    ...(start ? routine ? { routine: true } : { workPurpose: true } : {})
+  });
+  const tool = (id: string, minute: number, cause: string) => fact({
+    ...session, id, at: `2026-11-28T11:0${minute}:00Z`, type: "bloodbank.agent.tool.completed",
+    invocationId: nativeSessionId, toolId: "repeatable-fallback", cwd: "/repos/alpha", causationId: cause
+  });
+  const work = [turn("start", 0, true), tool("tool", 1, "start"), turn("end", 2, false)];
+  const before = attributeWorkFacts(work, [project("alpha", "/repos/alpha")], NOW);
+  const after = attributeWorkFacts([...work,
+    { ...turn("monitor", 5, true, true), causationId: "end" },
+    tool("check", 6, "monitor"), { ...turn("silent", 7, false), noReply: true }
+  ].reverse(), [project("alpha", "/repos/alpha")], NOW);
+  assert.deepEqual(after.byProject.get("alpha")!.facts, before.byProject.get("alpha")!.facts);
+  assert.equal(after.byProject.get("alpha")!.facts.length, 3);
+  assert.equal(after.ignoredRoutine, 3);
+});
+
+test("unknown repeated native tool ids remain non-unique even with a native turn scalar but no start", () => {
+  const result = attributeWorkFacts([
+    fact({ id: "work", correlationId: "same", turnId: "repeatable", toolId: "same", cwd: "/repos/alpha" }),
+    fact({ id: "monitor", correlationId: "same", turnId: "repeatable", toolId: "same", routine: true, cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id), ["work"]);
+  assert.equal(result.ignoredRoutine, 1);
+});
+
+test("known turn evidence preserves pathless tool request/result pairing without borrowing across a later turn", () => {
+  const session = { correlationId: "same", nativeSessionId: "raw-session", producer: "hermes-agent:director" };
+  const result = attributeWorkFacts([
+    fact({ ...session, id: "start", type: "bloodbank.conversation.turn.started", turnId: "one", at: "2026-11-28T10:00:00Z" }),
+    fact({ ...session, id: "request", type: "bloodbank.agent.tool.requested", invocationId: "raw-session", toolId: "same", cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+    fact({ ...session, id: "result", type: "bloodbank.agent.tool.completed", invocationId: "raw-session", toolId: "same", at: "2026-11-28T10:02:00Z" }),
+    fact({ ...session, id: "next", type: "bloodbank.conversation.turn.started", turnId: "two", routine: true, cwd: "/repos/beta", at: "2026-11-28T10:03:00Z" }),
+    fact({ ...session, id: "next-result", type: "bloodbank.agent.tool.completed", invocationId: "raw-session", toolId: "same", at: "2026-11-28T10:04:00Z" })
+  ], [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id), ["request", "result"]);
+  assert.equal(result.byProject.get("alpha")!.facts[1].basis, "causal");
+  assert.equal(result.unattributed.total, 1, "later request context cannot backdate an earlier pathless start");
+  assert.equal(result.ignoredRoutine, 2);
+});
+
+test("explicit non-UUID child-session edge preserves routine inheritance across canonical envelope aliases", () => {
+  const result = attributeWorkFacts([
+    fact({ id: "monitor", type: "bloodbank.conversation.turn.started", correlationId: "canonical-parent", nativeSessionId: "raw-parent", threadId: "raw-parent", turnId: "check", routine: true, cwd: "/repos/alpha" }),
+    fact({ id: "spawn", type: "bloodbank.agent.invocation.started", correlationId: "canonical-parent", nativeSessionId: "raw-parent", invocationId: "raw-child", childSessionId: "raw-child", parentInvocationId: "raw-parent", cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "tool", type: "bloodbank.agent.tool.completed", correlationId: "canonical-child", nativeSessionId: "raw-child", invocationId: "raw-child", toolId: "repeated", cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "end", correlationId: "canonical-child", nativeSessionId: "raw-child", threadId: "raw-child", turnId: "child-check", cwd: "/repos/alpha", at: "2026-11-28T10:03:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.equal(result.ignoredRoutine, 4);
+  assert.equal(result.byProject.size, 0);
+});
+
+test("uncertain tool ids without known turn evidence cannot join ownership or share purpose", () => {
+  const result = attributeWorkFacts([
+    fact({ id: "work", type: "bloodbank.agent.tool.completed", correlationId: "same", toolId: "repeatable", cwd: "/repos/alpha" }),
+    fact({ id: "pathless", type: "bloodbank.agent.tool.completed", correlationId: "same", toolId: "repeatable", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "monitor", type: "bloodbank.agent.tool.completed", correlationId: "same", toolId: "repeatable", routine: true, cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id), ["work"]);
+  assert.equal(result.unattributed.total, 1);
+  assert.equal(result.ignoredRoutine, 1);
 });

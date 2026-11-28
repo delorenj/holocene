@@ -14,7 +14,7 @@ export type ActivityRow = {
   cursor: number; id: string; type: string; collectedAt: string; time?: string; cli?: string; actorType?: string;
   actorAgent?: string; producer?: string; correlationId?: string; cwd?: string; pane?: string; session?: string; outcome?: string;
   invocationId?: string; parentInvocationId?: string; toolId?: string;
-  projectId?: string; turnId?: string; commandId?: string; causationId?: string; threadId?: string; childSessionId?: string;
+  projectId?: string; turnId?: string; commandId?: string; causationId?: string; threadId?: string; childSessionId?: string; nativeSessionId?: string;
   taskKey?: string; taskId?: string; routine?: boolean; workPurpose?: boolean; scheduled?: boolean; noReply?: boolean; identityConflict?: boolean;
 };
 export type HookReceiptRef = { invocationId: string; cli: string; native: string; status: string; publishStatus?: string };
@@ -253,6 +253,7 @@ export class EventStore {
         json_extract(envelope,'$.data.turn_id') AS turn_id,
         json_extract(envelope,'$.data.thread_id') AS thread_id,
         coalesce(json_extract(envelope,'$.data.payload.child_session_id'),json_extract(envelope,'$.data.payload.extra.child_session_id')) AS child_session_id,
+        coalesce(json_extract(envelope,'$.data.session_id'),json_extract(envelope,'$.data.payload.session_id'),json_extract(envelope,'$.data.payload.extra.session_id')) AS native_session_id,
         json_extract(envelope,'$.data.command_id') AS command_id,
         json_extract(envelope,'$.causationid') AS cause_id,
         coalesce(json_extract(envelope,'$.data.context.ticket_key'),json_extract(envelope,'$.data.ticket_key')) AS task_key,
@@ -284,6 +285,7 @@ export class EventStore {
           projectId: typeof row.project_id === "string" ? row.project_id : undefined,
           threadId: typeof row.thread_id === "string" ? row.thread_id : undefined,
           childSessionId: typeof row.child_session_id === "string" ? row.child_session_id : undefined,
+          nativeSessionId: typeof row.native_session_id === "string" ? row.native_session_id : undefined,
           turnId: typeof row.turn_id === "string" ? row.turn_id : undefined,
           commandId: typeof row.command_id === "string" ? row.command_id : undefined,
           causationId: typeof row.cause_id === "string" ? row.cause_id : undefined,

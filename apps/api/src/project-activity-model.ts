@@ -235,6 +235,8 @@ export type WorkFact = {
   correlationId?: string;
   threadId?: string;
   childSessionId?: string;
+  /** Explicit native session scalar; never inferred from identifier syntax. */
+  nativeSessionId?: string;
   cwd?: string;
   pane?: string;
   session?: string;
@@ -307,26 +309,23 @@ function outcomeOf(f: WorkFact): AttributedFact["outcome"] {
 /** Native ids have meaning only inside a producer's actual conversation/session. */
 function sessionKey(f: WorkFact): string | undefined {
   const source = f.producer ?? f.actorAgent ?? f.cli ?? "agent";
-  if (f.correlationId || f.threadId) return JSON.stringify([source, f.correlationId ?? f.threadId]);
+  if (f.correlationId || f.threadId || f.nativeSessionId) return JSON.stringify([source, f.correlationId ?? f.threadId ?? f.nativeSessionId]);
   if (f.session && f.pane !== undefined) return JSON.stringify([source, f.cli, f.session, f.pane]);
   return undefined;
 }
 
 function nativeScope(f: WorkFact): string | undefined {
   const session = sessionKey(f);
-  return session ? JSON.stringify([session, f.threadId ?? f.correlationId ?? null]) : undefined;
+  // Hermes tools omit thread_id but retain the same native session in payload.
+  return session ? JSON.stringify([session, f.threadId ?? f.nativeSessionId ?? f.correlationId ?? null]) : undefined;
 }
 
-function exactKeys(f: WorkFact): string[] {
-  const scope = nativeScope(f);
-  return [
-    // Hermes tool envelopes use the session id as invocation_id. Do not equate
-    // all turns in that session with one project or purpose.
-    f.invocationId && (f.invocationId !== f.correlationId || f.childSessionId === f.invocationId) ? `i:${f.invocationId}` : undefined,
-    f.commandId ? `i:${f.commandId}` : undefined,
-    scope && f.turnId ? JSON.stringify(["turn", scope, f.turnId]) : undefined,
-    scope && f.toolId ? JSON.stringify(["tool", scope, f.toolId]) : undefined
-  ].filter((k): k is string => !!k);
+function invocationKey(f: WorkFact): string | undefined {
+  if (!f.invocationId) return undefined;
+  const explicitChild = f.type.endsWith("invocation.started") && f.childSessionId === f.invocationId;
+  // These are explicit scalar aliases, not a UUID/format/dialect heuristic.
+  const sessionAlias = [f.correlationId, f.threadId, f.nativeSessionId].includes(f.invocationId);
+  return explicitChild || !sessionAlias ? `i:${f.invocationId}` : undefined;
 }
 
 /** Historical joins use exact anchors before bounded session continuity.
@@ -353,9 +352,34 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });
   };
 
-  // Purpose is a separate directed evidence graph: exact run peers share their
-  // classification; parent/causation edges carry it only toward descendants.
-  // Project anchors below never flow backward through this graph.
+  // Native turn/tool ids are repeatable. Only a proven turn episode supplies
+  // their run scope; every explicit start is a new immutable boundary even when
+  // a producer reuses the turn id. Missing turn evidence supplies no tool join.
+  const byId = new Map(ordered.map((item) => [item.fact.id, item]));
+  const runs = new Map<string, string>();
+  const activeRuns = new Map<string, { key: string; turnId?: string }>();
+  for (const { fact: f } of ordered) {
+    const scope = nativeScope(f);
+    if (!scope) continue;
+    const node = `e:${f.id}`;
+    if (f.type.includes(".session.")) { activeRuns.delete(scope); continue; }
+    if (f.type.endsWith("turn.started")) activeRuns.set(scope, { key: node, turnId: f.turnId });
+    const active = activeRuns.get(scope);
+    const compatible = active && (!f.turnId || !active.turnId || f.turnId === active.turnId);
+    if (compatible) runs.set(f.id, active.key);
+    if (f.type.endsWith("turn.completed") && compatible) activeRuns.delete(scope);
+  }
+  const exactKeys = (f: WorkFact): string[] => {
+    const run = runs.get(f.id), scope = nativeScope(f);
+    return [
+      invocationKey(f), f.commandId ? `i:${f.commandId}` : undefined,
+      run && scope ? JSON.stringify(["run", scope, run]) : undefined,
+      run && scope && f.toolId ? JSON.stringify(["tool", scope, run, f.toolId]) : undefined
+    ].filter((key): key is string => !!key);
+  };
+
+  // Purpose is separate from project ownership. Known run peers share purpose;
+  // explicit invocation/parent/cause edges retain cross-session causality.
   const graph = new Map<string, Set<string>>();
   const masks = new Map<string, number>();
   const ROUTINE = 1, WORK = 2, SCHEDULED = 4, SILENT = 8;
@@ -363,34 +387,27 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const next = graph.get(a) ?? new Set<string>(); next.add(b); graph.set(a, next);
   };
   const peer = (a: string, b: string) => { edge(a, b); edge(b, a); };
-  const activeRuns = new Map<string, string>();
-  const byId = new Map(ordered.map((item) => [item.fact.id, item]));
   const childStarts = new Map<string, Array<{ id: string; ms: number }>>();
   for (const { fact: f, ms } of ordered) {
-    const node = `e:${f.id}`, scope = nativeScope(f);
-    const turn = scope && f.turnId ? JSON.stringify(["turn", scope, f.turnId]) : undefined;
-    if (f.type.endsWith("turn.started") && scope) activeRuns.set(scope, turn ?? node);
-    const run = turn ?? (scope ? activeRuns.get(scope) : undefined) ?? node;
-    peer(node, `run:${run}`);
+    const node = `e:${f.id}`;
     for (const key of exactKeys(f)) peer(node, key);
     if (f.parentInvocationId) edge(`i:${f.parentInvocationId}`, node);
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
-    // A new operator turn is not routine merely because its session envelope
-    // follows the previous turn's terminal. Exact command/parent links remain.
-    const followsPriorTurn = f.type.endsWith("turn.started") && cause?.fact.type.endsWith("turn.completed") && sessionKey(f) === sessionKey(cause.fact);
+    // Native hook cause chains follow session order, not purpose. A known new
+    // turn cuts that continuity; independently proven invocation edges remain.
+    const followsPriorTurn = f.type.endsWith("turn.started") && cause && nativeScope(f) === nativeScope(cause.fact) && runs.get(f.id) !== runs.get(cause.fact.id);
     if (cause && cause.ms <= ms && !followsPriorTurn) edge(`e:${cause.fact.id}`, node);
     masks.set(node, (f.routine ? ROUTINE : 0) | (f.workPurpose ? WORK : 0) | (f.scheduled ? SCHEDULED : 0) | (f.noReply ? SILENT : 0));
-    if (f.childSessionId && f.invocationId === f.childSessionId) {
+    if (f.type.endsWith("invocation.started") && f.childSessionId && f.invocationId === f.childSessionId) {
       const starts = childStarts.get(f.childSessionId) ?? []; starts.push({ id: f.id, ms }); childStarts.set(f.childSessionId, starts);
     }
-    if ((f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) && scope) activeRuns.delete(scope);
   }
   // Hermes subagent_start explicitly names the child session. Its first run
   // inherits the parent's purpose even though child tools use a new correlation
   // id as invocation_id. A later turn in that reused session is not a child run.
   const childEnded = new Set<string>();
   for (const { fact: f, ms } of ordered) {
-    const starts = f.correlationId ? childStarts.get(f.correlationId) : undefined;
+    const starts = (f.nativeSessionId ? childStarts.get(f.nativeSessionId) : undefined) ?? (f.correlationId ? childStarts.get(f.correlationId) : undefined);
     let start: { id: string; ms: number } | undefined;
     for (let i = (starts?.length ?? 0) - 1; i >= 0; i--) if (starts![i].ms <= ms) { start = starts![i]; break; }
     if (!start || childEnded.has(start.id) || ms - start.ms > 2 * 60 * 60 * 1000) continue;

@@ -762,3 +762,53 @@ test("rereview actual GET A3: unknown supplied Crank identity is diagnosed even 
     assert.equal((await h.get("/api/modules/project-activity/alpha/timeline")).metadata.length, 0);
   } finally { await h.app.close(); s.close(); }
 });
+
+// Scalar layout from schema-validated native Hermes helper envelopes: tool
+// data intentionally omits turn/thread and uses the raw session as invocation.
+function nativeHermesFacts(native: string, correlation: string, calls: [string, string]) {
+  const common = { producer: "hermes-agent:alpha-pm", correlationid: correlation, actor: { cli: "hermes", type: "agent_cli" } };
+  return [false, true].flatMap((monitoring, index) => {
+    const n = index * 5, prefix = monitoring ? "monitor" : "work", turn = prefix;
+    const time = (offset: number) => `2026-11-28T11:0${n + offset}:00Z`;
+    const payload = { session_id: native, cwd: "/repos/alpha" };
+    return [
+      { ...common, id: `${prefix}-start`, type: "bloodbank.conversation.turn.started", time: time(0), causationid: monitoring ? "work-end" : correlation,
+        data: { thread_id: native, turn_id: turn, working_directory: "/repos/alpha", prompt_text: "PRIVATE_PROMPT", payload: { ...payload, purpose: monitoring ? "monitoring" : "ticket-delegation" } } },
+      { ...common, id: `${prefix}-tool`, type: "bloodbank.agent.tool.completed", time: time(1), causationid: `${prefix}-start`,
+        data: { invocation_id: native, tool_call_id: calls[index], tool_name: "terminal", outcome: "success", working_directory: "/repos/alpha", result: "PRIVATE_RESULT", payload } },
+      { ...common, id: `${prefix}-end`, type: "bloodbank.conversation.turn.completed", time: time(2), causationid: `${prefix}-tool`,
+        data: { thread_id: native, turn_id: turn, working_directory: "/repos/alpha", reply_text: monitoring ? "NO_REPLY" : "PRIVATE_REPLY", payload } }
+    ];
+  });
+}
+
+for (const [name, native, correlation, calls] of [
+  ["D1 non-UUID native session alias, distinct explicit calls", "20261128_130000_a1b2c3", "ff7ad6fc-d14a-55cc-8029-88a37b625134", ["unique-work-tool", "unique-monitor-tool"]],
+  ["D2 UUID session, repeated supported fallback call", "88000000-0000-4000-8000-000000000001", "88000000-0000-4000-8000-000000000001", ["8427b5e117d526a6ef2a258c7424350b", "8427b5e117d526a6ef2a258c7424350b"]],
+  ["control UUID session, distinct explicit calls", "88000000-0000-4000-8000-000000000001", "88000000-0000-4000-8000-000000000001", ["explicit-work-unique", "explicit-monitor-unique"]]
+] as const) test(`temporal actual EventStore+GET: ${name} keeps three work facts after cache expiry`, async () => {
+  const events = nativeHermesFacts(native, correlation, [...calls]);
+  const s = new EventStore(":memory:");
+  events.slice(0, 3).forEach(e => seed(s, e));
+  const h = realHarness(s);
+  try {
+    const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.equal(before.work.length, 3);
+    assert.equal(beforeList.projects[0].work.facts, 3);
+    assert.equal(before.lastWorkAt, "2026-11-28T11:02:00.000Z");
+    events.slice(3).forEach(e => seed(s, e));
+    h.clock.t += 6000;
+    const afterList = await h.get(), after = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(after.work, before.work);
+    assert.equal(after.lastWorkAt, before.lastWorkAt);
+    assert.equal(afterList.projects[0].work.facts, 3);
+    assert.equal(afterList.projects[0].lastWorkAt, beforeList.projects[0].lastWorkAt);
+    assert.equal(afterList.coverage.ignoredRoutine, 3);
+    assert.equal(afterList.coverage.unknownPurpose, 0);
+    const type = ["bloodbank.agent.tool.completed"];
+    assert.ok(!("nativeSessionId" in s.activity(0, type)[0]), "legacy readers retain their exact scalar shape");
+    assert.equal(s.activity(0, type, 100, true)[0].nativeSessionId, native);
+    assert.ok(!JSON.stringify([afterList, after]).includes("PRIVATE"));
+    assert.ok(!JSON.stringify([afterList, after]).includes("/repos/alpha"));
+  } finally { await h.app.close(); s.close(); }
+});
