@@ -29,9 +29,10 @@ import {
 } from "./containers.js";
 import { getDirectorSnapshot } from "./director.js";
 import { getOrgTree } from "./org.js";
-import { getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects } from "./hub.js";
+import { getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects, getProjectActivityProjects } from "./hub.js";
 import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
+import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import {
   getToolingStat,
@@ -63,6 +64,7 @@ registerCandybarRoutes(app, { steward: stewardFeedOf(eventCollector) });
 registerProjectListRoute(app);
 registerAgentVoiceRoutes(app);
 registerProductsRoutes(app, createProductsDirectory(defaultProductsDeps(getRegisteredProjects)));
+registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityDeps({ projects: getProjectActivityProjects, store: eventCollector.store, collection: () => eventCollector.status() })));
 registerLiveRoutes(app, createLiveHub(defaultLiveDeps({ projects: getRegisteredProjects, tickets: () => getRecentTickets(eventCollector.store) })));
 registerAvatarRoutes(app);
 const artifactCatalog = liveArtifactCatalog();

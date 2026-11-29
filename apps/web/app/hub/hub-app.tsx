@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AgentsView } from "./agents-view";
+import { AgentsExperience } from "./agents-experience";
 import { ProjectsView } from "./projects-view";
 import { HubShell } from "./hub-shell";
 import { SourceStrip } from "./ui";
@@ -192,11 +193,11 @@ export function HubApp() {
 
   const current = view === "agents" ? agents : projects;
   const sources = current.data?.sources ?? [];
-  const statement = view === "agents" ? (agents.data ? agentsStatement(agents.data) : undefined) : projects.data ? projectsStatement(projects.data) : undefined;
+  const statement = view === "agents" ? (focus ? (agents.data ? agentsStatement(agents.data) : undefined) : "Projects ordered by actual work, with live Crank presence kept separate.") : projects.data ? projectsStatement(projects.data) : undefined;
 
   return (
     <div className="hub-root" data-theme={theme}>
-      <HubShell current={view} onSelect={(id) => (id === "agents" || id === "projects" ? (go(id), true) : false)}>
+      <HubShell current={view} onSelect={(id) => (id === "projects" ? (go(id), true) : false)}>
         <Brand />
         <div className="hub-header-end">
           <SourceStrip sources={sources} />
@@ -216,11 +217,8 @@ export function HubApp() {
         </div>
 
         {view === "agents" ? (
-          agents.data ? (
-            <AgentsView data={agents.data} now={now} focus={focus} onFocus={focusIn} onOpenProject={(id) => go("projects", id)} />
-          ) : (
-            <Placeholder error={agents.error} />
-          )
+          <AgentsExperience agents={agents.data} focus={focus} focused={agents.data ?
+            <AgentsView data={agents.data} now={now} focus={focus} onFocus={focusIn} /> : <Placeholder error={agents.error} />} />
         ) : projects.data ? (
           <ProjectsView data={projects.data} now={now} focus={focus} onFocus={focusIn} onOpenAgent={(id) => go("agents", id)} />
         ) : (

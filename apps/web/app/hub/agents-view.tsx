@@ -5,6 +5,7 @@ import { rectOf, stackPath, treePath, useDrag, usePositions, type Pos, type Rect
 import { Age, BandTrack, BoxIcon, CopyRef, Glyph, InspActions, InspHead, InspSection, InspTiles, StatusTag, formatDuration, signalWord, sinceSeconds } from "./ui";
 import { bySignal, directReports, heldTag } from "./inspector-model";
 import type { Agent, AgentsPayload, Contractor, Evidence, HubEvent, Signal } from "./types";
+import { projectHref } from "../projects/review-model";
 import { VoicePicker } from "./voice-picker";
 
 type NodeKind = "ceo" | "director" | "pm" | "contractor" | "inactive";
@@ -90,13 +91,11 @@ type Dot = { key: string; d: string; kind: HubEvent["kind"]; up: boolean };
 export function AgentsView({
   data,
   now,
-  onOpenProject,
   focus,
   onFocus
 }: {
   data: AgentsPayload;
   now: number;
-  onOpenProject: (projectId: string) => void;
   focus?: string;
   onFocus: (id: string) => void;
 }) {
@@ -212,11 +211,11 @@ export function AgentsView({
         {selNode?.kind === "ceo" || sel === "ceo" ? (
           <CeoPanel data={data} onFocus={onFocus} />
         ) : sel === "inactive" ? (
-          <InactivePanel inactive={laid.inactive} now={now} total={data.agents.length} onOpenProject={onOpenProject} />
+          <InactivePanel inactive={laid.inactive} now={now} total={data.agents.length} />
         ) : selContractor ? (
-          <ContractorPanel c={selContractor} parent={data.agents.find((a) => a.id === selContractor.parent)} now={now} onFocus={onFocus} onOpenProject={onOpenProject} />
+          <ContractorPanel c={selContractor} parent={data.agents.find((a) => a.id === selContractor.parent)} now={now} onFocus={onFocus} />
         ) : selAgent ? (
-          <AgentPanel a={selAgent} data={data} now={now} onFocus={onFocus} onOpenProject={onOpenProject} />
+          <AgentPanel a={selAgent} data={data} now={now} onFocus={onFocus} />
         ) : (
           <p className="hub-note">Nothing selected.</p>
         )}
@@ -324,7 +323,7 @@ function basisText(a: Agent) {
   return `${how}${mismatch}${p.indexed ? "" : " Not in the pjangler index yet; read from .project.json in the repo."}`;
 }
 
-function ProjectBlock({ label, a, onOpenProject, note }: { label: string; a: Agent; onOpenProject: (id: string) => void; note?: string }) {
+function ProjectBlock({ label, a, note }: { label: string; a: Agent; note?: string }) {
   const p = a.project;
   if (!p) {
     return (
@@ -340,7 +339,7 @@ function ProjectBlock({ label, a, onOpenProject, note }: { label: string; a: Age
     <InspSection label={label} aside={<StatusTag>{p.status ? `${p.id} · ${p.status}` : p.id}</StatusTag>} className="insp-project">
       <div className="link-title">
         <BoxIcon size={16} />
-        <button type="button" className="hub-textlink" onClick={() => onOpenProject(p.id)}>{p.name}</button>
+        <a className="hub-textlink" href={projectHref(p.id)}>{p.name}</a>
         <span className="link-source">pjangler</span>
       </div>
       <div className="insp-field"><CopyRef value={p.repoPath} /></div>
@@ -370,7 +369,7 @@ function TicketSection({ ticket }: { ticket: NonNullable<Agent["ticket"]> }) {
   );
 }
 
-function AgentPanel({ a, data, now, onFocus, onOpenProject }: { a: Agent; data: AgentsPayload; now: number; onFocus: (id: string) => void; onOpenProject: (id: string) => void }) {
+function AgentPanel({ a, data, now, onFocus }: { a: Agent; data: AgentsPayload; now: number; onFocus: (id: string) => void }) {
   const boss = data.agents.find((x) => x.id === a.reportsTo);
   const kids = data.contractors.filter((c) => c.parent === a.id);
   const directs = directReports(data.agents, a.id);
@@ -403,7 +402,7 @@ function AgentPanel({ a, data, now, onFocus, onOpenProject }: { a: Agent; data: 
         />
       </InspHead>
       {a.ticket ? <TicketSection ticket={a.ticket} /> : null}
-      <ProjectBlock label={a.role === "director" ? "Directs project" : "Attached to"} a={a} onOpenProject={onOpenProject} />
+      <ProjectBlock label={a.role === "director" ? "Directs project" : "Attached to"} a={a} />
       <VoicePicker agent={a} />
       <InspSection label="Reports to">
         <button type="button" className="hub-row" onClick={() => onFocus(boss ? boss.id : "ceo")}>
@@ -441,7 +440,7 @@ function AgentPanel({ a, data, now, onFocus, onOpenProject }: { a: Agent; data: 
       <EvidenceBlock a={a} now={now} />
       <InspActions>
         {a.project ? (
-          <button type="button" className="hub-btn is-primary" onClick={() => onOpenProject(a.project!.id)}>Open project</button>
+          <><a className="hub-btn is-primary" href={projectHref(a.project.id)}>Open project</a><a className="hub-btn" href={`/?view=projects&focus=${encodeURIComponent(a.project.id)}`}>Dependency map</a></>
         ) : null}
         <a className="hub-btn" href={settingsHref}>Agent settings</a>
       </InspActions>
@@ -485,7 +484,7 @@ function EvidenceBlock({ a, now }: { a: Agent; now: number }) {
   );
 }
 
-function ContractorPanel({ c, parent, now, onFocus, onOpenProject }: { c: Contractor; parent?: Agent; now: number; onFocus: (id: string) => void; onOpenProject: (id: string) => void }) {
+function ContractorPanel({ c, parent, now, onFocus }: { c: Contractor; parent?: Agent; now: number; onFocus: (id: string) => void }) {
   const up = sinceSeconds(c.startedAt, now);
   return (
     <>
@@ -512,7 +511,7 @@ function ContractorPanel({ c, parent, now, onFocus, onOpenProject }: { c: Contra
           </div>
         </InspSection>
       ) : null}
-      {parent ? <ProjectBlock label="Inherits project" a={parent} onOpenProject={onOpenProject} note={`From ${parent.name}. Contractors have no registry row.`} /> : null}
+      {parent ? <ProjectBlock label="Inherits project" a={parent} note={`From ${parent.name}. Contractors have no registry row.`} /> : null}
       {parent ? (
         <InspSection label="Delegated by">
           <button type="button" className="hub-row" onClick={() => onFocus(parent.id)}>
@@ -567,7 +566,7 @@ function CeoPanel({ data, onFocus }: { data: AgentsPayload; onFocus: (id: string
   );
 }
 
-function InactivePanel({ inactive, now, total, onOpenProject }: { inactive: Agent[]; now: number; total: number; onOpenProject: (id: string) => void }) {
+function InactivePanel({ inactive, now, total }: { inactive: Agent[]; now: number; total: number }) {
   const unlinked = inactive.filter((a) => !a.project).length;
   return (
     <>
@@ -583,11 +582,11 @@ function InactivePanel({ inactive, now, total, onOpenProject }: { inactive: Agen
       <InspSection label="Most recent first">
         {inactive.map((a) =>
           a.project ? (
-            <button key={a.id} type="button" className="hub-row" onClick={() => onOpenProject(a.project!.id)}>
+            <a key={a.id} className="hub-row" href={projectHref(a.project.id)}>
               <Glyph signal={a.signal} size={8} />
               <span className="row-name">{a.id}</span>
               <span className="row-meta">project {a.project.id} · {a.lastActiveAt ? formatDuration(sinceSeconds(a.lastActiveAt, now) ?? 0) : "never"}</span>
-            </button>
+            </a>
           ) : (
             <div key={a.id} className="hub-row is-plain">
               <Glyph signal="unknown" size={8} />

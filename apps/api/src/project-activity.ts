@@ -1,0 +1,351 @@
+// Read-only adapters for HOLOC-77. Registry identity belongs to PJangler;
+// Crank inventory uses only its supported list command. No collector is started
+// here, and no raw envelope, source error or private body is serialized.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { FastifyInstance } from "fastify";
+import type { ProjectRecord } from "./hub-model.js";
+import { committedDeclaration } from "./products.js";
+import { parseProjectSegment } from "./project-identity.js";
+import type { ActivityRow as StoreActivityRow, EventStore } from "./event-store.js";
+import { retentionFromEnv } from "./event-retention.js";
+import {
+  attributeWorkFacts, buildProjectTimeline, isTimelineWindow, parseCrankInventory,
+  projectModeFromDeclaration, resolveCrankPresence, sortActivityRows, unavailableMode,
+  validFactTime, WORK_FACT_TYPES, WORK_WINDOW_MS, TIMELINE_WINDOW_MS,
+  type ActivityRow, type CrankBinding, type ProjectModeView, type ProjectTimeline,
+  type TimelineCoverage, type TimelineWindow, type WorkFact
+} from "./project-activity-model.js";
+
+const execFileAsync = promisify(execFile);
+const CRANK_TIMEOUT_MS = 5_000;
+const CRANK_MAX_BUFFER = 1024 * 1024;
+const FACT_LIMIT = 20_000;
+const CACHE_TTL_MS = 5_000;
+const SOURCE_STALE_MS = 2 * 60 * 1000;
+const DECLARATION_CONCURRENCY = 4;
+
+export type SourceView = {
+  state: "ok" | "down" | "stale";
+  detail?: string;
+  snapshotAt?: string;
+  ageSeconds?: number;
+  value?: string;
+};
+export type ProjectSources = { registry: SourceView; crank: SourceView; events: SourceView };
+export type ProjectActivityPayload = {
+  generatedAt: string;
+  workWindow: { ms: number; from: string };
+  projects: ActivityRow[];
+  unbound: Array<{ source: "registry" | "crank" | "work"; name: string; reason: string }>;
+  sources: ProjectSources;
+  coverage: TimelineCoverage & {
+    unattributed: ReturnType<typeof attributeWorkFacts>["unattributed"];
+  };
+};
+export type CollectionObservation = {
+  state: string;
+  catching_up?: boolean;
+  pending?: number | null;
+  last_event_at?: string | null;
+};
+export type EventRead = {
+  rows: StoreActivityRow[];
+  capped: boolean;
+  earliestCollectedAt?: string;
+  lastEventAt?: string;
+  historyGapAt?: string;
+  collection?: CollectionObservation;
+  retention?: Array<{ types: string[]; from: string }>;
+};
+export type ProjectActivityDeps = {
+  projects(): Promise<{ projects: ProjectRecord[]; down?: string }>;
+  crank(): Promise<string>;
+  declaration(project: ProjectRecord): Promise<{ raw?: string; commit: string }>;
+  events(afterIso: string, limit: number): EventRead;
+  boardUrl?(project: ProjectRecord): string | undefined;
+  now(): number;
+};
+
+export function defaultCrankReader(bin: string = process.env.PJ_BIN ?? "pj"): () => Promise<string> {
+  return async () => {
+    const { stdout } = await execFileAsync(bin, ["crank", "list", "--all", "--json"], {
+      timeout: CRANK_TIMEOUT_MS, maxBuffer: CRANK_MAX_BUFFER, encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+    });
+    return stdout;
+  };
+}
+
+/** Opt-in scalar evidence leaves the existing agent/pad activity reader unchanged.
+ * Collection bounds are not source-time bounds: delayed facts are filtered by
+ * their envelope time only after the bounded read, never redated to collection.
+ */
+export function storeEvents(store: EventStore, observation?: () => CollectionObservation): ProjectActivityDeps["events"] {
+  return (afterIso, limit) => {
+    const lower = store.cursorAtOrAfter(afterIso);
+    const rows = store.activity(Math.max(0, lower - 1), [...WORK_FACT_TYPES], limit, true);
+    let historyGapAt: string | undefined;
+    try {
+      const gap: unknown = JSON.parse(store.meta("history_gap") ?? "null");
+      if (gap && typeof gap === "object" && typeof (gap as { detected_at?: unknown }).detected_at === "string") {
+        historyGapAt = (gap as { detected_at: string }).detected_at;
+      }
+    } catch { /* An unreadable marker is still a gap, not observation proof. */ }
+    if (store.meta("history_gap") && !historyGapAt) historyGapAt = afterIso;
+    const policy = retentionFromEnv();
+    // Per-work-type retention lower bounds, not oldest any-type (durable repo
+    // facts outlive telemetry). Sparse/missing types cannot prove continuity.
+    const retention = WORK_FACT_TYPES.map((type): { types: string[]; from: string } | undefined => {
+      const first = store.db.prepare("SELECT collected_at FROM events WHERE type=? ORDER BY cursor LIMIT 1").get(type)?.collected_at;
+      const days = policy ? policy.telemetryTypes.includes(type) ? policy.telemetryDays : policy.durablePrefixes.some((p) => type.startsWith(p)) ? policy.durableDays : policy.defaultDays : undefined;
+      const floor = days === undefined ? undefined : new Date(Date.now() - days * 86400000).toISOString();
+      const from = typeof first === "string" && (!floor || first > floor) ? first : floor;
+      return from ? { types: [type], from } : undefined;
+    }).filter((r): r is { types: string[]; from: string } => !!r);
+    const first = store.db.prepare("SELECT collected_at FROM events ORDER BY cursor LIMIT 1").get()?.collected_at;
+    return {
+      rows, capped: rows.length >= limit,
+      earliestCollectedAt: typeof first === "string" ? first : undefined,
+      lastEventAt: store.lastEventAt ?? undefined, historyGapAt,
+      collection: observation?.(), retention
+    };
+  };
+}
+
+export function defaultProjectActivityDeps(sources: {
+  projects: ProjectActivityDeps["projects"]; store: EventStore; collection?: () => CollectionObservation;
+}): ProjectActivityDeps {
+  const planeUrl = (process.env.PLANE_URL ?? "https://plane.delo.sh").replace(/\/$/, "");
+  return {
+    projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
+    events: storeEvents(sources.store, sources.collection),
+    boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
+    now: Date.now
+  };
+}
+
+function toWorkFact(row: StoreActivityRow): WorkFact {
+  // Explicit allowlist; never spread adapter inputs into API output.
+  return {
+    id: row.id, type: row.type, at: row.time, cli: row.cli, actorType: row.actorType,
+    actorAgent: row.actorAgent, producer: row.producer, correlationId: row.correlationId,
+    cwd: row.cwd, pane: row.pane, session: row.session, outcome: row.outcome,
+    invocationId: row.invocationId, parentInvocationId: row.parentInvocationId, toolId: row.toolId,
+    turnId: row.turnId, threadId: row.threadId, childSessionId: row.childSessionId, nativeSessionId: row.nativeSessionId, commandId: row.commandId, causationId: row.causationId,
+    projectId: row.projectId, identityConflict: row.identityConflict, taskKey: row.taskKey, taskId: row.taskId,
+    routine: row.routine, workPurpose: row.workPurpose, scheduled: row.scheduled, noReply: row.noReply
+  };
+}
+
+// No error message/stderr/code is response data, even if regexes would scrub it.
+function failed(source: "registry" | "crank" | "events", error?: unknown): string {
+  if (source === "crank" && error && typeof error === "object" && (error as { killed?: unknown }).killed === true) return "Crank inventory timed out.";
+  return { registry: "Project registry unavailable.", crank: "Crank inventory unavailable.", events: "Event collection unavailable." }[source];
+}
+
+function coverageOf(read: EventRead, attribution: ReturnType<typeof attributeWorkFacts>, now: number, fromIso: string, down?: string): TimelineCoverage {
+  let detail = "Collection continuity is not recorded; unobserved, not quiet.";
+  if (read.earliestCollectedAt && Date.parse(read.earliestCollectedAt) > Date.parse(fromIso)) detail = "Retention begins after the window start; earlier work is unobserved, not quiet.";
+  if (read.capped) detail = "Event read hit its row cap; earlier facts or causal anchors may be missing.";
+  else if (read.historyGapAt) detail = "The event stream has a recorded collection gap.";
+  else if (!read.lastEventAt) detail = "No event observation is available; unobserved, not quiet.";
+  else if (!read.collection || read.collection.state !== "live") detail = "Collector observation unavailable or disconnected; unobserved, not quiet.";
+  else if (read.collection.catching_up || read.collection.pending == null || read.collection.pending > 0) detail = "Collector is catching up or backlog is unknown; unobserved, not quiet.";
+  else if (now - Date.parse(read.lastEventAt) > SOURCE_STALE_MS) detail = "Event observation is stale; unobserved, not quiet.";
+  if (attribution.unattributed.total) detail += " Some facts lack unambiguous project evidence.";
+  if (attribution.unknownPurpose) detail += " Scheduled activity without work-purpose evidence is excluded as unknown.";
+  return {
+    // Neither oldest retained row nor a connected collector proves historical
+    // continuity. Do not label historical silence observed without such proof.
+    state: down ? "unavailable" : "incomplete", detail: down ?? detail,
+    capped: read.capped, duplicates: attribution.duplicates,
+    rejectedInvalidTime: attribution.rejectedInvalidTime, rejectedFutureTime: attribution.rejectedFutureTime,
+    unattributedCount: attribution.unattributed.total,
+    ignoredRoutine: attribution.ignoredRoutine, unknownPurpose: attribution.unknownPurpose,
+    queriedFrom: fromIso,
+    intervals: [{ from: fromIso, to: new Date(now).toISOString(), state: "unobserved" }],
+    ...(read.retention ? { retention: read.retention } : {}),
+    ...(read.earliestCollectedAt ? { earliestCollectedAt: read.earliestCollectedAt } : {}),
+    ...(read.historyGapAt ? { historyGapAt: read.historyGapAt } : {})
+  };
+}
+
+export function createProjectActivity(deps: ProjectActivityDeps) {
+  let lastGoodProjects: { at: number; projects: ProjectRecord[] } | undefined;
+  let lastGoodCrank: { at: number; bindings: CrankBinding[] } | undefined;
+
+  function stale<T>(last: { at: number } | undefined, now: number, detail: string, value: T): { value: T; source: SourceView } {
+    return { value, source: { state: last ? "stale" : "down", detail,
+      ...(last ? { snapshotAt: new Date(last.at).toISOString(), ageSeconds: Math.max(0, Math.floor((now - last.at) / 1000)) } : {}) } };
+  }
+  async function registry(now: number) {
+    try {
+      const read = await deps.projects();
+      if (read.down) throw new Error("registry_down");
+      const conflicts = [...new Set(read.projects.filter((p, i, ps) => ps.findIndex((q) => q.id === p.id) !== i).map((p) => p.id))];
+      if (conflicts.length) {
+        return { projects: read.projects.filter((p) => !conflicts.includes(p.id)), conflicts,
+          source: { state: "down" as const, detail: "Conflicting canonical project identities in registry." } };
+      }
+      lastGoodProjects = { at: now, projects: read.projects };
+      return { projects: read.projects, conflicts, source: { state: "ok" as const, snapshotAt: new Date(now).toISOString(), value: `${read.projects.length} projects` } };
+    } catch {
+      const read = stale(lastGoodProjects, now, failed("registry"), lastGoodProjects?.projects ?? []);
+      return { projects: read.value, conflicts: [] as string[], source: read.source };
+    }
+  }
+  async function crank(now: number) {
+    try {
+      const raw = await deps.crank();
+      // Also enforce bounds for injected/equally authoritative adapters.
+      if (Buffer.byteLength(raw) > CRANK_MAX_BUFFER) throw new Error("output_limit");
+      let bindings: CrankBinding[];
+      try { bindings = parseCrankInventory(raw); } catch {
+        return stale(lastGoodCrank, now, "Crank inventory is invalid.", lastGoodCrank?.bindings ?? []);
+      }
+      lastGoodCrank = { at: now, bindings };
+      return { value: bindings, source: { state: "ok" as const, snapshotAt: new Date(now).toISOString(), value: `${bindings.length} bindings` } };
+    } catch (error) { return stale(lastGoodCrank, now, failed("crank", error), lastGoodCrank?.bindings ?? []); }
+  }
+  let declarationActive = 0;
+  const declarationWaiters: Array<() => void> = [];
+  const modeCache = new Map<string, { at: number; pending: boolean; promise: Promise<ProjectModeView> }>();
+  async function readMode(p: ProjectRecord): Promise<ProjectModeView> {
+    if (declarationActive >= DECLARATION_CONCURRENCY) await new Promise<void>((resolve) => declarationWaiters.push(resolve));
+    else declarationActive++;
+    try { return projectModeFromDeclaration(await deps.declaration(p)); }
+    catch { return unavailableMode(); }
+    finally {
+      const next = declarationWaiters.shift();
+      if (next) next(); else declarationActive--;
+    }
+  }
+  async function modes(projects: ProjectRecord[], registryAvailable: boolean) {
+    const out = new Map<string, ProjectModeView>();
+    await Promise.all(projects.map(async (p) => {
+      if (!registryAvailable) { out.set(p.id, unavailableMode()); return; }
+      const key = `${p.id}:${p.repoPath}`;
+      const now = deps.now();
+      let entry = modeCache.get(key);
+      if (!entry || (!entry.pending && now - entry.at >= CACHE_TTL_MS)) {
+        const next = { at: now, pending: true, promise: Promise.resolve(unavailableMode()) };
+        next.promise = readMode(p).finally(() => { next.pending = false; next.at = deps.now(); });
+        entry = next; modeCache.set(key, next);
+      }
+      out.set(p.id, await entry.promise);
+    }));
+    return out;
+  }
+  async function collect() {
+    const now = deps.now();
+    const fromIso = new Date(now - WORK_WINDOW_MS).toISOString();
+    const [reg, cr] = await Promise.all([registry(now), crank(now)]);
+    const keys = new Set(reg.projects.map((p) => `${p.id}:${p.repoPath}`));
+    for (const key of modeCache.keys()) if (!keys.has(key)) modeCache.delete(key);
+    let read: EventRead = { rows: [], capped: false }, down: string | undefined;
+    try { read = deps.events(fromIso, FACT_LIMIT); } catch { down = failed("events"); }
+    const attribution = attributeWorkFacts(read.rows.map(toWorkFact), reg.projects, now, now - WORK_WINDOW_MS);
+    const presence = resolveCrankPresence(cr.value, reg.projects);
+    for (const p of presence.byProject.values()) {
+      p.observedAt = cr.source.snapshotAt;
+      if (p.lastCheckAt && "reject" in validFactTime(p.lastCheckAt, now)) delete p.lastCheckAt;
+    }
+    const coverage = coverageOf(read, attribution, now, fromIso, down);
+    const time = validFactTime(read.lastEventAt, now);
+    const fresh = "ms" in time && now - time.ms <= SOURCE_STALE_MS;
+    const observed = read.collection?.state === "live" && !read.collection.catching_up && read.collection.pending === 0 && fresh;
+    const events: SourceView = {
+      state: down ? "down" : observed && !read.historyGapAt && !read.capped ? "ok" : "stale",
+      detail: down ?? (observed ? coverage.detail : "Event observation is absent, stale, disconnected or catching up."),
+      ...("ms" in time ? { snapshotAt: read.lastEventAt, ageSeconds: Math.max(0, Math.floor((now - time.ms) / 1000)) } : {})
+    };
+    const sources: ProjectSources = { registry: reg.source, crank: cr.source, events };
+    return { now, fromIso, reg, attribution, presence, coverage, sources };
+  }
+  // One bounded source snapshot for ALL routes/windows. Mixed concurrent GETs
+  // share the executable/registry/event read and the same observation time.
+  type Snapshot = Awaited<ReturnType<typeof collect>>;
+  let cached: { at: number; value: Snapshot } | undefined;
+  let inflight: Promise<Snapshot> | undefined;
+  async function snapshot(): Promise<Snapshot> {
+    if (cached && deps.now() - cached.at < CACHE_TTL_MS) return cached.value;
+    if (inflight) return inflight;
+    inflight = collect().then((value) => { cached = { at: deps.now(), value }; return value; }).finally(() => { inflight = undefined; });
+    return inflight;
+  }
+  let listCache: { snapshot: Snapshot; value: ProjectActivityPayload } | undefined;
+  let listInflight: { snapshot: Snapshot; promise: Promise<ProjectActivityPayload> } | undefined;
+  async function read(): Promise<ProjectActivityPayload> {
+    const s = await snapshot();
+    if (listCache?.snapshot === s) return listCache.value;
+    if (listInflight?.snapshot === s) return listInflight.promise;
+    const promise = (async () => {
+      const ids = new Set([...s.attribution.byProject.keys(), ...s.presence.byProject.keys()]);
+      const union = s.reg.projects.filter((p) => ids.has(p.id));
+      const mode = await modes(union, s.sources.registry.state === "ok");
+      const rows: ActivityRow[] = union.map((p) => {
+        const work = s.attribution.byProject.get(p.id), boardUrl = deps.boardUrl?.(p);
+        return { id: p.id, name: p.name, href: `/projects/${encodeURIComponent(p.id)}`,
+          ...(p.board ? { board: p.board } : {}), ...(boardUrl ? { boardUrl } : {}),
+          mode: mode.get(p.id) ?? unavailableMode(), lastWorkAt: work ? new Date(work.lastWorkAtMs).toISOString() : null,
+          ...(work ? { work: { facts: work.facts.length, basis: work.bases.size > 1 ? "mixed" as const : [...work.bases][0] } } : {}),
+          crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 } };
+      });
+      const value: ProjectActivityPayload = {
+        generatedAt: new Date(s.now).toISOString(), workWindow: { ms: WORK_WINDOW_MS, from: s.fromIso }, projects: sortActivityRows(rows), sources: s.sources,
+        unbound: [
+          ...s.reg.conflicts.map((id) => ({ source: "registry" as const, name: id, reason: "Conflicting canonical identity." })),
+          ...s.presence.unbound.map((u) => ({ source: "crank" as const, name: u.name, reason: u.reason })),
+          ...s.attribution.unattributed.sample.slice(0, 10).map((u) => ({ source: "work" as const, name: u.actor, reason: u.reason }))
+        ], coverage: { ...s.coverage, unattributed: s.attribution.unattributed }
+      };
+      listCache = { snapshot: s, value }; return value;
+    })().finally(() => { if (listInflight?.snapshot === s) listInflight = undefined; });
+    listInflight = { snapshot: s, promise };
+    return promise;
+  }
+  async function timeline(segment: string, window: TimelineWindow): Promise<(ProjectTimeline & { generatedAt: string; sources: ProjectSources; mode: ProjectModeView; crank: { open: boolean; bindings: number; observedAt?: string; lastCheckAt?: string }; workLinks: Array<{ key?: string; href: string }> }) | { status: number; error: string }> {
+    const parsed = parseProjectSegment(segment);
+    if ("error" in parsed) return { status: 400, error: "Invalid canonical project id." };
+    const s = await snapshot();
+    if (s.reg.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting canonical project identity." };
+    if (s.sources.registry.state === "down") return { status: 503, error: failed("registry") };
+    const p = s.reg.projects.find((p) => p.id === parsed.id);
+    if (!p) return { status: 404, error: `No PJangler project has the id ${parsed.id}` };
+    const from = new Date(s.now - TIMELINE_WINDOW_MS[window]).toISOString();
+    const coverage: TimelineCoverage = { ...s.coverage, intervals: [{ from, to: new Date(s.now).toISOString(), state: "unobserved" }] };
+    const facts = s.attribution.byProject.get(p.id)?.facts ?? [];
+    const mode = await modes([p], s.sources.registry.state === "ok");
+    const boardUrl = deps.boardUrl?.(p);
+    const links = new Map<string, { key?: string; href: string }>();
+    if (boardUrl) for (const f of facts) if (f.taskId && /^[a-f0-9-]{36}$/.test(f.taskId)) {
+      const href = `${boardUrl}${encodeURIComponent(f.taskId)}/`; links.set(href, { key: f.taskKey, href });
+    }
+    return { ...buildProjectTimeline({ project: p, boardUrl, facts, crank: s.presence.byProject.get(p.id), coverage, window, nowMs: s.now }),
+      generatedAt: new Date(s.now).toISOString(), sources: s.sources, mode: mode.get(p.id) ?? unavailableMode(), crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 }, workLinks: [...links.values()].slice(0, 100) };
+  }
+  async function directory() {
+    const s = await snapshot();
+    return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
+      projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
+  }
+  return { read, timeline, directory };
+}
+
+export function registerProjectActivityRoutes(app: FastifyInstance, activity: ReturnType<typeof createProjectActivity>) {
+  app.get("/api/modules/project-activity/registered", async (_req, reply) => {
+    reply.header("Cache-Control", "no-store"); return activity.directory();
+  });
+  app.get("/api/modules/project-activity", async (_req, reply) => {
+    reply.header("Cache-Control", "no-store"); return activity.read();
+  });
+  app.get<{ Params: { segment: string }; Querystring: { window?: string } }>("/api/modules/project-activity/:segment/timeline", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const window = req.query.window ?? "24h";
+    if (!isTimelineWindow(window)) return reply.status(400).send({ error: "Invalid window. Use 1h, 24h or 3d." });
+    const result = await activity.timeline(req.params.segment, window);
+    if ("status" in result) return reply.status(result.status).send({ error: result.error });
+    return result;
+  });
+}

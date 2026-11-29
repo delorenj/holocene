@@ -122,8 +122,9 @@ function readManifest(repoPath: string): ProjectRecord | undefined {
   }
 }
 
-async function readProjects(extraPaths: string[]): Promise<{ projects: ProjectRecord[]; source: Source }> {
+async function readProjects(extraPaths: string[], preserveClaims = false): Promise<{ projects: ProjectRecord[]; source: Source }> {
   const projects = new Map<string, ProjectRecord>();
+  const claims: ProjectRecord[] = [];
   let source: Source;
   try {
     const res = await fetch(`${PJ_REGISTRY_URL}/v1/registry`, { signal: AbortSignal.timeout(2500) });
@@ -135,6 +136,7 @@ async function readProjects(extraPaths: string[]): Promise<{ projects: ProjectRe
       if (!record(snap) || !text(snap.repo_path) || (snap.project_id != null && !text(snap.project_id))) throw new Error("invalid registry project");
       const rec = recordFromManifest({ ...snap, project_id: snap.project_id ?? key }, text(snap.repo_path) ?? "", true);
       if (!rec) throw new Error("invalid registry project identity");
+      claims.push(rec);
       projects.set(rec.id, rec);
     }
     source = { name: "pjangler", value: `${projects.size} projects`, ageSeconds: 0 };
@@ -148,7 +150,7 @@ async function readProjects(extraPaths: string[]): Promise<{ projects: ProjectRe
     const rec = readManifest(path);
     if (rec && !projects.has(rec.id)) projects.set(rec.id, rec);
   }
-  return { projects: [...projects.values()], source };
+  return { projects: preserveClaims ? claims : [...projects.values()], source };
 }
 
 function readComponents(): Component[] {
@@ -440,6 +442,12 @@ export async function getHubProjects(store: EventStore) {
 export async function getRegisteredProjects(): Promise<{ projects: ProjectRecord[]; down?: string }> {
   const read = await readProjects([]);
   return { projects: read.projects, down: read.source.down ? read.source.detail ?? "pjangler is not answering" : undefined };
+}
+
+/** Opt-in lossless registry claims for project history conflict checks. Other hub/Products consumers are unchanged. */
+export async function getProjectActivityProjects(): Promise<{ projects: ProjectRecord[]; down?: string }> {
+  const read = await readProjects([], true);
+  return { projects: read.projects, down: read.source.down ? "Project registry unavailable." : undefined };
 }
 
 /** Latest known state of each ticket the event collection has seen (the Live hub's board activity). */
