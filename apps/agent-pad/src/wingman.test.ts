@@ -1,0 +1,224 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  type FetchLike,
+  type FocusReply,
+  amendSession,
+  createBody,
+  createSession,
+  endSession,
+  evidenceLine,
+  findLiveSession,
+  focusCall,
+  getSession,
+  isUnavailable,
+  monitoringLine,
+  mutationOutcome,
+  normMonitoring,
+  normProjects,
+  normSession,
+  normSessionList,
+  projectLine,
+  readSessionView,
+  saveAck,
+  surfaceFromSearch,
+  SESSION_PREF,
+  FOCUS_URL,
+} from './wingman.ts'
+
+const ID = '11111111-1111-5111-8111-111111111111'
+
+const SESSION = {
+  session_id: ID,
+  revision: 3,
+  original_text: 'watch holocene and the thing I cannot name',
+  guidance: 'watch holocene and the thing I cannot name. also bloodbank',
+  created_at: '2026-11-29T10:00:00Z',
+  updated_at: '2026-11-29T10:05:00Z',
+  ended_at: null,
+  intent: 'monitoring_only',
+  action_authorized: false,
+  projects: [
+    { mention: 'Holocene', project_id: 'holocene', status: 'resolved', candidates: ['holocene'] },
+    { mention: 'the thing I cannot name', project_id: null, status: 'unresolved', candidates: [] },
+  ],
+  history: [
+    { revision: 1, operation: 'create', text: 'watch holocene and the thing I cannot name', at: '2026-11-29T10:00:00Z' },
+    { revision: 3, operation: 'amend', text: 'also bloodbank', at: '2026-11-29T10:05:00Z' },
+  ],
+}
+
+const MONITORING = {
+  status: 'off_duty',
+  on_duty: false,
+  as_of: '2026-11-29T10:06:00Z',
+  projects: [
+    { mention: 'Holocene', project_id: 'holocene', resolution: 'resolved', status: 'off_duty', observations: [] },
+    { mention: 'the thing I cannot name', project_id: null, resolution: 'unresolved', status: 'off_duty', observations: [] },
+  ],
+}
+
+test('a projects list is parsed defensively for explicit selection', () => {
+  assert.deepEqual(normProjects({ projects: [{ project_id: 'holocene', name: 'Holocene' }] }), [{ project_id: 'holocene', name: 'Holocene' }])
+  assert.deepEqual(normProjects({ projects: [{ project_id: 'x' }, { name: '' }, null, 'junk'] }), [])
+  assert.deepEqual(normProjects(null), [])
+  assert.deepEqual(normProjects({}), [])
+})
+
+test('a session document is parsed defensively and intent is always monitoring-only', () => {
+  const s = normSession(SESSION)
+  assert.ok(s)
+  assert.equal(s.revision, 3)
+  assert.equal(s.intent, 'monitoring_only')
+  assert.equal(s.action_authorized, false)
+  assert.equal(s.projects[0].resolution, 'resolved')
+  assert.equal(s.projects[1].resolution, 'unresolved')
+  assert.equal(s.history.length, 2)
+  assert.equal(normSession({ session_id: ID }), null, 'no revision, no session')
+  assert.equal(normSession('junk'), null)
+  assert.equal(normSession({ session_id: ID, revision: 0 }), null)
+})
+
+test('the monitoring projection keeps resolution and watch status as separate facts', () => {
+  const m = normMonitoring(MONITORING)
+  assert.ok(m)
+  assert.equal(m.status, 'off_duty')
+  assert.equal(m.projects[0].resolution, 'resolved')
+  assert.equal(m.projects[1].status, 'off_duty')
+  const weird = normMonitoring({ status: 'green', projects: [{ mention: 'x', status: 'glowing', observations: [{ evidence: 'loud' }] }] })
+  assert.equal(weird?.status, 'unavailable', 'an unknown aggregate status is unavailable, never guessed')
+  assert.equal(weird?.projects[0].status, 'unavailable')
+  assert.equal(weird?.projects[0].observations[0].evidence, 'unavailable')
+  assert.equal(normMonitoring(null), null)
+})
+
+test('the live session is the oldest active one; ended sessions never reconnect', () => {
+  const ended = { ...SESSION, session_id: 'a', created_at: '2026-11-29T09:00:00Z', ended_at: '2026-11-29T09:30:00Z' }
+  const older = { ...SESSION, session_id: 'b', created_at: '2026-11-29T10:00:00Z' }
+  const newer = { ...SESSION, session_id: 'c', created_at: '2026-11-29T11:00:00Z' }
+  const list = normSessionList({ sessions: [newer, ended, older] })
+  assert.equal(findLiveSession(list)?.session_id, 'b')
+  assert.equal(findLiveSession(normSessionList({ sessions: [ended] })), null)
+  assert.equal(normSessionList({ sessions: 'nope' }).length, 0)
+})
+
+test('create bodies carry verbatim text, explicit picks with ids, and unresolved mentions without ids', () => {
+  const body = createBody(ID, 'watch holocene and  the thing', [{ project_id: 'holocene', name: 'Holocene' }], [' the thing ', ''])
+  assert.deepEqual(body, {
+    session_id: ID,
+    text: 'watch holocene and  the thing', // verbatim, whitespace and all
+    projects: [{ mention: 'Holocene', project_id: 'holocene' }, { mention: 'the thing' }],
+  })
+  assert.deepEqual(createBody(ID, 'x', [], []).projects, [])
+})
+
+// ---- wire layer, with a stubbed fetcher ----
+
+type Recorded = { url: string; method: string; headers: Record<string, string>; body: string | null }
+function stubFetch(answer: { status: number; body?: unknown; etag?: string } | 'down'): { fetcher: FetchLike; calls: Recorded[] } {
+  const calls: Recorded[] = []
+  const fetcher: FetchLike = async (url, init = {}) => {
+    calls.push({
+      url,
+      method: init.method ?? 'GET',
+      headers: (init.headers ?? {}) as Record<string, string>,
+      body: init.body ?? null,
+    })
+    if (answer === 'down') throw new Error('network down')
+    return {
+      status: answer.status,
+      headers: { get: (n: string) => (n.toLowerCase() === 'etag' ? answer.etag ?? null : null) },
+      json: async () => answer.body,
+    }
+  }
+  return { fetcher, calls }
+}
+
+test('reads carry no body and no credentials; the browser bundle never sees the sidecar pair', async () => {
+  const { fetcher, calls } = stubFetch({ status: 200, body: { session: SESSION, monitoring: MONITORING }, etag: '"3"' })
+  const reply = await getSession(fetcher, ID)
+  assert.equal(calls[0].url, `${FOCUS_URL}/sessions/${ID}`)
+  assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[0].body, null)
+  assert.deepEqual(Object.keys(calls[0].headers), ['Accept'])
+  const view = readSessionView(reply)
+  assert.equal(view?.session.session_id, ID)
+  assert.equal(view?.etag, '"3"', 'the ETag from the last read becomes the next If-Match')
+})
+
+test('mutations send the last-read ETag as If-Match; end carries no body', async () => {
+  const { fetcher, calls } = stubFetch({ status: 200, body: { session: SESSION, monitoring: MONITORING }, etag: '"4"' })
+  await amendSession(fetcher, ID, '"3"', 'also bloodbank')
+  assert.equal(calls[0].method, 'PATCH')
+  assert.equal(calls[0].headers['If-Match'], '"3"')
+  assert.deepEqual(JSON.parse(calls[0].body!), { text: 'also bloodbank' })
+  await endSession(fetcher, ID, '"4"')
+  assert.equal(calls[1].method, 'DELETE')
+  assert.equal(calls[1].headers['If-Match'], '"4"')
+  assert.equal(calls[1].body, null)
+})
+
+test('create posts the caller-generated UUID for reconnect/retry identity', async () => {
+  const { fetcher, calls } = stubFetch({ status: 201, body: { session: SESSION, monitoring: MONITORING }, etag: '"1"' })
+  await createSession(fetcher, createBody(ID, 'text', [], []))
+  assert.equal(calls[0].method, 'POST')
+  assert.equal(JSON.parse(calls[0].body!).session_id, ID)
+})
+
+test('412 and 428 mean re-read and re-confirm, never a blind retry; a dead upstream is unavailable', async () => {
+  assert.equal(mutationOutcome({ status: 412, body: null, etag: null }), 'conflict')
+  assert.equal(mutationOutcome({ status: 428, body: null, etag: null }), 'conflict')
+  assert.equal(mutationOutcome({ status: 409, body: null, etag: null }), 'ended')
+  assert.equal(mutationOutcome({ status: 404, body: null, etag: null }), 'gone')
+  assert.equal(mutationOutcome({ status: 422, body: null, etag: null }), 'refused')
+  assert.equal(mutationOutcome({ status: 503, body: null, etag: null }), 'unavailable')
+  assert.equal(mutationOutcome({ status: 0, body: null, etag: null }), 'unavailable')
+  assert.equal(mutationOutcome({ status: 200, body: null, etag: null }), 'done')
+  const { fetcher } = stubFetch('down')
+  const reply: FocusReply = await focusCall(fetcher, 'GET', '/sessions/x')
+  assert.equal(reply.status, 0)
+  assert.ok(isUnavailable(reply))
+  assert.equal(readSessionView(reply), null)
+})
+
+// ---- truthful wording ----
+
+test('wording follows the contract statuses and never claims watching or success', () => {
+  assert.equal(saveAck('off_duty'), 'focus saved; Wingman is off duty')
+  assert.equal(saveAck('fresh'), 'focus saved')
+  for (const status of ['fresh', 'stale', 'off_duty', 'unavailable', 'ended'] as const) {
+    assert.doesNotMatch(saveAck(status), /watching|succeed/i)
+    assert.doesNotMatch(monitoringLine(status), /succeed|progress of the task/i)
+  }
+  assert.equal(monitoringLine('fresh'), 'Monitoring is current')
+  assert.equal(monitoringLine('ended'), 'This focus has ended')
+  assert.equal(evidenceLine('attention'), 'wants your attention')
+  assert.equal(evidenceLine('unchanged'), 'no recent change')
+})
+
+test('project lines resolve first, then watch status, then evidence', () => {
+  const base = { mention: 'X', project_id: 'x', observations: [] }
+  assert.equal(projectLine({ ...base, resolution: 'ambiguous', status: 'fresh' }), 'ambiguous — needs your clarification')
+  assert.equal(projectLine({ ...base, resolution: 'unresolved', status: 'fresh' }), 'unresolved — not matched to a project')
+  assert.equal(projectLine({ ...base, resolution: 'resolved', status: 'off_duty' }), 'off duty — saved observations are historical')
+  assert.equal(projectLine({ ...base, resolution: 'resolved', status: 'stale' }), 'stale observation')
+  assert.equal(projectLine({ ...base, resolution: 'resolved', status: 'unavailable' }), 'no usable observation')
+  assert.equal(projectLine({ ...base, resolution: 'resolved', status: 'ended' }), 'ended')
+  assert.equal(
+    projectLine({
+      ...base,
+      resolution: 'resolved',
+      status: 'fresh',
+      observations: [{ state: 'working', reason: '', observed_at: '', age_seconds: 5, freshness: 'fresh', evidence: 'progress' }],
+    }),
+    'recent progress',
+  )
+})
+
+test('the surface selector only matches ?surface=wingman, and the persistence key is stable', () => {
+  assert.equal(surfaceFromSearch('?surface=wingman'), 'wingman')
+  assert.equal(surfaceFromSearch('?foo=1&surface=wingman'), 'wingman')
+  assert.equal(surfaceFromSearch(''), null)
+  assert.equal(surfaceFromSearch('?surface=pad'), null)
+  assert.equal(SESSION_PREF, 'wingman.session_id')
+})

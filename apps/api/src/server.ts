@@ -34,6 +34,7 @@ import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
+import { registerSessionFocusRoutes } from "./session-focus.js";
 import {
   getToolingStat,
   getToolingStatDefinitions,
@@ -71,6 +72,7 @@ const artifactCatalog = liveArtifactCatalog();
 registerArtifactRoutes(app, artifactCatalog);
 await registerReviewRoutes(app, artifactCatalog);
 registerPadActivityRoute(app, () => getPadActivity(eventCollector.store));
+registerSessionFocusRoutes(app);
 eventCollector.start();
 // Without retention the store grew ~0.9 GiB/day; prune hourly (HOLOCENE_RETENTION_* to tune, =off to disable).
 const stopRetention = startRetention(eventCollector.store, retentionFromEnv(), app.log);

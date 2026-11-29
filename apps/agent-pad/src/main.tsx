@@ -14,6 +14,8 @@ import { PLAY_STRIKES, isFocusFailure, retryPlan, stopAckName } from './pace'
 import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_WAIT_MS, claimAnswer, confirmDue, holdDue, noteClaim, PHONE_RECHECK_MAX_MS, phoneRecheckDue, phoneStillHas, startPlan, startVerdict } from './claim'
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
+import { WingmanSurface } from './wingman.tsx'
+import { surfaceFromSearch } from './wingman'
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
 const FALLBACK_AGENTS: Agent[] = [
@@ -2380,4 +2382,7 @@ const CSS = `
 .linkbtn { align-self:flex-start; background:none; border:none; padding:10px 0; min-height:48px; color:#8ab4ff; font-size:clamp(18px,2vw,24px); text-decoration:underline; cursor:pointer; }
 `
 
-createRoot(document.getElementById('root')!).render(<App />)
+// The native Wingman tab loads this same URL with ?surface=wingman; everything else is the pad.
+createRoot(document.getElementById('root')!).render(
+  surfaceFromSearch(location.search) === 'wingman' ? <WingmanSurface /> : <App />,
+)
