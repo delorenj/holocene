@@ -7,6 +7,7 @@ import { Glyph, SourceStrip, formatDuration, sinceSeconds } from "../hub/ui";
 import {
   STATE_LABEL,
   capacityLabel,
+  deployTargetLabel,
   deviceView,
   formOf,
   iosLaneNote,
@@ -84,6 +85,7 @@ function Observation({ r, now }: { r: FarmResource; now: number }) {
 function DeviceCard({ r, snap, now }: { r: FarmResource; snap: FarmSnapshot; now: number }) {
   const view = deviceView(r, snap.claims);
   const lane = iosLaneNote(r);
+  const deployFlag = deployTargetLabel(r);
   const form = r.kind === "emulator-pool" ? "emulator" : formOf(r);
   const age = valid(view.leaseExpiresAt) ? Math.round((ms(view.leaseExpiresAt) - now) / 1000) : undefined;
   return (
@@ -111,7 +113,7 @@ function DeviceCard({ r, snap, now }: { r: FarmResource; snap: FarmSnapshot; now
         <Observation r={r} now={now} />
         <div className="mf-flags">
           {r.dedicatedQa ? <span className="mf-flag">dedicated QA</span> : null}
-          {r.deployTarget ? <span className="mf-flag">deploy target</span> : null}
+          {deployFlag ? <span className="mf-flag">{deployFlag}</span> : null}
           {r.retiredAt ? <span className="mf-flag is-retired">retired</span> : null}
           {r.seedMissing ? <span className="mf-flag">seed missing</span> : null}
           {r.host !== "linux" && !lane ? <span className="mf-flag">other host — declaration only</span> : null}

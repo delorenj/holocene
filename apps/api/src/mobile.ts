@@ -16,6 +16,14 @@ const READER_MAX_BUFFER = 4 * 1024 * 1024;
 /** Bounded cache: concurrent viewers share one in-flight read and a ~30 s TTL. */
 const SNAPSHOT_TTL_MS = 30_000;
 const TEXT_MAX = 240;
+/**
+ * The mise binary and the PATH entries the reader needs. The live holocene-api.service PATH
+ * names the mise installs node bin dir but no mise binary, so a bare "mise" would ENOENT
+ * forever; resolve it absolutely (overridable via MOBILE_SNAPSHOT_MISE_BIN) and prepend the
+ * dirs `mise x node@24` needs.
+ */
+const MISE_BIN_DEFAULT = "/home/delorenj/.local/bin/mise";
+const READER_PATH_PREFIX = ["/home/delorenj/.local/share/mise/installs/node/latest/bin", "/home/delorenj/.local/bin"];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Projected snapshot: the hub's format-1 document, allowlisted field by field. QA serials, UDIDs
@@ -393,11 +401,14 @@ export type MobileDeps = {
   snapshotTtlMs?: number;
 };
 
-/** Env the CLI must not inherit: stale caller ADB/Android overrides, hub lease exports and Node preloads. */
+/** Env the CLI must not inherit, matching the hub's caller-ignore list: stale caller ADB/Android
+ * overrides, hub lease/device exports and Node preloads. HUB_LOCK_DIR and HUB_QA_DEVICES are
+ * kept per the contract. */
 function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (/^(ANDROID_|ADB_|HUB_LEASE|HUB_DEVICE)/.test(k) || k === "NODE_OPTIONS") continue;
+    if (/^(ANDROID_|ADB_|HUB_LEASE|HUB_DEVICE$|HUB_DEVICES$|HUB_ADB$|HUB_ADB_SERVER_PORT$|HUB_EMULATOR_POOL$)/.test(k)) continue;
+    if (k === "NODE_OPTIONS" || k === "NODE_PATH") continue;
     out[k] = v;
   }
   return out;
@@ -405,19 +416,24 @@ function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 type Run = (file: string, args: string[], opts: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv }) => Promise<{ stdout: string }>;
 
-export function defaultMobileDeps(opts: { run?: Run; hubDir?: string; now?: () => number } = {}): MobileDeps {
+export function defaultMobileDeps(opts: { run?: Run; hubDir?: string; miseBin?: string; now?: () => number } = {}): MobileDeps {
   const hubDir = opts.hubDir ?? HUB_DIR;
+  const miseBin = opts.miseBin ?? process.env.MOBILE_SNAPSHOT_MISE_BIN ?? MISE_BIN_DEFAULT;
   const run: Run =
     opts.run ??
     ((file, args, ro) =>
       execFileAsync(file, args, { cwd: ro.cwd, timeout: ro.timeout, maxBuffer: ro.maxBuffer, encoding: "utf8", env: ro.env }).then((r) => ({ stdout: r.stdout })));
   return {
     read: async () => {
-      const { stdout } = await run("mise", ["x", "node@24", "--", "node", "tools/device/hub-farm-snapshot.mjs", "--json"], {
+      const env = scrubEnv({ ...process.env });
+      // The service PATH lacks the mise binary's dir; give `mise x node@24` both the installs
+      // node bin dir and the mise bin dir explicitly, ahead of whatever PATH was inherited.
+      env.PATH = [...READER_PATH_PREFIX, ...(env.PATH ? [env.PATH] : [])].join(":");
+      const { stdout } = await run(miseBin, ["x", "node@24", "--", "node", "tools/device/hub-farm-snapshot.mjs", "--json"], {
         cwd: hubDir,
         timeout: READER_TIMEOUT_MS,
         maxBuffer: READER_MAX_BUFFER,
-        env: scrubEnv({ ...process.env })
+        env
       });
       return stdout;
     },

@@ -369,11 +369,18 @@ test("stale cache: last good snapshot is served past TTL when the refresh fails"
 test("defaultMobileDeps shells out to the hub CLI with explicit bounds and a scrubbed env", async () => {
   const seen: Array<{ file: string; args: string[]; opts: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv } }> = [];
   const saved = { ...process.env };
+  delete process.env.MOBILE_SNAPSHOT_MISE_BIN;
   process.env.ANDROID_SERIAL = "fixture-adb-id";
   process.env.ADB_SERVER_SOCKET = "tcp:1";
   process.env.HUB_LEASE_ID = "fixture-lease";
   process.env.HUB_DEVICE = "s24";
+  process.env.HUB_ADB = "/fixture/adb";
+  process.env.HUB_ADB_SERVER_PORT = "5037";
+  process.env.HUB_EMULATOR_POOL = "fixture-pool";
   process.env.NODE_OPTIONS = "--require /tmp/preload";
+  process.env.NODE_PATH = "/fixture/node-path";
+  process.env.HUB_LOCK_DIR = "/fixture/locks";
+  process.env.HUB_QA_DEVICES = "s24";
   try {
     const deps = defaultMobileDeps({
       hubDir: "/fixture/mobile-deploy-hub",
@@ -387,13 +394,49 @@ test("defaultMobileDeps shells out to the hub CLI with explicit bounds and a scr
     process.env = saved;
   }
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].file, "mise");
+  // The live service PATH has no mise binary; the default dep resolves it absolutely.
+  assert.equal(seen[0].file, "/home/delorenj/.local/bin/mise");
   assert.deepEqual(seen[0].args, ["x", "node@24", "--", "node", "tools/device/hub-farm-snapshot.mjs", "--json"]);
   assert.equal(seen[0].opts.cwd, "/fixture/mobile-deploy-hub");
   // Headroom above the CLI's own 6000 ms collection deadline, and a bounded output buffer.
   assert.equal(seen[0].opts.timeout, 8_000);
   assert.equal(seen[0].opts.maxBuffer, 4 * 1024 * 1024);
-  for (const key of ["ANDROID_SERIAL", "ADB_SERVER_SOCKET", "HUB_LEASE_ID", "HUB_DEVICE", "NODE_OPTIONS"]) {
+  // The reader PATH explicitly carries the mise installs node bin dir and the mise bin dir.
+  const pathDirs = (seen[0].opts.env.PATH ?? "").split(":");
+  assert.equal(pathDirs[0], "/home/delorenj/.local/share/mise/installs/node/latest/bin");
+  assert.equal(pathDirs[1], "/home/delorenj/.local/bin");
+  for (const key of [
+    "ANDROID_SERIAL",
+    "ADB_SERVER_SOCKET",
+    "HUB_LEASE_ID",
+    "HUB_DEVICE",
+    "HUB_ADB",
+    "HUB_ADB_SERVER_PORT",
+    "HUB_EMULATOR_POOL",
+    "NODE_OPTIONS",
+    "NODE_PATH"
+  ]) {
     assert.ok(!(key in seen[0].opts.env), `${key} must not reach the reader`);
   }
+  // Kept per the contract: the hub reads its lock dir and QA device list from the caller env.
+  assert.equal(seen[0].opts.env.HUB_LOCK_DIR, "/fixture/locks");
+  assert.equal(seen[0].opts.env.HUB_QA_DEVICES, "s24");
+});
+
+test("defaultMobileDeps honors the MOBILE_SNAPSHOT_MISE_BIN override and the miseBin option", async () => {
+  const seen: string[] = [];
+  const saved = process.env.MOBILE_SNAPSHOT_MISE_BIN;
+  process.env.MOBILE_SNAPSHOT_MISE_BIN = "/fixture/env-mise";
+  try {
+    const run = async (file: string) => {
+      seen.push(file);
+      return { stdout: "{}" };
+    };
+    await defaultMobileDeps({ hubDir: "/fixture/hub", run }).read();
+    await defaultMobileDeps({ hubDir: "/fixture/hub", miseBin: "/fixture/opt-mise", run }).read();
+  } finally {
+    if (saved === undefined) delete process.env.MOBILE_SNAPSHOT_MISE_BIN;
+    else process.env.MOBILE_SNAPSHOT_MISE_BIN = saved;
+  }
+  assert.deepEqual(seen, ["/fixture/env-mise", "/fixture/opt-mise"]);
 });

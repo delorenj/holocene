@@ -199,6 +199,16 @@ export function iosLaneNote(r: FarmResource): string | undefined {
   return "Declared — not observable from this host";
 }
 
+/**
+ * The deploy-target flag's label, or undefined when the resource must not be presented as
+ * deployable. The iOS lane's registry declaration is deploy_target: true but the lane is a
+ * declaration, never an observable target — it never gets deployable wording.
+ */
+export function deployTargetLabel(r: FarmResource): string | undefined {
+  if (r.kind === "ios-lane") return undefined;
+  return r.deployTarget ? "deploy target" : undefined;
+}
+
 // ---------- emulator section ----------
 
 /** Unknown capacity stays unknown; free capacity is never inferred from incomplete inventory. */

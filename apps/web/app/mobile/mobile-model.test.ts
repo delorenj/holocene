@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   STATE_LABEL,
   capacityLabel,
+  deployTargetLabel,
   deviceView,
   formOf,
   iosLaneNote,
@@ -191,6 +192,12 @@ test("the iOS lane is a declaration, never advertised as connected or deployable
   });
   assert.equal(deviceView(lane, NO_CLAIMS).state, "unknown");
   assert.equal(iosLaneNote(lane), "Declared — not observable from this host");
+  // The registry declares deploy_target: true on the lane, but a declaration-only lane is never
+  // presented as deployable; real deploy targets keep the flag.
+  assert.equal(lane.deployTarget, true);
+  assert.equal(deployTargetLabel(lane), undefined);
+  assert.equal(deployTargetLabel(resource()), "deploy target");
+  assert.equal(deployTargetLabel(resource({ deployTarget: false })), undefined);
   const unsupported = resource({
     kind: "ios-lane",
     availability: { available: false, held: "unknown", observation: { state: "unknown", observed_at: null, source: "devicectl", error: "unsupported-identity", age_ms: null, stale: true } }
