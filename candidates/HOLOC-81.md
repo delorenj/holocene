@@ -2,7 +2,11 @@
 
 **Base:** `363809b67eb3b0d7157b5ee422e7bbc5696df64c`
 **Branch/worktree:** `holoc81-full-window-repair`, `.worktrees/holoc81-full-window-repair`
-**Candidate SHA:** `8676c67c977a4d2f40b608547bd9c99db274f54f` (pushed to `origin/holoc81-full-window-repair`; follows `a66c1b4`, the round 2 candidate that was sent back)
+**Candidate SHA:** `640ad4ecc3023d4147190102948cd2f13fbdcc18` (pushed to `origin/holoc81-full-window-repair`; follows `8676c67`; `a66c1b4` was the round 2 candidate that was sent back)
+
+## Fix pass 2
+
+The independent review found that `sync` expired below `cursorAtOrAfter(fromIso)`, which can be a hole left by a pruned telemetry row. Surviving pruned rows above the hole stayed in the index but not in the count, so an hourly prune could force a full rebuild when the next poll arrived before the next newly collected row. `sync` now starts the window at `EventStore.windowStartCursor`, the first retained cursor at or after the window start. Regression: durable row below the window, telemetry at the window edge, `pruneEvents`, next answer, zero rebuilds. It fails on 8676c67 (1 rebuild). The 60-seed randomized probe reports no unexplained rebuild.
 
 ## What changed since a66c1b4
 
