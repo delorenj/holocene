@@ -370,6 +370,7 @@ HOLD_MAX_CLIP_S = float(os.environ.get("MEMO_CONVERSE_HOLD_MAX_CLIP_S", "1.2"))
 CONVERSE_SENDING_STUCK_S = 1800.0  # past the dispatch retry budget (900 s) with room to spare
 CONVERSE_RESULT_CHARS = 600
 CONVERSE_CLOSED_KEEP = 20
+ROUTED_HEARD_CHARS = 2000  # the transcript on the routed fact; the turn already keeps user[:2000]
 # The main loop's longest sleep. It also wakes for the earliest due memo, the next S3 listing, and at once when a
 # stage finishes (WAKE), so a stage never waits for a tick boundary to start the next one.
 TICK_S = float(os.environ.get("MEMO_TICK_S", "1"))
@@ -2279,6 +2280,9 @@ class Watcher:
             "conv_id": sess["conv_id"], "sid": sess["sid"], "conv_turn": n, "conv_opened": opened, "action": action,
             "decided_action": dec.get("action"), "say": final["say"][:600] if action != "direct" else None,
             "say_chars": len(final["say"]) if action != "direct" else None,
+            # The driver's words for this turn, so one fact holds the whole exchange: the hook-hub's car-desk-context
+            # handler gives it to every Hermes session of the agent (HOLOC-80), the Telegram chat included.
+            "heard_text": (m.get("transcript") or "")[:ROUTED_HEARD_CHARS] or None,
             "title": draft.get("title"), "brief_id": draft.get("brief_id"), "target": draft.get("target"),
             "perm": draft.get("perm"), "delegate_to": (sent or {}).get("target"), "guard": reasons or None,
             "model_answered": llm.get("model"), "requested_model": llm.get("requested_model"), "route": llm.get("route"),

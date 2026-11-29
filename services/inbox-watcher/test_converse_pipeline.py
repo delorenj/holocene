@@ -124,6 +124,10 @@ class FastTurns(ConverseHarness, unittest.TestCase):
         self.assertEqual((r["action"], r["path"], r["route"], r["model_answered"]),
                          ("reply", "fast", "r1", "deepseek-v4.1-flash-1017"))
         self.assertEqual((r["attempts"], r["cached_tokens"], r["conv_turn"], r["conv_opened"]), (1, 640, 1, True))
+        # HOLOC-80: one fact holds the whole exchange, so every Hermes session of the agent can be told about it
+        self.assertEqual((r["heard_text"], r["say"]),
+                         ("What's Holocene working on?",
+                          "Holocene is finishing the conversation desk; the watcher stage is next."))
         self.assertFalse(cv.forbidden(r["model_answered"]))
         self.assertTrue(self.of_type("voiced", key))
         rep, = self.of_type("replied", key)
