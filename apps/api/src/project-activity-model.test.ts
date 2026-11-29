@@ -10,7 +10,10 @@ import {
   parseCrankInventory,
   projectModeFromDeclaration,
   resolveCrankPresence,
+  selectTimelineFacts,
   sortActivityRows,
+  summarizeWork,
+  TIMELINE_WORK_CAP,
   unavailableMode,
   validFactTime,
   type ActivityRow,
@@ -698,4 +701,57 @@ test("uncertain tool ids without known turn evidence cannot join ownership or sh
   assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id), ["work"]);
   assert.equal(result.unattributed.total, 1);
   assert.equal(result.ignoredRoutine, 1);
+});
+
+// HOLOC-81: a busy window keeps its shape; the summary carries what list and timeline read.
+const tool = (i: number, atMs: number, over: Partial<AttributedFact> = {}): AttributedFact => ({
+  id: `t${String(i).padStart(6, "0")}`, at: new Date(atMs).toISOString(), atMs, type: "bloodbank.agent.tool.completed",
+  kind: "tool", outcome: "completed", actor: "pm", basis: "path", ...over
+});
+
+test("timeline over the cap: one fact per slice of the axis, failures first, total kept", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  // 2,000 facts in the last hour, plus one two days ago and a failure among the recent ones.
+  const facts = [tool(0, NOW - 2 * DAY), ...Array.from({ length: 2000 }, (_, i) => tool(i + 1, NOW - 3_600_000 + i * 1_800))];
+  facts[1500] = { ...facts[1500], outcome: "failed" };
+  const t3d = selectTimelineFacts(facts, "3d", NOW);
+  assert.equal(t3d.total, 2001);
+  assert.ok(t3d.facts.length <= TIMELINE_WORK_CAP);
+  assert.equal(t3d.facts[0].id, "t000000", "the lone fact two days back survives sampling");
+  const failedSlice = Math.floor((facts[1500].atMs - (NOW - 3 * DAY)) / (3 * DAY / TIMELINE_WORK_CAP));
+  assert.ok(t3d.facts.some((f) => f.outcome === "failed"), "an explicit failure wins its slice");
+  assert.ok(failedSlice < TIMELINE_WORK_CAP);
+  assert.equal(t3d.buckets.reduce((n, b) => n + b.facts, 0), 2001, "bucket totals count every fact, sampled or not");
+  assert.equal(t3d.buckets.reduce((n, b) => n + b.failed, 0), 1);
+  assert.equal(t3d.buckets.length, t3d.facts.length, "one shown fact per non-empty slice");
+  const t1h = selectTimelineFacts(facts, "1h", NOW);
+  assert.equal(t1h.total, 2000);
+  assert.ok(t1h.facts[0].atMs < NOW - 3_000_000 && t1h.facts.at(-1)!.atMs > NOW - 60_000, "spread across the hour, not the newest 500");
+  const timeline = buildProjectTimeline({ project: project("alpha", "/repos/alpha"), facts, crank: undefined, window: "3d", nowMs: NOW,
+    coverage: { state: "incomplete", capped: false, duplicates: 0, rejectedInvalidTime: 0, rejectedFutureTime: 0, queriedFrom: "x" } });
+  assert.equal(timeline.workCapped, true);
+  assert.deepEqual(timeline.work.map((f) => f.id), t3d.facts.map((f) => f.id));
+  const few = selectTimelineFacts(facts.slice(0, 10), "3d", NOW);
+  assert.deepEqual(few.facts.map((f) => f.id), facts.slice(0, 10).map((f) => f.id), "under the cap every fact is kept");
+});
+
+test("work summary: the timeline built from it equals the one built from every fact", () => {
+  const facts = [
+    ...Array.from({ length: 1200 }, (_, i) => tool(i, NOW - 60_000 * (i + 1), i % 7 === 0 ? { taskId: "0f8fad5b-d9cb-469f-a165-70867728950e", taskKey: `HOLOC-${i}` } : {})),
+    tool(5000, NOW - 2 * 86_400_000, { taskId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" })
+  ];
+  const result = { byProject: new Map([["alpha", { facts, lastWorkAtMs: NOW - 60_000, bases: new Set<AttributedFact["basis"]>(["path"]) }]]),
+    ignoredRoutine: 0, unknownPurpose: 0, duplicates: 0, rejectedInvalidTime: 0, rejectedFutureTime: 0, unattributed: { total: 0, sample: [] } };
+  const summary = summarizeWork(result, NOW);
+  const work = summary.byProject.get("alpha")!;
+  assert.equal(work.facts, 1201);
+  assert.deepEqual(work.bases, ["path"]);
+  assert.deepEqual(work.links.map((l) => l.taskId), ["0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"]);
+  assert.equal(work.links[0].taskKey, "HOLOC-1197", "a link carries its latest task key");
+  const coverage: TimelineCoverage = { state: "incomplete", capped: false, duplicates: 0, rejectedInvalidTime: 0, rejectedFutureTime: 0, queriedFrom: "x" };
+  for (const window of ["1h", "24h", "3d"] as const) {
+    const full = buildProjectTimeline({ project: project("alpha", "/repos/alpha"), facts, crank: undefined, coverage, window, nowMs: NOW });
+    const summarized = buildProjectTimeline({ project: project("alpha", "/repos/alpha"), work, crank: undefined, coverage, window, nowMs: NOW });
+    assert.deepEqual(summarized, full, window);
+  }
 });

@@ -10,11 +10,13 @@ import { committedDeclaration } from "./products.js";
 import { EventStore, type ActivityRow as StoreActivityRow } from "./event-store.js";
 import { pruneEvents, DEFAULT_RETENTION } from "./event-retention.js";
 import { getProjectActivityProjects, getRegisteredProjects } from "./hub.js";
+import { cachedWork, workerWork } from "./project-activity-work.js";
 import {
   createProjectActivity,
   defaultCrankReader,
   registerProjectActivityRoutes,
   storeEvents,
+  storeWork,
   type EventRead,
   type ProjectActivityDeps
 } from "./project-activity.js";
@@ -1129,4 +1131,159 @@ test("live: an event collected while the source reads were in flight is fresh, n
   assert.equal(body.sources.events.snapshotAt, new Date(T0 + 1500).toISOString());
   assert.equal(body.sources.events.ageSeconds, 0);
   await h.app.close();
+});
+
+// HOLOC-81: the live bus holds ~200k work facts in 3 days; a project worked two days ago
+// must still rank, and its 3d timeline must place that work where it happened.
+function bulkSeed(store: EventStore, envelopes: Array<Record<string, unknown>>) {
+  const insert = store.db.prepare("INSERT INTO events(event_id,stream,sequence,subject,type,source,collected_at,envelope) VALUES (?,?,?,?,?,?,?,?)");
+  store.db.exec("BEGIN");
+  for (const e of envelopes) {
+    const event: Record<string, unknown> = { type: "bloodbank.agent.tool.completed", producer: "hermes-agent:beta-pm", ...e };
+    insert.run(String(event.id), "PRIVATE_TEST", ++sequence, String(event.type), String(event.type), null, String(event.time), JSON.stringify(event));
+  }
+  store.db.exec("COMMIT");
+}
+const TWO_DAYS_AGO = new Date(T0 - 2 * 86_400_000).toISOString();
+function busyStore(path = ":memory:", tools = 21_000) {
+  const s = new EventStore(path);
+  const span = 3 * 86_400_000 - 600_000; // the busy project's tool flood spans the whole 3-day window
+  bulkSeed(s, [
+    { id: "alpha-old", type: "bloodbank.conversation.turn.completed", producer: "hermes-agent:alpha-pm", time: TWO_DAYS_AGO, data: { working_directory: "/repos/alpha" } },
+    // A causal anchor far behind the newest 20,000 rows, and the path-less fact it anchors near now.
+    { id: "gamma-anchor", type: "bloodbank.agent.invocation.started", producer: "hermes-agent:gamma-pm", time: new Date(T0 - 2.5 * 86_400_000).toISOString(),
+      data: { working_directory: "/repos/gamma", invocation_id: "gamma-run" } },
+    ...Array.from({ length: tools }, (_, i) => ({ id: `beta-tool-${i}`, time: new Date(T0 - span + Math.floor(i * (span - 120_000) / tools)).toISOString(),
+      data: { working_directory: "/repos/beta", invocation_id: `beta-run-${Math.floor(i / 50)}`, tool_call_id: `call-${i}` } })),
+    { id: "gamma-late", type: "bloodbank.agent.invocation.completed", producer: "hermes-agent:gamma-pm", time: new Date(T0 - 60_000).toISOString(),
+      data: { invocation_id: "gamma-run" } }
+  ]);
+  return s;
+}
+const THREE = () => [project("alpha", "/repos/alpha"), project("beta", "/repos/beta"), project("gamma", "/repos/gamma")];
+
+test("HOLOC-81: past the old 20k row cap, a project worked two days ago still ranks and sits at the right x", async () => {
+  const s = busyStore();
+  try {
+    const projects = async () => ({ projects: THREE() });
+    const capped = realHarness(s, { projects }); // the plain reader: the newest 20,000 rows only
+    const before = await capped.get();
+    assert.equal(before.coverage.capped, true, "the fixture really exceeds the plain reader's cap");
+    assert.ok(!before.projects.some((p: { id: string }) => p.id === "alpha"), "and the plain reader loses alpha");
+    assert.ok(!before.projects.some((p: { id: string }) => p.id === "gamma"), "and the late fact whose anchor it cut off");
+    await capped.app.close();
+
+    const h = realHarness(s, { projects, work: storeWork(s) });
+    const list = await h.get();
+    assert.equal(list.coverage.capped, false);
+    assert.equal(list.coverage.detail.includes("row cap"), false);
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["gamma", "beta", "alpha"]);
+    const alpha = list.projects.find((p: { id: string }) => p.id === "alpha");
+    assert.equal(alpha.lastWorkAt, new Date(Date.parse(TWO_DAYS_AGO)).toISOString());
+    assert.deepEqual(alpha.crank, { open: false, bindings: 0 }, "listed without an open Crank");
+    assert.deepEqual(list.projects[0].work, { facts: 2, basis: "mixed" }, "the late path-less fact joins its anchor from 2.5 days ago");
+    assert.equal(list.projects[1].work.facts, 21_000);
+
+    const t = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    assert.equal(t.coverage.capped, false);
+    assert.deepEqual(t.work.map((f: { id: string }) => f.id), ["alpha-old"]);
+    const x = (Date.parse(t.work[0].at) - Date.parse(t.axis.from)) / (Date.parse(t.axis.to) - Date.parse(t.axis.from));
+    assert.ok(Math.abs(x - 1 / 3) < 1e-9, `two days ago is a third of the way along the 3d axis, got ${x}`);
+
+    const busy = await h.get("/api/modules/project-activity/beta/timeline?window=3d");
+    assert.equal(busy.workCapped, true);
+    assert.ok(busy.work.length <= 500);
+    assert.equal(busy.buckets.reduce((n: number, b: { facts: number }) => n + b.facts, 0), 21_000, "bucket totals match the uncapped count");
+    const xs = busy.work.map((f: { at: string }) => (Date.parse(f.at) - Date.parse(busy.axis.from)) / (Date.parse(busy.axis.to) - Date.parse(busy.axis.from)));
+    assert.ok(xs[0] < 0.01 && xs.at(-1) > 0.99, "the busy project's markers span the whole axis, not its last 8%");
+    await h.app.close();
+  } finally { s.close(); }
+});
+
+test("HOLOC-81: the row cache reads forward and backward in chunks and holds exactly the window", () => {
+  const s = busyStore(":memory:", 3_000);
+  try {
+    const window = new Date(T0 - 3 * 86_400_000).toISOString();
+    const full = storeEvents(s)(window, 60_000).rows.map((r) => r.id);
+    const work = cachedWork(s, { chunk: 97 });
+    const partial = work.answer({ fromIso: window, nowMs: T0, projects: [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")] });
+    while (work.step()) { /* read the rest backward */ }
+    bulkSeed(s, [{ id: "beta-late", time: new Date(T0 - 1000).toISOString(), data: { working_directory: "/repos/beta" } }]);
+    const answer = work.answer({ fromIso: window, nowMs: T0, projects: [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")] });
+    assert.equal(answer.complete, true);
+    assert.equal(answer.rows, full.length + 1);
+    assert.ok(partial.rows <= answer.rows);
+    assert.equal(answer.summary.byProject.get("beta")!.facts, 3_001);
+    assert.equal(answer.summary.byProject.get("alpha")!.lastWorkAtMs, Date.parse(TWO_DAYS_AGO));
+    // The window moves past alpha's fact: it is dropped from the cache.
+    const dayAgo = new Date(T0 - 86_400_000).toISOString();
+    const later = work.answer({ fromIso: dayAgo, nowMs: T0, projects: [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")] });
+    assert.equal(later.rows, storeEvents(s)(dayAgo, 60_000).rows.length);
+    assert.ok(later.rows < answer.rows);
+    assert.equal(later.summary.byProject.has("alpha"), false);
+  } finally { s.close(); }
+});
+
+test("HOLOC-81: the reader thread answers what the in-process reader answers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "holoc81-"));
+  const path = join(dir, "events.sqlite3");
+  const s = busyStore(path, 2_000);
+  const reader = workerWork(path);
+  try {
+    const projects = [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")];
+    const req = { fromIso: new Date(T0 - 3 * 86_400_000).toISOString(), nowMs: T0, projects };
+    reader.warm(req.fromIso);
+    let answer = await reader.request(req);
+    for (let i = 0; i < 50 && !answer.complete; i++) answer = await reader.request(req);
+    const local = cachedWork(s, { untilComplete: true }).answer(req);
+    assert.equal(answer.complete, true);
+    assert.equal(answer.rows, local.rows);
+    assert.deepEqual(answer.summary, local.summary);
+  } finally { await reader.close(); s.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("HOLOC-81: the row bound and a failing reader are explicit, never healthy or empty-quiet", async () => {
+  const s = busyStore(":memory:", 3_000);
+  try {
+    const bounded = realHarness(s, { projects: async () => ({ projects: THREE() }), work: storeWork(s, { maxRows: 1_000 }) });
+    const list = await bounded.get();
+    assert.equal(list.coverage.capped, true);
+    assert.match(list.coverage.detail, /row cap/);
+    assert.equal(list.sources.events.state, "stale");
+    assert.ok(!list.projects.some((p: { id: string }) => p.id === "alpha"), "the dropped oldest rows are not invented");
+    await bounded.app.close();
+
+    const down = realHarness(s, { work: async () => { throw new Error("Authorization: Bearer PRIVATE_SENTINEL"); } });
+    const response = await down.response();
+    assert.equal(response.statusCode, 200);
+    assert.ok(!response.body.includes("PRIVATE_SENTINEL"));
+    const body = response.json();
+    assert.equal(body.sources.events.state, "down");
+    assert.equal(body.coverage.state, "unavailable");
+    assert.deepEqual(body.projects, []);
+    await down.app.close();
+  } finally { s.close(); }
+});
+
+// Live-scale evidence (criterion 3): HOLOC81_LIVE_SCALE=1 seeds the reported ~203k facts.
+test("HOLOC-81: live-scale fixture through the real store and GET", { skip: !process.env.HOLOC81_LIVE_SCALE }, async () => {
+  const s = busyStore(":memory:", 203_000);
+  try {
+    const h = realHarness(s, { projects: async () => ({ projects: THREE() }), work: storeWork(s) });
+    let started = performance.now();
+    const list = await h.get();
+    const first = performance.now() - started;
+    h.clock.t += 6_000;
+    started = performance.now();
+    await h.get();
+    const refresh = performance.now() - started;
+    started = performance.now();
+    const t = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    const timeline = performance.now() - started;
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["gamma", "beta", "alpha"]);
+    assert.equal(list.coverage.capped, false);
+    assert.equal(t.work[0].id, "alpha-old");
+    console.log(`HOLOC-81 live scale: ${list.projects[1].work.facts} beta facts; first GET ${Math.round(first)} ms (reads + attribution), refresh ${Math.round(refresh)} ms, cached timeline ${Math.round(timeline)} ms`);
+    await h.app.close();
+  } finally { s.close(); }
 });

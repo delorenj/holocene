@@ -10,18 +10,25 @@ import { parseProjectSegment } from "./project-identity.js";
 import type { ActivityRow as StoreActivityRow, EventStore } from "./event-store.js";
 import { retentionFromEnv } from "./event-retention.js";
 import {
-  attributeWorkFacts, buildProjectTimeline, isTimelineWindow, parseCrankInventory,
+  buildProjectTimeline, isTimelineWindow, parseCrankInventory,
   projectModeFromDeclaration, resolveCrankPresence, sortActivityRows, unavailableMode,
   validFactTime, WORK_FACT_TYPES, WORK_WINDOW_MS, TIMELINE_WINDOW_MS,
   type ActivityRow, type CrankBinding, type ProjectModeView, type ProjectTimeline,
-  type TimelineCoverage, type TimelineWindow, type WorkFact
+  type TimelineCoverage, type TimelineWindow, type WorkSummary
 } from "./project-activity-model.js";
+import { cachedWork, computeWork, toWorkFact, workerWork } from "./project-activity-work.js";
 
 const execFileAsync = promisify(execFile);
 const CRANK_TIMEOUT_MS = 5_000;
 const CRANK_MAX_BUFFER = 1024 * 1024;
+/** Row cap of the plain `events` reader (tests and fallback). Production reads through `work`, uncapped. */
 const FACT_LIMIT = 20_000;
 const CACHE_TTL_MS = 5_000;
+/** Production serves the last snapshot while the reader thread computes the next, up to this age. */
+const SNAPSHOT_MAX_AGE_MS = 60_000;
+/** Production recomputes at most this often: a live-window attribution is ~3-5 s of reader-thread CPU,
+ * and the page polls every 5 s. */
+const LIVE_SNAPSHOT_TTL_MS = 15_000;
 const SOURCE_STALE_MS = 2 * 60 * 1000;
 const DECLARATION_CONCURRENCY = 4;
 
@@ -40,7 +47,7 @@ export type ProjectActivityPayload = {
   unbound: Array<{ source: "registry" | "crank" | "work"; name: string; reason: string }>;
   sources: ProjectSources;
   coverage: TimelineCoverage & {
-    unattributed: ReturnType<typeof attributeWorkFacts>["unattributed"];
+    unattributed: WorkSummary["unattributed"];
   };
 };
 export type CollectionObservation = {
@@ -52,6 +59,8 @@ export type CollectionObservation = {
 export type EventRead = {
   rows: StoreActivityRow[];
   capped: boolean;
+  /** The reader is still loading the window after a start: older facts are not read yet. */
+  warming?: boolean;
   earliestCollectedAt?: string;
   lastEventAt?: string;
   historyGapAt?: string;
@@ -63,9 +72,17 @@ export type ProjectActivityDeps = {
   crank(): Promise<string>;
   declaration(project: ProjectRecord): Promise<{ raw?: string; commit: string }>;
   events(afterIso: string, limit: number): EventRead;
+  /** Attributed work for the window. Defaults to attributing `events` rows in process. */
+  work?(fromIso: string, nowMs: number, projects: ProjectRecord[]): Promise<WorkRead>;
   boardUrl?(project: ProjectRecord): string | undefined;
   now(): number;
+  /** Serve a snapshot up to this old while the next one is computed (0 or absent: always wait). */
+  serveStaleMs?: number;
+  /** How long a snapshot is fresh (default CACHE_TTL_MS). */
+  snapshotTtlMs?: number;
 };
+
+export type WorkRead = Omit<EventRead, "rows"> & { summary: WorkSummary };
 
 export function defaultCrankReader(bin: string = process.env.PJ_BIN ?? "pj"): () => Promise<string> {
   return async () => {
@@ -85,6 +102,13 @@ export function storeEvents(store: EventStore, observation?: () => CollectionObs
   return (afterIso, limit) => {
     const lower = store.cursorAtOrAfter(afterIso);
     const rows = store.activity(Math.max(0, lower - 1), [...WORK_FACT_TYPES], limit, true);
+    return { rows, capped: rows.length >= limit, ...storeEventMeta(store, afterIso, observation) };
+  };
+}
+
+/** Everything an event read reports besides its rows: retention, gaps, freshness and the collector. */
+export function storeEventMeta(store: EventStore, afterIso: string, observation?: () => CollectionObservation): Omit<EventRead, "rows" | "capped"> {
+  {
     let historyGapAt: string | undefined;
     try {
       const gap: unknown = JSON.parse(store.meta("history_gap") ?? "null");
@@ -105,11 +129,36 @@ export function storeEvents(store: EventStore, observation?: () => CollectionObs
     }).filter((r): r is { types: string[]; from: string } => !!r);
     const first = store.db.prepare("SELECT collected_at FROM events ORDER BY cursor LIMIT 1").get()?.collected_at;
     return {
-      rows, capped: rows.length >= limit,
       earliestCollectedAt: typeof first === "string" ? first : undefined,
       lastEventAt: store.lastEventAt ?? undefined, historyGapAt,
       collection: observation?.(), retention
     };
+  }
+}
+
+/** Work through the shared row cache: in process for a test store (whole window read before answering),
+ * or through the reader thread for the live store. Freshness metadata is read after the answer. */
+export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void } {
+  if (!opts.thread) {
+    const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
+    return async (fromIso, nowMs, projects) => {
+      const answer = local.answer({ fromIso, nowMs, projects });
+      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, ...storeEventMeta(store, fromIso, opts.observation) };
+    };
+  }
+  const reader = workerWork(store.path);
+  const work = async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
+    const answer = await reader.request({ fromIso, nowMs, projects });
+    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, ...storeEventMeta(store, fromIso, opts.observation) };
+  };
+  return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso) });
+}
+
+/** The plain path: one capped `events` read, attributed on this thread. */
+function inProcessWork(deps: ProjectActivityDeps): NonNullable<ProjectActivityDeps["work"]> {
+  return async (fromIso, nowMs, projects) => {
+    const { rows, ...read } = deps.events(fromIso, FACT_LIMIT);
+    return { ...read, summary: computeWork(rows.map(toWorkFact), projects, nowMs) };
   };
 }
 
@@ -117,26 +166,19 @@ export function defaultProjectActivityDeps(sources: {
   projects: ProjectActivityDeps["projects"]; store: EventStore; collection?: () => CollectionObservation;
 }): ProjectActivityDeps {
   const planeUrl = (process.env.PLANE_URL ?? "https://plane.delo.sh").replace(/\/$/, "");
+  // A file store gets the reader thread, started now so the window is loaded before anyone asks.
+  const work = sources.store.path === ":memory:" ? storeWork(sources.store, { observation: sources.collection })
+    : storeWork(sources.store, { observation: sources.collection, thread: true });
+  work.warm?.(new Date(Date.now() - WORK_WINDOW_MS).toISOString());
   return {
     projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
-    events: storeEvents(sources.store, sources.collection),
+    events: storeEvents(sources.store, sources.collection), work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
     boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
     now: Date.now
   };
 }
 
-function toWorkFact(row: StoreActivityRow): WorkFact {
-  // Explicit allowlist; never spread adapter inputs into API output.
-  return {
-    id: row.id, type: row.type, at: row.time, cli: row.cli, actorType: row.actorType,
-    actorAgent: row.actorAgent, producer: row.producer, correlationId: row.correlationId,
-    cwd: row.cwd, pane: row.pane, session: row.session, outcome: row.outcome,
-    invocationId: row.invocationId, parentInvocationId: row.parentInvocationId, toolId: row.toolId,
-    turnId: row.turnId, threadId: row.threadId, childSessionId: row.childSessionId, nativeSessionId: row.nativeSessionId, commandId: row.commandId, causationId: row.causationId,
-    projectId: row.projectId, identityConflict: row.identityConflict, taskKey: row.taskKey, taskId: row.taskId,
-    routine: row.routine, workPurpose: row.workPurpose, scheduled: row.scheduled, noReply: row.noReply
-  };
-}
+const EMPTY_WINDOWS = { "1h": { facts: [], total: 0, buckets: [] }, "24h": { facts: [], total: 0, buckets: [] }, "3d": { facts: [], total: 0, buckets: [] } };
 
 // No error message/stderr/code is response data, even if regexes would scrub it.
 function failed(source: "registry" | "crank" | "events", error?: unknown): string {
@@ -144,10 +186,11 @@ function failed(source: "registry" | "crank" | "events", error?: unknown): strin
   return { registry: "Project registry unavailable.", crank: "Crank inventory unavailable.", events: "Event collection unavailable." }[source];
 }
 
-function coverageOf(read: EventRead, attribution: ReturnType<typeof attributeWorkFacts>, now: number, fromIso: string, down?: string): TimelineCoverage {
+function coverageOf(read: Omit<EventRead, "rows">, attribution: WorkSummary, now: number, fromIso: string, down?: string): TimelineCoverage {
   let detail = "Collection continuity is not recorded; unobserved, not quiet.";
   if (read.earliestCollectedAt && Date.parse(read.earliestCollectedAt) > Date.parse(fromIso)) detail = "Retention begins after the window start; earlier work is unobserved, not quiet.";
-  if (read.capped) detail = "Event read hit its row cap; earlier facts or causal anchors may be missing.";
+  if (read.capped) detail = read.warming ? "Work history is still loading after a restart; earlier facts are not read yet."
+    : "Event read hit its row cap; earlier facts or causal anchors may be missing.";
   else if (read.historyGapAt) detail = "The event stream has a recorded collection gap.";
   else if (!read.lastEventAt) detail = "No event observation is available; unobserved, not quiet.";
   else if (!read.collection || read.collection.state !== "live") detail = "Collector observation unavailable or disconnected; unobserved, not quiet.";
@@ -172,6 +215,9 @@ function coverageOf(read: EventRead, attribution: ReturnType<typeof attributeWor
 }
 
 export function createProjectActivity(deps: ProjectActivityDeps) {
+  // Read through `deps` on each call: a harness may swap an adapter after creation.
+  const plain = inProcessWork(deps);
+  const work: NonNullable<ProjectActivityDeps["work"]> = (...args) => (deps.work ?? plain)(...args);
   let lastGoodProjects: { at: number; projects: ProjectRecord[] } | undefined;
   let lastGoodCrank: { at: number; bindings: CrankBinding[] } | undefined;
 
@@ -243,9 +289,10 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     const [reg, cr] = await Promise.all([registry(now), crank(now)]);
     const keys = new Set(reg.projects.map((p) => `${p.id}:${p.repoPath}`));
     for (const key of modeCache.keys()) if (!keys.has(key)) modeCache.delete(key);
-    let read: EventRead = { rows: [], capped: false }, down: string | undefined;
-    try { read = deps.events(fromIso, FACT_LIMIT); } catch { down = failed("events"); }
-    const attribution = attributeWorkFacts(read.rows.map(toWorkFact), reg.projects, now, now - WORK_WINDOW_MS);
+    let read: WorkRead | undefined, down: string | undefined;
+    try { read = await work(fromIso, now, reg.projects); } catch { down = failed("events"); }
+    read ??= { capped: false, summary: computeWork([], reg.projects, now) };
+    const attribution = read.summary;
     const presence = resolveCrankPresence(cr.value, reg.projects);
     for (const p of presence.byProject.values()) {
       p.observedAt = cr.source.snapshotAt;
@@ -272,9 +319,12 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
   let cached: { at: number; value: Snapshot } | undefined;
   let inflight: Promise<Snapshot> | undefined;
   async function snapshot(): Promise<Snapshot> {
-    if (cached && deps.now() - cached.at < CACHE_TTL_MS) return cached.value;
-    if (inflight) return inflight;
-    inflight = collect().then((value) => { cached = { at: deps.now(), value }; return value; }).finally(() => { inflight = undefined; });
+    const age = cached ? deps.now() - cached.at : Infinity;
+    if (age < (deps.snapshotTtlMs ?? CACHE_TTL_MS)) return cached!.value;
+    inflight ??= collect().then((value) => { cached = { at: deps.now(), value }; return value; }).finally(() => { inflight = undefined; });
+    // Attribution of a busy window takes seconds on the reader thread: keep serving the
+    // last snapshot while the next one is computed, as long as it is recent.
+    if (cached && age < (deps.serveStaleMs ?? 0)) { inflight.catch(() => undefined); return cached.value; }
     return inflight;
   }
   let listCache: { snapshot: Snapshot; value: ProjectActivityPayload } | undefined;
@@ -292,7 +342,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
         return { id: p.id, name: p.name, href: `/projects/${encodeURIComponent(p.id)}`,
           ...(p.board ? { board: p.board } : {}), ...(boardUrl ? { boardUrl } : {}),
           mode: mode.get(p.id) ?? unavailableMode(), lastWorkAt: work ? new Date(work.lastWorkAtMs).toISOString() : null,
-          ...(work ? { work: { facts: work.facts.length, basis: work.bases.size > 1 ? "mixed" as const : [...work.bases][0] } } : {}),
+          ...(work ? { work: { facts: work.facts, basis: work.bases.length > 1 ? "mixed" as const : work.bases[0] } } : {}),
           crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 } };
       });
       const value: ProjectActivityPayload = {
@@ -318,15 +368,12 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     if (!p) return { status: 404, error: `No PJangler project has the id ${parsed.id}` };
     const from = new Date(s.now - TIMELINE_WINDOW_MS[window]).toISOString();
     const coverage: TimelineCoverage = { ...s.coverage, intervals: [{ from, to: new Date(s.now).toISOString(), state: "unobserved" }] };
-    const facts = s.attribution.byProject.get(p.id)?.facts ?? [];
+    const work = s.attribution.byProject.get(p.id);
     const mode = await modes([p], s.sources.registry.state === "ok");
     const boardUrl = deps.boardUrl?.(p);
-    const links = new Map<string, { key?: string; href: string }>();
-    if (boardUrl) for (const f of facts) if (f.taskId && /^[a-f0-9-]{36}$/.test(f.taskId)) {
-      const href = `${boardUrl}${encodeURIComponent(f.taskId)}/`; links.set(href, { key: f.taskKey, href });
-    }
-    return { ...buildProjectTimeline({ project: p, boardUrl, facts, crank: s.presence.byProject.get(p.id), coverage, window, nowMs: s.now }),
-      generatedAt: new Date(s.now).toISOString(), sources: s.sources, mode: mode.get(p.id) ?? unavailableMode(), crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 }, workLinks: [...links.values()].slice(0, 100) };
+    const links = boardUrl ? (work?.links ?? []).map((l) => ({ key: l.taskKey, href: `${boardUrl}${encodeURIComponent(l.taskId)}/` })) : [];
+    return { ...buildProjectTimeline({ project: p, boardUrl, work: work ?? { lastWorkAtMs: 0, windows: EMPTY_WINDOWS }, crank: s.presence.byProject.get(p.id), coverage, window, nowMs: s.now }),
+      generatedAt: new Date(s.now).toISOString(), sources: s.sources, mode: mode.get(p.id) ?? unavailableMode(), crank: s.presence.byProject.get(p.id) ?? { open: false, bindings: 0 }, workLinks: links.slice(0, 100) };
   }
   async function directory() {
     const s = await snapshot();

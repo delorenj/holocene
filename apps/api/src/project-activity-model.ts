@@ -333,6 +333,11 @@ function invocationKey(f: WorkFact): string | undefined {
  * session. Display filtering happens only after evidence has been resolved.
  */
 export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[], nowMs: number, fromMs = 0): AttributionResult {
+  // Per-fact memos (HOLOC-81): a 3-day live window is ~200k facts, and these
+  // keys and verdicts are asked for many times per fact. Values are unchanged.
+  const scopes = new WeakMap<WorkFact, string | undefined>(), sessions = new WeakMap<WorkFact, string | undefined>();
+  const scopeOf = (f: WorkFact) => { if (scopes.has(f)) return scopes.get(f); const v = nativeScope(f); scopes.set(f, v); return v; };
+  const sessionOf = (f: WorkFact) => { if (sessions.has(f)) return sessions.get(f); const v = sessionKey(f); sessions.set(f, v); return v; };
   const placed = projects.map((p) => ({ id: p.id, path: canonicalPath(p.repoPath) })).filter((p) => p.path.startsWith("/"));
   const byProject: AttributionResult["byProject"] = new Map();
   const unattributed: AttributionResult["unattributed"] = { total: 0, sample: [] };
@@ -405,9 +410,9 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   // same-scope cause/turn evidence before considering chronological continuity.
   const byId = new Map(ordered.map((item) => [item.fact.id, item]));
   const startsByTurn = new Map<string, typeof ordered>();
-  const turnKey = (f: WorkFact) => JSON.stringify([nativeScope(f), f.turnId]);
+  const turnKey = (f: WorkFact) => JSON.stringify([scopeOf(f), f.turnId]);
   for (const item of ordered) {
-    if (nativeScope(item.fact) && item.fact.type.endsWith("turn.started") && item.fact.turnId) {
+    if (scopeOf(item.fact) && item.fact.type.endsWith("turn.started") && item.fact.turnId) {
       const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
       starts.push(item); startsByTurn.set(key, starts);
     }
@@ -430,11 +435,11 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: true };
     resolvingRun.add(f.id);
     let result: Run = {};
-    const scope = nativeScope(f);
+    const scope = scopeOf(f);
     const explicitTurn = scope && f.turnId ? turnStart(f, ms) : {};
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
     if (f.causationId && (!cause || cause.ms > ms)) result = { uncertain: true };
-    else if (cause && scope && scope === nativeScope(cause.fact)) result = resolveRun(cause.fact, cause.ms, depth + 1);
+    else if (cause && scope && scope === scopeOf(cause.fact)) result = resolveRun(cause.fact, cause.ms, depth + 1);
     // A reused native turn id does not override a precise cause to an older
     // episode. A contradictory explicit turn, however, cannot become its peer.
     if (result.key) {
@@ -447,7 +452,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     return result;
   };
   for (const { fact: f, ms } of ordered) {
-    const scope = nativeScope(f);
+    const scope = scopeOf(f);
     if (!scope || f.type.includes(".session.")) continue;
     const run = resolveRun(f, ms);
     if (run.key) runs.set(f.id, run.key);
@@ -461,18 +466,18 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   const closesAtTime = new Set<string>();
   for (const { fact: f, ms } of ordered) {
     if (f.type.endsWith("turn.started")) {
-      const key = JSON.stringify([nativeScope(f), ms]); startsAtTime.set(key, (startsAtTime.get(key) ?? 0) + 1);
+      const key = JSON.stringify([scopeOf(f), ms]); startsAtTime.set(key, (startsAtTime.get(key) ?? 0) + 1);
     }
     const run = runs.get(f.id);
     if (run && f.type.endsWith("turn.completed")) {
       closesAt.set(run, Math.min(closesAt.get(run) ?? Infinity, ms));
-      closesAtTime.add(JSON.stringify([nativeScope(f), ms]));
+      closesAtTime.add(JSON.stringify([scopeOf(f), ms]));
     }
   }
   const activeRuns = new Map<string, string>();
   const continuityRuns = new Set<string>();
   for (const { fact: f, ms } of ordered) {
-    const scope = nativeScope(f);
+    const scope = scopeOf(f);
     if (!scope) continue;
     if (f.type.includes(".session.")) { activeRuns.delete(scope); continue; }
     const own = runs.get(f.id);
@@ -488,7 +493,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }
   const exactKeys = (f: WorkFact, includeContinuity = true): string[] => {
-    const run = includeContinuity || !continuityRuns.has(f.id) ? runs.get(f.id) : undefined, scope = nativeScope(f);
+    const run = includeContinuity || !continuityRuns.has(f.id) ? runs.get(f.id) : undefined, scope = scopeOf(f);
     return [
       invocationKey(f), f.commandId ? `i:${f.commandId}` : undefined,
       run && scope ? JSON.stringify(["run", scope, run]) : undefined,
@@ -513,7 +518,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
     // Native hook cause chains follow session order, not purpose. A known new
     // turn cuts that continuity; independently proven invocation edges remain.
-    const followsPriorTurn = f.type.endsWith("turn.started") && cause && nativeScope(f) === nativeScope(cause.fact) && runs.get(f.id) !== runs.get(cause.fact.id);
+    const followsPriorTurn = f.type.endsWith("turn.started") && cause && scopeOf(f) === scopeOf(cause.fact) && runs.get(f.id) !== runs.get(cause.fact.id);
     const uncertainRun = runEvidence.get(f.id)?.uncertain;
     if (cause && cause.ms <= ms && !followsPriorTurn && !uncertainRun) edge(`e:${cause.fact.id}`, node);
     masks.set(node, (f.routine ? ROUTINE : 0) | (f.workPurpose ? WORK : 0) | (f.scheduled ? SCHEDULED : 0) | (f.noReply ? SILENT : 0));
@@ -551,7 +556,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   const exactMasks = new Map(masks);
   for (const { fact: f } of ordered) {
     if (!continuityRuns.has(f.id)) continue;
-    const node = `e:${f.id}`, scope = nativeScope(f), run = runs.get(f.id);
+    const node = `e:${f.id}`, scope = scopeOf(f), run = runs.get(f.id);
     // Independent exact ids without purpose stay unknown rather than borrowing
     // another run. Explicit child starts retain their separate parent inheritance.
     const independentKey = (invocationKey(f) || f.commandId) && !f.childSessionId;
@@ -565,7 +570,12 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (scope && run) edge(JSON.stringify(["run", scope, run]), node);
   }
   propagatePurpose(exactMasks);
+  const purposes = new Map<string, "routine" | "unknown" | "work">();
   const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
+    const known = purposes.get(f.id); if (known) return known;
+    const verdict = purposeOf(f); purposes.set(f.id, verdict); return verdict;
+  };
+  const purposeOf = (f: WorkFact): "routine" | "unknown" | "work" => {
     const mask = masks.get(`e:${f.id}`) ?? 0;
     if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";
     if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
@@ -577,16 +587,23 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
 
   type Anchor = { id?: string; basis?: AttributedFact["basis"]; error?: string; cwd?: string };
   const direct = new Map<string, Anchor>();
+  const placements = new Map<string, { id?: string; error?: string }>(), paths = new Map<string, string>();
   for (const { fact: f } of ordered) {
-    const cwd = f.cwd === undefined ? undefined : canonicalPath(f.cwd);
+    let cwd = f.cwd === undefined ? undefined : paths.get(f.cwd);
+    if (f.cwd !== undefined && cwd === undefined) { cwd = canonicalPath(f.cwd); paths.set(f.cwd, cwd); }
     let id: string | undefined, basis: AttributedFact["basis"] | undefined, error: string | undefined;
     if (cwd !== undefined) {
-      const containing = placed.filter((p) => cwd === p.path || cwd.startsWith(`${p.path}/`));
-      const deepest = containing.length ? Math.max(...containing.map((p) => p.path.length)) : 0;
-      const winners = containing.filter((p) => p.path.length === deepest);
-      if (!winners.length) error = "working directory is outside every registered repository";
-      else if (winners.length !== 1) error = "ambiguous repository containment";
-      else { id = winners[0].id; basis = "path"; }
+      let placement = placements.get(cwd);
+      if (!placement) {
+        const containing = placed.filter((p) => cwd === p.path || cwd.startsWith(`${p.path}/`));
+        const deepest = containing.length ? Math.max(...containing.map((p) => p.path.length)) : 0;
+        const winners = containing.filter((p) => p.path.length === deepest);
+        placement = !winners.length ? { error: "working directory is outside every registered repository" }
+          : winners.length !== 1 ? { error: "ambiguous repository containment" } : { id: winners[0].id };
+        placements.set(cwd, placement);
+      }
+      if (placement.error) error = placement.error;
+      else { id = placement.id; basis = "path"; }
     }
     if (f.projectId !== undefined) {
       const matches = projects.filter((p) => p.id === f.projectId);
@@ -651,7 +668,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     return result ?? {};
   };
   for (const { fact: f, ms } of ordered) {
-    const d = direct.get(f.id)!, session = sessionKey(f);
+    const d = direct.get(f.id)!, session = sessionOf(f);
     if ((f.type.endsWith("session.started") || f.type.endsWith("session.ended")) && session) sessionOwner.delete(session);
     if (f.type.endsWith("session.ended")) continue;
     if (purpose(f) !== "work") {
@@ -752,18 +769,83 @@ export type ProjectTimeline = {
   lastWorkAt: string | null;
   work: Array<Omit<AttributedFact, "atMs">>;
   workCapped: boolean;
+  /** Exact per-slice totals of the window (HOLOC-81), also when `work` is a sample. */
+  buckets: TimelineBucket[];
   metadata: Array<{ at: string; kind: "crank-check" | "crank-open"; detail: string }>;
   actors: Array<{ actor: string; facts: number; lastAt: string }>;
   coverage: TimelineCoverage;
 };
 
-const TIMELINE_WORK_CAP = 500;
+export const TIMELINE_WORK_CAP = 500;
 const TIMELINE_METADATA_CAP = 200;
+const WORK_LINK_CAP = 100;
+
+/** Per-slice totals of a window: TIMELINE_WORK_CAP equal slices of the axis, non-empty ones only. */
+export type TimelineBucket = { at: string; facts: number; failed: number };
+export type TimelineSelection = { facts: AttributedFact[]; total: number; buckets: TimelineBucket[] };
+
+/** The facts a window shows. Up to the cap, every fact. Past it, one fact per
+ * equal slice of the axis (an explicit failure first, else the newest), so a
+ * busy 3d window keeps its shape across the whole axis instead of collapsing
+ * into the newest few minutes (HOLOC-81). `total` is the full in-window count;
+ * `buckets` carries every slice's exact totals whether or not it was sampled. */
+export function selectTimelineFacts(facts: AttributedFact[], window: TimelineWindow, nowMs: number): TimelineSelection {
+  const fromMs = nowMs - TIMELINE_WINDOW_MS[window];
+  const span = TIMELINE_WINDOW_MS[window] / TIMELINE_WORK_CAP;
+  const inWindow = facts.filter((f) => f.atMs >= fromMs && f.atMs <= nowMs)
+    .sort((a, b) => a.atMs - b.atMs);
+  const slices = new Map<number, { kept: AttributedFact; facts: number; failed: number }>();
+  for (const f of inWindow) {
+    const index = Math.min(TIMELINE_WORK_CAP - 1, Math.floor((f.atMs - fromMs) / span));
+    const slice = slices.get(index);
+    if (!slice) { slices.set(index, { kept: f, facts: 1, failed: f.outcome === "failed" ? 1 : 0 }); continue; }
+    slice.facts++;
+    if (f.outcome === "failed") slice.failed++;
+    if (f.outcome === "failed" || slice.kept.outcome !== "failed") slice.kept = f;
+  }
+  const ordered = [...slices.entries()].sort(([a], [b]) => a - b);
+  const buckets = ordered.map(([index, slice]) => ({ at: new Date(fromMs + index * span).toISOString(), facts: slice.facts, failed: slice.failed }));
+  if (inWindow.length <= TIMELINE_WORK_CAP) return { facts: inWindow, total: inWindow.length, buckets };
+  return { facts: ordered.map(([, slice]) => slice.kept), total: inWindow.length, buckets };
+}
+
+/** One project's work, reduced to what the list and the timelines read. */
+export type ProjectWork = {
+  facts: number;
+  lastWorkAtMs: number;
+  bases: AttributedFact["basis"][];
+  windows: Record<TimelineWindow, TimelineSelection>;
+  /** Board task ids in first-seen order (at most WORK_LINK_CAP), each with its latest task key. */
+  links: Array<{ taskId: string; taskKey?: string }>;
+};
+export type WorkSummary = Omit<AttributionResult, "byProject"> & { byProject: Map<string, ProjectWork> };
+
+/** Attribution reduced per project, so a full 3-day result crosses a thread
+ * boundary as a few thousand facts instead of every attributed one. */
+export function summarizeWork(result: AttributionResult, nowMs: number): WorkSummary {
+  const byProject = new Map<string, ProjectWork>();
+  for (const [id, work] of result.byProject) {
+    const links = new Map<string, string | undefined>();
+    for (const f of work.facts) {
+      if (!f.taskId || !/^[a-f0-9-]{36}$/.test(f.taskId)) continue;
+      if (links.has(f.taskId) || links.size < WORK_LINK_CAP) links.set(f.taskId, f.taskKey);
+    }
+    byProject.set(id, {
+      facts: work.facts.length, lastWorkAtMs: work.lastWorkAtMs, bases: [...work.bases],
+      windows: Object.fromEntries(TIMELINE_WINDOWS.map((w) => [w, selectTimelineFacts(work.facts, w, nowMs)])) as ProjectWork["windows"],
+      links: [...links].map(([taskId, taskKey]) => ({ taskId, ...(taskKey ? { taskKey } : {}) }))
+    });
+  }
+  const { byProject: _all, ...counts } = result;
+  return { ...counts, byProject };
+}
 
 export function buildProjectTimeline(input: {
   project: ProjectRecord;
   boardUrl?: string;
-  facts: AttributedFact[];
+  /** Every attributed fact of the project, or its summary (`work`) when attribution ran elsewhere. */
+  facts?: AttributedFact[];
+  work?: Pick<ProjectWork, "lastWorkAtMs" | "windows">;
   crank: CrankPresence | undefined;
   coverage: TimelineCoverage;
   window: TimelineWindow;
@@ -771,9 +853,9 @@ export function buildProjectTimeline(input: {
 }): ProjectTimeline {
   const { window, nowMs } = input;
   const fromMs = nowMs - TIMELINE_WINDOW_MS[window];
-  const inWindow = input.facts.filter((f) => f.atMs >= fromMs && f.atMs <= nowMs).sort((a, b) => a.atMs - b.atMs);
-  const workCapped = inWindow.length > TIMELINE_WORK_CAP;
-  const work = (workCapped ? inWindow.slice(inWindow.length - TIMELINE_WORK_CAP) : inWindow).map((f) => ({
+  const selection = input.work?.windows[window] ?? selectTimelineFacts(input.facts ?? [], window, nowMs);
+  const workCapped = selection.total > selection.facts.length;
+  const work = selection.facts.map((f) => ({
     id: f.id,
     at: f.at,
     type: f.type,
@@ -799,7 +881,7 @@ export function buildProjectTimeline(input: {
     entry.lastAtMs = Math.max(entry.lastAtMs, Date.parse(f.at));
     actors.set(f.actor, entry);
   }
-  const lastWorkAtMs = input.facts.length ? Math.max(...input.facts.map((f) => f.atMs)) : 0;
+  const lastWorkAtMs = input.work ? input.work.lastWorkAtMs : (input.facts ?? []).reduce((max, f) => Math.max(max, f.atMs), 0);
   return {
     project: {
       id: input.project.id,
@@ -813,6 +895,7 @@ export function buildProjectTimeline(input: {
     lastWorkAt: lastWorkAtMs ? new Date(lastWorkAtMs).toISOString() : null,
     work,
     workCapped,
+    buckets: selection.buckets,
     metadata: metadata.filter((m) => { const t = validFactTime(m.at, nowMs); return "ms" in t && t.ms >= fromMs; }).slice(0, TIMELINE_METADATA_CAP),
     actors: [...actors.entries()]
       .map(([actor, a]) => ({ actor, facts: a.facts, lastAt: new Date(a.lastAtMs).toISOString() }))

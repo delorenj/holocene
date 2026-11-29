@@ -33,7 +33,15 @@ export function typeRange(prefix: string): [string, string] | null {
 /** Rebuildable read model. Events, projection and transport checkpoint commit together. */
 export class EventStore {
   readonly db: DatabaseSync;
-  constructor(path: string) {
+  readonly path: string;
+  /** `readOnly` opens an existing store for a reader thread (HOLOC-81): no schema, no writes. */
+  constructor(path: string, opts: { readOnly?: boolean } = {}) {
+    this.path = path;
+    if (opts.readOnly) {
+      this.db = new DatabaseSync(path, { readOnly: true });
+      this.db.exec("PRAGMA busy_timeout=5000");
+      return;
+    }
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
@@ -236,7 +244,8 @@ export class EventStore {
 
   /** The newest agent activity facts after `after`, oldest first, reduced to the scalar fields the hub joins on. */
   /** Project history opts into additional scalars; legacy agent/pad callers keep exactly their existing row shape. */
-  activity(after: number, types: string[], limit = 30000, projectEvidence = false): ActivityRow[] {
+  /** `before` bounds the cursor range from above (exclusive), for chunked reads that must not skip rows. */
+  activity(after: number, types: string[], limit = 30000, projectEvidence = false, before?: number): ActivityRow[] {
     if (!types.length) return [];
     const placeholders = types.map(() => "?").join(",");
     return this.db.prepare(`SELECT cursor,event_id,type,collected_at,
@@ -262,8 +271,8 @@ export class EventStore {
         coalesce(json_extract(envelope,'$.data.purpose'),json_extract(envelope,'$.data.context.reason'),json_extract(envelope,'$.data.payload.purpose'),json_extract(envelope,'$.data.payload.extra.purpose')) IN ('ticket-delegation') AS work_purpose,
         coalesce(json_extract(envelope,'$.data.platform'),json_extract(envelope,'$.data.payload.platform'),json_extract(envelope,'$.data.payload.extra.platform')) = 'cron' AS scheduled,
         coalesce(json_extract(envelope,'$.data.reply_text'), '') = 'NO_REPLY' AS no_reply` : ""}
-      FROM events WHERE cursor>? AND type IN (${placeholders}) ORDER BY cursor DESC LIMIT ?`)
-      .all(after, ...types, Math.max(1, Math.min(limit, 60000)))
+      FROM events WHERE cursor>? AND cursor<? AND type IN (${placeholders}) ORDER BY cursor DESC LIMIT ?`)
+      .all(after, before ?? Number.MAX_SAFE_INTEGER, ...types, Math.max(1, Math.min(limit, 60000)))
       .reverse()
       .map(row => ({
         cursor: Number(row.cursor), id: String(row.event_id), type: String(row.type), collectedAt: String(row.collected_at),
