@@ -3,13 +3,17 @@
 // folds them into exact per-project counters/actors/axis slices. Raw detail is
 // bounded independently (see project-activity-index.ts and docs/HOLOC-81.md).
 // One worker and one in-flight API snapshot; reads are <=4,000 cursors, catch-up
-// slices <=1.5s, answer execution <=60s. A component over 600k rows fails the
-// source explicitly; it never truncates other projects into a healthy result.
+// slices <=1.5s, answer execution <=60s. Memory: independent components are
+// batched at 20,000 rows, but one connected component (a long-lived pane, one
+// invocation tree) is materialized whole, so the real ceiling is the largest
+// component, up to 600,000 rows. A component over that bound fails the source
+// explicitly; it never truncates other projects into a healthy result.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { WorkIndex } from "./project-activity-index.js";
+import { claimScratch, SCRATCH_PREFIX } from "./project-activity-scratch.js";
 import type { ProjectRecord } from "./hub-model.js";
 import type { ActivityRow as StoreActivityRow, EventStore } from "./event-store.js";
 import { attributeWorkFacts, summarizeWork, WORK_WINDOW_MS, type WorkFact, type WorkSummary } from "./project-activity-model.js";
@@ -44,16 +48,20 @@ export type WorkAnswer = { summary: WorkSummary; complete: boolean; truncated: b
  * index in complete causal components into bounded per-project summaries. */
 export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; chunk?: number; maxRows?: number; scratchRoot?: string } = {}) {
   const index = new WorkIndex(store, opts.chunk, opts.maxRows, opts.scratchRoot);
-  let fromIso: string | undefined;
+  // The window slides with the clock: background steps ask for the window ending now,
+  // not the one the last request saw, or a pruned-by-retention edge would look like a deletion.
+  let seen: { fromMs: number; at: number } | undefined;
+  const slid = () => new Date(seen!.fromMs + Date.now() - seen!.at).toISOString();
   return {
+    get rebuilds() { return index.rebuilds; },
     answer(req: WorkRequest): WorkAnswer {
-      const started = performance.now(); fromIso = req.fromIso;
+      const started = performance.now(); seen = { fromMs: Date.parse(req.fromIso), at: Date.now() };
       const state = index.sync(req.fromIso, opts.untilComplete ? Infinity : BACKFILL_SLICE_MS);
       const answer = index.summarize(req, Date.now() + REQUEST_TIMEOUT_MS - BACKFILL_SLICE_MS);
       return { ...answer, complete: state.complete, truncated: false, ms: Math.round(performance.now() - started) };
     },
-    step(): boolean { return fromIso !== undefined && !index.sync(fromIso, 1).complete; },
-    warm(from: string) { fromIso = from; index.sync(from, 0); },
+    step(): boolean { return seen !== undefined && !index.sync(slid(), 1).complete; },
+    warm(from: string) { seen = { fromMs: Date.parse(from), at: Date.now() }; index.sync(from, 0); },
     close() { index.close(); }
   };
 }
@@ -66,7 +74,7 @@ function spawnReader(path: string, scratchRoot: string): Worker {
 }
 
 /** Client of the reader thread. One thread per store, started on first use (or `warm`), restarted after a crash. */
-export function workerWork(path: string) {
+export function workerWork(path: string, opts: { scratchBase?: string } = {}) {
   let worker: Worker | undefined;
   let seq = 0;
   const pending = new Map<number, { resolve(a: WorkAnswer): void; reject(e: Error): void; timer: NodeJS.Timeout; worker: Worker }>();
@@ -74,10 +82,13 @@ export function workerWork(path: string) {
   const failAll = (error: Error, from?: Worker) => {
     for (const [id, p] of pending) if (!from || p.worker === from) { clearTimeout(p.timer); pending.delete(id); p.reject(error); }
   };
+  const roots = new Set<string>();
+  const dropRoot = (root: string) => { roots.delete(root); rmSync(root, { recursive: true, force: true }); };
   const start = () => {
-    const scratchRoot = mkdtempSync(join(tmpdir(), "holocene-work-reader-"));
+    const scratchRoot = mkdtempSync(join(opts.scratchBase ?? tmpdir(), `${SCRATCH_PREFIX}reader-`));
+    claimScratch(scratchRoot); roots.add(scratchRoot);
     const w = spawnReader(path, scratchRoot);
-    w.once("exit", () => rmSync(scratchRoot, { recursive: true, force: true }));
+    w.once("exit", () => dropRoot(scratchRoot));
     w.unref();
     w.on("message", (m: { id: number; ok: boolean; answer?: WorkAnswer; expired?: boolean }) => {
       const p = pending.get(m.id); if (!p) return;
@@ -107,6 +118,10 @@ export function workerWork(path: string) {
     },
     /** Starts the thread and its backward read now, so the window is held before anyone asks. */
     warm(fromIso: string) { worker ??= start(); worker.postMessage({ id: 0, kind: "warm", fromIso }); },
-    async close() { const w = worker; worker = undefined; failAll(new Error("work_reader_closed")); await w?.terminate(); }
+    /** Ends the thread and removes every scratch directory this client created, whether or not an exit event ran. */
+    async close() {
+      const w = worker; worker = undefined; failAll(new Error("work_reader_closed"));
+      try { await w?.terminate(); } finally { for (const root of [...roots]) dropRoot(root); }
+    }
   };
 }

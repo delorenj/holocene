@@ -94,6 +94,15 @@ export class EventStore {
   get cursor(): number { return Number(this.db.prepare("SELECT COALESCE(MAX(cursor),0) AS n FROM events").get()!.n); }
   get oldestCursor(): number { return Number(this.db.prepare("SELECT COALESCE(MIN(cursor),0) AS n FROM events").get()!.n); }
   get count(): number { return Number(this.db.prepare("SELECT COUNT(*) AS n FROM events").get()!.n); }
+  /**
+   * Retained rows of `types` with `from <= cursor <= to`, in one statement (one snapshot). A reader that
+   * holds exactly that cursor range compares it with its own row count to notice a deletion. Appends
+   * land above the range and AUTOINCREMENT holes hold no row, so neither changes the answer.
+   */
+  countTypesBetween(types: string[], from: number, to: number): number {
+    if (!types.length || to < from) return 0;
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE type IN (${types.map(() => "?").join(",")}) AND cursor>=? AND cursor<=?`).get(...types, from, to)!.n);
+  }
   get checkpointSequence(): number { return Number(this.db.prepare("SELECT COALESCE(MAX(sequence),0) AS n FROM checkpoints").get()!.n); }
   get pendingCount(): number | null {
     const pending = this.db.prepare("SELECT SUM(pending) AS n FROM checkpoints").get()!.n;

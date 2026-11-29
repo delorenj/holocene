@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { EventStore } from "./event-store.js";
 import { attributeWorkFacts, workSummaryAccumulator, WORK_FACT_TYPES, WORK_WINDOW_MS, type WorkFact } from "./project-activity-model.js";
 import { toWorkFact, type WorkRequest } from "./project-activity-work.js";
+import { claimScratch, SCRATCH_PREFIX } from "./project-activity-scratch.js";
 
 export const WORK_QUERY_CHUNK = 4_000;
 export const MAX_COMPONENT_ROWS = 600_000;
@@ -25,22 +26,27 @@ function evidenceKeys(f: WorkFact): string[] {
 }
 
 /** Rebuildable, time-retained scalar index on scratch disk, never the source DB.
- * No global row eviction. Only one complete causal component (<= maxRows) and
- * one SQL chunk are materialised at a time. Oversized connected components fail
- * explicitly rather than silently changing purpose/ownership or dropping work. */
+ * No global row eviction. Memory holds whole causal components only: many small
+ * components share a batch of at most WORK_BATCH_ROWS, but a single connected
+ * component is never split, so one shared pane or invocation tree materializes
+ * entirely, up to maxRows (MAX_COMPONENT_ROWS). Oversized connected components
+ * fail explicitly rather than silently changing purpose/ownership or dropping work. */
 export class WorkIndex {
   private readonly dir: string;
   private readonly db: DatabaseSync;
+  /** The index holds every work row with low <= cursor <= high that the source retained when it was read. */
   private low = 0;
   private high = -1;
-  private count = -1;
+  /** Full rebuilds so far. A healthy collection never adds to it; only a real in-window deletion does. */
+  rebuilds = 0;
   private readonly pick;
   private readonly putKey;
   private readonly mergeKeys;
   private readonly mergeRows;
   private readonly insert;
   constructor(private readonly store: EventStore, private readonly chunk = WORK_QUERY_CHUNK, private readonly maxRows = MAX_COMPONENT_ROWS, scratchRoot = tmpdir()) {
-    this.dir = mkdtempSync(join(scratchRoot, "holocene-work-index-"));
+    this.dir = mkdtempSync(join(scratchRoot, `${SCRATCH_PREFIX}index-`));
+    claimScratch(this.dir);
     this.db = new DatabaseSync(join(this.dir, "scalars.sqlite3"));
     const index = this;
     store.onClose(() => index.close());
@@ -72,31 +78,46 @@ export class WorkIndex {
       this.db.exec("COMMIT");
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
+  private reset(head: number) {
+    this.db.exec("DELETE FROM facts; DELETE FROM keys"); this.low = head + 1; this.high = head;
+  }
+  private indexed() {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM facts WHERE cursor>=? AND cursor<=?").get(this.low, this.high)!.n);
+  }
   sync(fromIso: string, budgetMs: number) {
-    const head = this.store.cursor, count = this.store.count;
-    // A deletion (retention, replacement or explicit pruning) invalidates anchors
-    // as well as detail. Replay cursor holes may rebuild unnecessarily but cannot
-    // duplicate work. Rebuild from the retained source, never resurrect the index.
-    if (this.high < 0 || head < this.high || (this.count >= 0 && count !== this.count + head - this.high)) {
-      this.db.exec("DELETE FROM facts; DELETE FROM keys"); this.low = head + 1; this.high = head;
+    const head = this.store.cursor;
+    if (this.high < 0) this.reset(head);
+    else if (head < this.high) {
+      // The newest rows are gone. If any were indexed the held set is wrong; if none were
+      // (deleted noise) the held range just ends earlier.
+      const lost = Number(this.db.prepare("SELECT COUNT(*) AS n FROM facts WHERE cursor>?").get(head)!.n);
+      if (lost) { this.rebuilds++; this.reset(head); } else this.high = head;
     }
-    this.count = count;
     const target = this.store.cursorAtOrAfter(fromIso);
+    // The window start moving forward is how retention normally looks: rows (and the anchors
+    // that only they supplied) fall out of the window. Expire them before judging deletions.
     if (target > this.low) {
       this.db.prepare("DELETE FROM facts WHERE cursor<?").run(target);
       this.db.prepare("DELETE FROM keys WHERE last_cursor<?").run(target);
       this.low = target;
+      this.high = Math.max(this.high, target - 1);
     }
+    // A deletion inside the held range invalidates anchors as well as detail, so the index is
+    // rebuilt from the retained source rather than resurrecting a pruned fact. The test compares
+    // the retained work rows in [low, high] with the indexed ones: a row appended after the head
+    // read, a cursor hole left by a redelivered duplicate, and a prune older than the window
+    // start all leave that equality intact.
+    if (this.countHeld() !== this.indexed()) { this.rebuilds++; this.reset(head); }
     const stop = Date.now() + budgetMs;
     // Forward catch-up is sliced too; a live flood must not monopolise a request.
     while (this.high < head && Date.now() < stop) {
       const to = Math.min(head, this.high + this.chunk);
       this.add(this.high, to + 1); this.high = to;
     }
-    this.count = count - (head - this.high); // expected source count at the held head
     while (this.low > target && Date.now() < stop) this.backfill(target);
     return { complete: this.low <= target && this.high === head, target };
   }
+  private countHeld() { return this.store.countTypesBetween([...WORK_FACT_TYPES], this.low, this.high); }
   backfill(target: number): boolean {
     if (this.low <= target) return false;
     const from = Math.max(target, this.low - this.chunk);

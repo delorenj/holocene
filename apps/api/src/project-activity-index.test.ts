@@ -148,3 +148,136 @@ test("HOLOC-81 repair: above actual 600k retired bound, production worker plus r
     console.log(JSON.stringify({ probe: "HOLOC81_OVERFLOW", storeRows: s.count, scalarRows: ready.reader!.heldRows, peakMaterializedRows: ready.reader!.materializedRows, maxComponentRows: MAX_COMPONENT_ROWS, queryChunk: WORK_QUERY_CHUNK, warmAndGETMs: warmMs, readerAnswerMs: ready.reader!.ms, returnedProjects: l.projects.length, alphaLastWorkAt: alpha.lastWorkAt, windows, restart: "identical" }));
   } finally { await h.app.close(); await work.close!(); s.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+// Index sync: deletion detection compares the retained set, not cursor arithmetic.
+const REQUEST = (nowMs: number) => ({ fromIso: iso(nowMs - 3 * DAY), nowMs, projects });
+function row(s: EventStore, cursor: number | null, id: string, at: number, cwd?: string, extra: Record<string, unknown> = {}) {
+  const e = { id, type: "bloodbank.agent.tool.completed", time: iso(at), producer: "hermes-agent:director", data: { ...(cwd === "" ? {} : { working_directory: cwd ?? "/repos/beta" }), ...extra } };
+  s.db.prepare("INSERT INTO events(cursor,event_id,stream,sequence,subject,type,source,collected_at,envelope) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run(cursor, id, "PRIVATE_REPAIR", ++sequence, e.type, e.type, null, iso(at), JSON.stringify(e));
+}
+const reference = (s: EventStore, nowMs: number) => computeWork(s.activity(0, [...WORK_FACT_TYPES], 60000, true).map(toWorkFact), projects, nowMs);
+const factsOf = (summary: { byProject: Map<string, { facts: number }> }, id: string) => summary.byProject.get(id)?.facts ?? 0;
+
+test("HOLOC-81 sync: cursor holes and appends never rebuild the index", () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, 10, "a", NOW - 2 * DAY); row(s, 20, "b", NOW - DAY); row(s, 35, "c", NOW - 3600_000);
+    assert.equal(factsOf(index.answer(REQUEST(NOW)).summary, "beta"), 3);
+    // Redelivered duplicates are ignored by the store but leave gaps in the cursor sequence.
+    const delivery = (id: string, sequence: number) => ({ stream: "PRIVATE_REPAIR", sequence, subject: "bloodbank.agent.tool.completed", data: Buffer.from(JSON.stringify({ id, type: "bloodbank.agent.tool.completed", time: iso(NOW - 1000), data: { working_directory: "/repos/beta" } })) });
+    s.ingest(delivery("d", 900)); for (let i = 0; i < 5; i++) s.ingest(delivery("d", 900)); s.ingest(delivery("e", 901));
+    row(s, 500, "f", NOW - 500);
+    const answer = index.answer(REQUEST(NOW));
+    assert.equal(factsOf(answer.summary, "beta"), 6);
+    assert.equal(index.rebuilds, 0, "holes and appends are not deletions");
+    assert.equal(answer.complete, true);
+    assert.equal(factsOf(answer.summary, "beta"), factsOf(reference(s, NOW), "beta"));
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 sync: a row committed between the cursor read and the count read is not a deletion", () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, null, "a", NOW - DAY); row(s, null, "b", NOW - 3600_000);
+    index.answer(REQUEST(NOW));
+    const read = Object.getOwnPropertyDescriptor(EventStore.prototype, "cursor")!.get!;
+    let late = 0;
+    Object.defineProperty(s, "cursor", { configurable: true, get() { const head = read.call(s); row(s, null, `late-${++late}`, NOW - 1000); return head; } });
+    const raced = index.answer(REQUEST(NOW));
+    assert.equal(index.rebuilds, 0, "an append after the head read is not a deletion");
+    assert.ok(raced.complete, "caught up to the head it read");
+    delete (s as any).cursor;
+    const settled = index.answer(REQUEST(NOW));
+    assert.equal(settled.complete, true);
+    assert.equal(index.rebuilds, 0);
+    assert.equal(factsOf(settled.summary, "beta"), 2 + late);
+    assert.deepEqual(settled.summary.byProject.get("beta")!.windows, reference(s, NOW).byProject.get("beta")!.windows);
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 sync: the hourly prune of telemetry older than the window expires rows without a rebuild", async () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, null, "old", NOW - 2.9 * DAY); row(s, null, "mid", NOW - 1.5 * DAY); row(s, null, "recent", NOW - 3600_000);
+    assert.equal(factsOf(index.answer(REQUEST(NOW)).summary, "beta"), 3);
+    const later = NOW + DAY;
+    row(s, null, "fresh", later - 3600_000);
+    const pruned = await pruneEvents(s, DEFAULT_RETENTION, { now: later, yieldBetweenBatches: false });
+    assert.equal(pruned.telemetry, 1, "only the row older than three days at prune time is deleted");
+    const answer = index.answer(REQUEST(later));
+    assert.equal(index.rebuilds, 0, "an out-of-window prune expires from the index");
+    assert.equal(answer.complete, true);
+    assert.equal(factsOf(answer.summary, "beta"), 3);
+    assert.deepEqual(answer.summary.byProject.get("beta")!.windows, reference(s, later).byProject.get("beta")!.windows);
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 sync: a real in-window deletion still rebuilds and does not resurrect its anchor", () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, null, "first", NOW - 2.5 * DAY);
+    row(s, null, "anchor", NOW - 2 * DAY, "/repos/alpha", { invocation_id: "run-a" });
+    row(s, null, "pathless", NOW - DAY, "", { parent_invocation_id: "run-a" });
+    row(s, null, "recent", NOW - 3600_000);
+    assert.equal(factsOf(index.answer(REQUEST(NOW)).summary, "alpha"), 2);
+    s.db.prepare("DELETE FROM events WHERE event_id=?").run("anchor");
+    const answer = index.answer(REQUEST(NOW));
+    assert.equal(index.rebuilds, 1);
+    assert.equal(factsOf(answer.summary, "alpha"), 0, "the pathless fact lost its anchor");
+    assert.equal(factsOf(answer.summary, "beta"), 2);
+    assert.equal(answer.complete, true);
+    assert.deepEqual(answer.summary.byProject.get("beta")!.windows, reference(s, NOW).byProject.get("beta")!.windows);
+    index.answer(REQUEST(NOW));
+    assert.equal(index.rebuilds, 1, "one deletion rebuilds once");
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 sync: deleting the oldest rows only moves the window start", () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, null, "anchor", NOW - 2 * DAY, "/repos/alpha", { invocation_id: "run-a" });
+    row(s, null, "pathless", NOW - DAY, "", { parent_invocation_id: "run-a" });
+    row(s, null, "recent", NOW - 3600_000);
+    assert.equal(factsOf(index.answer(REQUEST(NOW)).summary, "alpha"), 2);
+    s.db.prepare("DELETE FROM events WHERE event_id=?").run("anchor");
+    const answer = index.answer(REQUEST(NOW));
+    assert.equal(index.rebuilds, 0, "a pruned prefix expires from the index");
+    assert.equal(factsOf(answer.summary, "alpha"), 0);
+    assert.deepEqual([...answer.summary.byProject.keys()], [...reference(s, NOW).byProject.keys()]);
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 sync: a deletion of a non-work event never rebuilds", () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    row(s, null, "work", NOW - 3600_000);
+    s.db.prepare("INSERT INTO events(event_id,stream,sequence,subject,type,collected_at,envelope) VALUES ('noise','S',1,'x','bloodbank.llm.allowance.observed',?,'{}')").run(iso(NOW - 1000));
+    index.answer(REQUEST(NOW)); s.db.prepare("DELETE FROM events WHERE event_id='noise'").run(); index.answer(REQUEST(NOW));
+    assert.equal(index.rebuilds, 0);
+  } finally { index.close(); s.close(); }
+});
+
+test("HOLOC-81 ceiling: one connected component materializes whole, past the 20k batch, up to the 600k bound", () => {
+  const s = new EventStore(":memory:");
+  try {
+    // Independent tools batch at WORK_BATCH_ROWS; one long-lived pane links all of its rows into one component.
+    const total = WORK_BATCH_ROWS + 500;
+    s.db.exec("BEGIN");
+    const stmt = s.db.prepare("INSERT INTO events(event_id,stream,sequence,subject,type,source,collected_at,envelope) VALUES (?,?,?,?,?,?,?,?)");
+    for (let i = 0; i < total; i++) {
+      const at = NOW - 3600_000 + i, e = { id: `pane-${i}`, type: "bloodbank.agent.tool.completed", time: iso(at), producer: "hermes-agent:director", data: { working_directory: "/repos/beta", zellij_session_name: "main", zellij_pane_id: "7" } };
+      stmt.run(e.id, "PRIVATE_REPAIR", ++sequence, e.type, e.type, null, iso(at), JSON.stringify(e));
+    }
+    s.db.exec("COMMIT");
+    const index = cachedWork(s, { untilComplete: true });
+    const answer = index.answer(REQUEST(NOW));
+    assert.equal(factsOf(answer.summary, "beta"), total);
+    assert.equal(answer.materializedRows, total, "the whole shared-pane component is in memory at once");
+    assert.ok(answer.materializedRows > WORK_BATCH_ROWS && answer.materializedRows <= MAX_COMPONENT_ROWS);
+    index.close();
+    const small = cachedWork(s, { untilComplete: true, maxRows: WORK_BATCH_ROWS });
+    assert.throws(() => small.answer(REQUEST(NOW)), /work_component_limit/, "a component over the configured bound fails, it is never truncated");
+    small.close();
+  } finally { s.close(); }
+});
