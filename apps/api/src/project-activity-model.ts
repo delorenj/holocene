@@ -748,7 +748,7 @@ export function isTimelineWindow(value: string): value is TimelineWindow {
 export type TimelineCoverage = {
   state: "observed" | "incomplete" | "unavailable";
   /** Rows the work reader held for this snapshot and its answer time in ms (HOLOC-81). */
-  reader?: { heldRows: number; ms: number };
+  reader?: { heldRows: number; materializedRows?: number; ms: number };
   intervals?: Array<{ from: string; to: string; state: "unobserved" | "observed" }>;
   retention?: Array<{ types: string[]; from: string }>;
   ignoredRoutine?: number;
@@ -849,6 +849,71 @@ export function summarizeWork(result: AttributionResult, nowMs: number): WorkSum
   }
   const { byProject: _all, ...counts } = result;
   return { ...counts, byProject };
+}
+
+/** Fold independent causal components without retaining their raw detail. The
+ * counts, actors and axis slices are exact; only marker detail is sampled. */
+export function workSummaryAccumulator(nowMs: number) {
+  const counts: Omit<WorkSummary, "byProject"> = { duplicates: 0, rejectedInvalidTime: 0, rejectedFutureTime: 0, ignoredRoutine: 0, unknownPurpose: 0, unattributed: { total: 0, sample: [] } };
+  type Slice = { kept: AttributedFact; facts: number; failed: number };
+  const projects = new Map<string, { facts: number; last: number; bases: Set<AttributedFact["basis"]>; links: Map<string, { first: number; last: number; key?: string }>; windows: Record<TimelineWindow, { total: number; detail: AttributedFact[]; slices: Map<number, Slice>; actors: Map<string, TimelineActor> }> }>();
+  return {
+    add(result: AttributionResult) {
+      for (const key of ["duplicates", "rejectedInvalidTime", "rejectedFutureTime", "ignoredRoutine", "unknownPurpose"] as const) counts[key] += result[key];
+      counts.unattributed.total += result.unattributed.total;
+      counts.unattributed.sample.push(...result.unattributed.sample.slice(0, UNATTRIBUTED_SAMPLE_CAP - counts.unattributed.sample.length));
+      for (const [id, work] of result.byProject) {
+        let p = projects.get(id);
+        if (!p) {
+          p = { facts: 0, last: 0, bases: new Set(), links: new Map(), windows: Object.fromEntries(TIMELINE_WINDOWS.map(w => [w, { total: 0, detail: [], slices: new Map(), actors: new Map() }])) as unknown as Record<TimelineWindow, { total: number; detail: AttributedFact[]; slices: Map<number, Slice>; actors: Map<string, TimelineActor> }> };
+          projects.set(id, p);
+        }
+        p.facts += work.facts.length; p.last = Math.max(p.last, work.lastWorkAtMs);
+        for (const basis of work.bases) p.bases.add(basis);
+        for (const f of work.facts) {
+          if (f.taskId && /^[a-f0-9-]{36}$/.test(f.taskId)) {
+            const link = p.links.get(f.taskId);
+            if (link) { link.first = Math.min(link.first, f.atMs); if (f.atMs >= link.last) { link.last = f.atMs; link.key = f.taskKey; } }
+            else if (p.links.size < WORK_LINK_CAP || f.atMs < Math.max(...[...p.links.values()].map(l => l.first))) {
+              p.links.set(f.taskId, { first: f.atMs, last: f.atMs, key: f.taskKey });
+              if (p.links.size > WORK_LINK_CAP) p.links.delete([...p.links].sort((a, b) => b[1].first - a[1].first || b[0].localeCompare(a[0]))[0][0]);
+            }
+          }
+          for (const w of TIMELINE_WINDOWS) {
+            if (f.atMs < nowMs - TIMELINE_WINDOW_MS[w] || f.atMs > nowMs) continue;
+            const s = p.windows[w]; s.total++;
+            if (s.total <= TIMELINE_WORK_CAP) s.detail.push(f); else s.detail = [];
+            const a = s.actors.get(f.actor) ?? { actor: f.actor, facts: 0, lastAtMs: 0 };
+            a.facts++; a.lastAtMs = Math.max(a.lastAtMs, f.atMs); s.actors.set(f.actor, a);
+            const index = Math.floor(f.atMs / (TIMELINE_WINDOW_MS[w] / (TIMELINE_WORK_CAP - 1)));
+            const slice = s.slices.get(index);
+            if (!slice) s.slices.set(index, { kept: f, facts: 1, failed: Number(f.outcome === "failed") });
+            else {
+              slice.facts++; slice.failed += Number(f.outcome === "failed");
+              // Stable across component/batch traversal; explicit failures win.
+              if ((f.outcome === "failed" && slice.kept.outcome !== "failed") ||
+                  ((f.outcome === "failed") === (slice.kept.outcome === "failed") && (f.atMs > slice.kept.atMs || (f.atMs === slice.kept.atMs && f.id > slice.kept.id)))) slice.kept = f;
+            }
+          }
+        }
+      }
+    },
+    finish(): WorkSummary {
+      const byProject = new Map<string, ProjectWork>();
+      for (const [id, p] of projects) byProject.set(id, {
+        facts: p.facts, lastWorkAtMs: p.last, bases: [...p.bases].sort(),
+        links: [...p.links].sort((a, b) => a[1].first - b[1].first || a[0].localeCompare(b[0])).map(([taskId, l]) => ({ taskId, ...(l.key ? { taskKey: l.key } : {}) })),
+        windows: Object.fromEntries(TIMELINE_WINDOWS.map(w => {
+          const s = p.windows[w], ordered = [...s.slices].sort(([a], [b]) => a - b);
+          const span = TIMELINE_WINDOW_MS[w] / (TIMELINE_WORK_CAP - 1);
+          return [w, { total: s.total, facts: s.total <= TIMELINE_WORK_CAP ? s.detail.sort((a, b) => a.atMs - b.atMs) : ordered.map(([, b]) => b.kept),
+            buckets: ordered.map(([index, b]) => ({ at: new Date(Math.max(nowMs - TIMELINE_WINDOW_MS[w], Math.ceil(index * span))).toISOString(), facts: b.facts, failed: b.failed })),
+            actors: [...s.actors.values()].sort((a, b) => b.lastAtMs - a.lastAtMs || a.actor.localeCompare(b.actor)) }];
+        })) as ProjectWork["windows"]
+      });
+      return { ...counts, byProject };
+    }
+  };
 }
 
 export function buildProjectTimeline(input: {

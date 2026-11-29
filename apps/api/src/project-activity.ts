@@ -62,7 +62,7 @@ export type EventRead = {
   /** The reader is still loading the window after a start: older facts are not read yet. */
   warming?: boolean;
   /** What the work reader held and how long its answer took (criteria 3 and 7: request cost). */
-  reader?: { heldRows: number; ms: number };
+  reader?: { heldRows: number; materializedRows?: number; ms: number };
   earliestCollectedAt?: string;
   lastEventAt?: string;
   historyGapAt?: string;
@@ -143,15 +143,15 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
 export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
     const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
-    return async (fromIso, nowMs, projects) => {
+    return Object.assign(async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
       const answer = local.answer({ fromIso, nowMs, projects });
-      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
-    };
+      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
+    }, { close: async () => local.close() });
   }
   const reader = workerWork(store.path);
   const work = async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
     const answer = await reader.request({ fromIso, nowMs, projects });
-    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
+    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
   };
   return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso), close: () => reader.close() });
 }

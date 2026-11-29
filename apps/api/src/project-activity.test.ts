@@ -449,7 +449,7 @@ function realHarness(store: EventStore, over: Partial<ProjectActivityDeps> = {})
   const deps: ProjectActivityDeps = {
     projects: async () => ({ projects: [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")] }),
     crank: async () => "[]", declaration: async () => ({ commit: "a".repeat(40) }),
-    events: storeEvents(store), now: () => clock.t, ...over
+    events: storeEvents(store), work: over.events ? undefined : storeWork(store), now: () => clock.t, ...over
   };
   const app = Fastify();
   registerProjectActivityRoutes(app, createProjectActivity(deps));
@@ -1166,7 +1166,7 @@ test("HOLOC-81: past the old 20k row cap, a project worked two days ago still ra
   const s = busyStore();
   try {
     const projects = async () => ({ projects: THREE() });
-    const capped = realHarness(s, { projects }); // the plain reader: the newest 20,000 rows only
+    const capped = realHarness(s, { projects, work: undefined }); // the plain reader: the newest 20,000 rows only
     const before = await capped.get();
     assert.equal(before.coverage.capped, true, "the fixture really exceeds the plain reader's cap");
     assert.ok(!before.projects.some((p: { id: string }) => p.id === "alpha"), "and the plain reader loses alpha");
@@ -1287,10 +1287,10 @@ test("HOLOC-81: the row bound and a failing reader are explicit, never healthy o
   try {
     const bounded = realHarness(s, { projects: async () => ({ projects: THREE() }), work: storeWork(s, { maxRows: 1_000 }) });
     const list = await bounded.get();
-    assert.equal(list.coverage.capped, true);
-    assert.match(list.coverage.detail, /row cap/);
-    assert.equal(list.sources.events.state, "stale");
-    assert.ok(!list.projects.some((p: { id: string }) => p.id === "alpha"), "the dropped oldest rows are not invented");
+    assert.equal(list.coverage.capped, false, "detail batching no longer truncates global aggregates");
+    assert.ok(list.coverage.reader.materializedRows <= 1_000);
+    assert.equal(list.projects.find((p: { id: string }) => p.id === "alpha").work.facts, 1);
+    assert.equal(list.projects.find((p: { id: string }) => p.id === "beta").work.facts, 3_000);
     await bounded.app.close();
 
     const down = realHarness(s, { work: async () => { throw new Error("Authorization: Bearer PRIVATE_SENTINEL"); } });

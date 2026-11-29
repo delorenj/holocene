@@ -70,7 +70,9 @@ export class EventStore {
       this.db.exec("ALTER TABLE checkpoints ADD COLUMN pending INTEGER");
     }
   }
-  close() { this.db.close(); }
+  private readonly closeListeners = new Set<() => void>();
+  onClose(listener: () => void) { this.closeListeners.add(listener); return () => this.closeListeners.delete(listener); }
+  close() { for (const listener of this.closeListeners) listener(); this.closeListeners.clear(); this.db.close(); }
   meta(key: string): string | null {
     return (this.db.prepare("SELECT value FROM metadata WHERE key=?").get(key)?.value as string | undefined) ?? null;
   }
