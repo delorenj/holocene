@@ -23,7 +23,50 @@ run = "'{{config_root}}/.mise/scripts/link-agentfiles.sh' '{{config_root}}'"
 
 
 [tasks."deploy"]
-description = "Build and redeploy everything: API (systemd holocene-api) then web (holocene-web container)"
+description = "Deploy Holocene Auto through mobile-deploy-hub; dry run by default, --dry-run false for a real version"
+usage = '''
+flag "--dry-run <dry_run>" default="true"
+flag "--bump <bump>" default=""
+flag "--platform <platform>" default="both"
+flag "--testflight <testflight>" default="false"
+flag "--play <play>" default="false"
+flag "--dry-handoff <dry_handoff>" default="false"
+flag "--metered <metered>" default="auto"
+'''
+run = '''
+set -eu
+ref="$(sed -n 's#^ *uses: delorenj/mobile-deploy-hub/\.github/workflows/mobile-deploy\.yml@\([A-Za-z0-9._/-]*\)$#\1#p' .github/workflows/deploy.yml)"
+[ -n "$ref" ] || { echo "deploy: .github/workflows/deploy.yml has no mobile-deploy-hub uses: line" >&2; exit 1; }
+tool="$(mktemp -d)"
+trap 'rm -rf "$tool"' EXIT
+gh api -H 'Accept: application/vnd.github.raw' "repos/delorenj/mobile-deploy-hub/contents/tools/deploy.mjs?ref=$ref" > "$tool/deploy.mjs"
+node "$tool/deploy.mjs" --dry-run "$usage_dry_run" --bump "$usage_bump" --platform "$usage_platform" --testflight "$usage_testflight" --play "$usage_play" --dry-handoff "$usage_dry_handoff" --metered "$usage_metered" --hub-ref "$ref"
+'''
+
+# The ship task of delorenj/mobile-deploy-hub (templates/mise-ship.toml). Copy this block into the app's mise.toml next
+# to the `deploy` task; only comment lines may differ (hub conformance compares the task's text). It fetches the hub's
+# tools/deploy.mjs at the ref .github/workflows/deploy.yml pins, exactly as `deploy` does, and runs `ship`: it finishes a
+# red last real run first (rerun, same version), else a dry run, then the real run on the same commit, then the
+# completion verdict. One line ends it: SHIP_COMPLETE (0), SHIP_INCOMPLETE with what is owed and the command (4),
+# SHIP_RED (1), SHIP_UNKNOWN (3), SHIP_BLOCKED or SHIP_BUSY (5). It never narrows and never turns TestFlight off.
+[tasks."ship"]
+description = "Ship a new version to every required target through mobile-deploy-hub (dry run, real run on the same commit, completion verdict); exits 0 only when shipped"
+usage = '''
+flag "--bump <bump>" default=""
+flag "--metered <metered>" default="auto"
+flag "--abandon <abandon>" default=""
+'''
+run = '''
+ref="$(sed -n 's#^ *uses: delorenj/mobile-deploy-hub/\.github/workflows/mobile-deploy\.yml@\([A-Za-z0-9._/-]*\)$#\1#p' .github/workflows/deploy.yml)"
+[ -n "$ref" ] || { echo "ship: .github/workflows/deploy.yml has no mobile-deploy-hub uses: line" >&2; exit 1; }
+tool="$(mktemp -d)"
+trap 'rm -rf "$tool"' EXIT
+gh api -H 'Accept: application/vnd.github.raw' "repos/delorenj/mobile-deploy-hub/contents/tools/deploy.mjs?ref=$ref" > "$tool/deploy.mjs"
+node "$tool/deploy.mjs" ship --bump "$usage_bump" --metered "$usage_metered" --abandon "$usage_abandon" --hub-ref "$ref"
+'''
+
+[tasks."deploy:web-api"]
+description = "Build and redeploy web/API only: API systemd service then holocene-web container (not a mobile release)"
 run = "'{{config_root}}/.mise/scripts/deploy.sh' all"
 
 [tasks."deploy:api"]
@@ -70,10 +113,17 @@ description = "Test Android tooling, lint and build the isolated AAOS fixture ex
 dir = "{{config_root}}/apps/auto"
 run = ["/usr/bin/python3 -B -m unittest discover -s tools/tests -v", "./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain"]
 
+[tasks."auto:hub-apk"]
+description = "Build and verify a vault-signed release APK only; no bump, tag, publish or install"
+run = "/usr/bin/python3 -B '{{config_root}}/apps/auto/tools/build_hub_apk.py'"
+
+[tasks."auto:hub-check"]
+description = "Test Auto hub version, caller, routing and signing adapter without secrets or live devices"
+run = "/usr/bin/python3 -B -m unittest discover -s apps/auto/tools/tests -p test_hub_adoption.py -v"
+
 [tasks."auto:release-bundle"]
-description = "Resolve vault signing and build the signed Android Automotive OS AAB"
-dir = "{{config_root}}/apps/auto"
-run = "tools/build_release_bundle.sh"
+description = "Retired Auto AAB path; refuses with mobile-deploy-hub guidance"
+run = "'{{config_root}}/apps/auto/tools/build_release_bundle.sh'"
 
 [tasks."auto:tool-tests"]
 description = "Test image recovery, SDK license parsing and Gradle integrity without modifying the host SDK"

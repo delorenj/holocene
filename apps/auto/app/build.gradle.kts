@@ -25,7 +25,8 @@ android {
         minSdk = 32
         targetSdk = 35
         versionCode = 13
-        versionName = "0.2.11-internal"
+        // HOLOC-82 adoption normalizes the suffix explicitly; no numeric version/code bump.
+        versionName = "0.2.11"
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }
     signingConfigs {
@@ -73,7 +74,7 @@ val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
         if (missing.isNotEmpty()) {
             throw GradleException(
                 "Release signing is incomplete. Missing: ${missing.joinToString(", ")}. " +
-                    "Run apps/auto/tools/build_release_bundle.sh or provide all four environment values.",
+                    "Run mise run auto:hub-apk from the repository root.",
             )
         }
         val keystore = File(releaseKeystorePath.get())
