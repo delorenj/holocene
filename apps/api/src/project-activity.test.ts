@@ -1119,3 +1119,14 @@ for (const [purpose, scheduled, missing] of [
     }
   } finally { await h.app.close(); s.close(); }
 });
+
+test("live: an event collected while the source reads were in flight is fresh, not a future time", async () => {
+  const h = setup({ lastEventAt: new Date(T0 + 1500).toISOString() });
+  const events = h.deps.events;
+  h.deps.events = (after, limit) => { h.clock.t = T0 + 2000; return { ...events(after, limit), collection: { state: "live", pending: 0, catching_up: false } }; };
+  const body = await h.get("/api/modules/project-activity");
+  assert.equal(body.sources.events.state, "ok");
+  assert.equal(body.sources.events.snapshotAt, new Date(T0 + 1500).toISOString());
+  assert.equal(body.sources.events.ageSeconds, 0);
+  await h.app.close();
+});

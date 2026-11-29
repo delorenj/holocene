@@ -252,13 +252,16 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       if (p.lastCheckAt && "reject" in validFactTime(p.lastCheckAt, now)) delete p.lastCheckAt;
     }
     const coverage = coverageOf(read, attribution, now, fromIso, down);
-    const time = validFactTime(read.lastEventAt, now);
-    const fresh = "ms" in time && now - time.ms <= SOURCE_STALE_MS;
+    // `now` was taken before the registry and Crank reads; on a busy bus the newest event is
+    // collected after it, so judge freshness against the time the event read finished.
+    const readNow = Math.max(now, deps.now());
+    const time = validFactTime(read.lastEventAt, readNow);
+    const fresh = "ms" in time && readNow - time.ms <= SOURCE_STALE_MS;
     const observed = read.collection?.state === "live" && !read.collection.catching_up && read.collection.pending === 0 && fresh;
     const events: SourceView = {
       state: down ? "down" : observed && !read.historyGapAt && !read.capped ? "ok" : "stale",
       detail: down ?? (observed ? coverage.detail : "Event observation is absent, stale, disconnected or catching up."),
-      ...("ms" in time ? { snapshotAt: read.lastEventAt, ageSeconds: Math.max(0, Math.floor((now - time.ms) / 1000)) } : {})
+      ...("ms" in time ? { snapshotAt: read.lastEventAt, ageSeconds: Math.max(0, Math.floor((readNow - time.ms) / 1000)) } : {})
     };
     const sources: ProjectSources = { registry: reg.source, crank: cr.source, events };
     return { now, fromIso, reg, attribution, presence, coverage, sources };
