@@ -30,6 +30,21 @@ object AgentPadPolicy {
     const val URL = "https://agent-pad.delo.sh/"
     private const val HOST = "agent-pad.delo.sh"
 
+    /** The Wingman surface of the pad app: the same origin, selected by one `?surface=` parameter. */
+    const val SURFACE_WINGMAN = "wingman"
+
+    /**
+     * The pad URL for a surface ([surface] "" is the pad itself): the surface rides as one `?surface=`
+     * query parameter on the production URL or the validated dev URL. The query belongs to the surface
+     * selector, so an existing one is replaced, never stacked ([devPadUrlOrNull] already rejects a dev
+     * URL with a query, so in practice there is never one).
+     */
+    fun padUrl(devUrl: String?, surface: String): String {
+        val base = devUrl ?: URL
+        if (surface.isEmpty()) return base
+        return "${base.substringBefore('?')}?surface=$surface"
+    }
+
     private val DEV_URL = Regex("""^http://(localhost|127\.0\.0\.1):([0-9]{1,5})/?$""")
 
     /**
@@ -194,6 +209,10 @@ class AgentPadHost(
     /** Whether local TTS feedback (the heard echo) may speak right now; the host's spoken-feedback rule. */
     var echoAllowed: () -> Boolean = { true }
     private val state = PadState()
+    /** Which surface of the pad app the WebView shows ("" the pad itself, [AgentPadPolicy.SURFACE_WINGMAN]). */
+    private var surface = ""
+    /** A mic permission grant the Wingman capture asked for, consumed once by the result. */
+    private var focusPending = false
     init {
         speech.onReplyPhase = { id, phase, detail -> js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'$phase',${org.json.JSONObject.quote(detail)})") }
         speech.onDecision = { json -> js("window.__hnSpeech&&window.__hnSpeech($json)") }
@@ -203,6 +222,26 @@ class AgentPadHost(
         rec.onAutoStopped = { activity.runOnUiThread { finishNative() } }
         // Live input level for the page's meter: 0..1 about every 100 ms while a note is being recorded.
         rec.onLevel = { level -> js(String.format(java.util.Locale.ROOT, "window.__hnLevel&&window.__hnLevel(%.3f)", level)) }
+    }
+    /**
+     * The Wingman surface's spoken capture (?surface=wingman; HoloceneNative.captureFocus). It runs on
+     * the app's one speech path ([speech]): armed like a pad note, so a recorder and a player never
+     * overlap. Its transcript goes to window.__hnWingmanCapture as editable text; a refusal or cancel
+     * delivers nothing and the surface's typed fallback serves.
+     */
+    private val capture = FocusCapture(activity.applicationContext, speech) { text ->
+        js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
+    }
+
+    /**
+     * Switch the pad surface ([AgentPadPolicy.SURFACE_WINGMAN] for the Wingman tab, "" for the pad
+     * itself). A live page is torn down and rebuilt by the next [show] on the new URL: same WebView,
+     * same lifecycle, never a second one.
+     */
+    fun setSurface(next: String) {
+        if (next == surface) return
+        surface = next
+        if (!state.needsWebView()) teardown()
     }
 
     fun show() {
@@ -221,7 +260,7 @@ class AgentPadHost(
         container.removeAllViews()
         container.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         visible = true
-        view.loadUrl(devUrl ?: AgentPadPolicy.URL)
+        view.loadUrl(AgentPadPolicy.padUrl(devUrl, surface))
     }
 
     fun message(text: String, retry: Boolean) {
@@ -251,6 +290,8 @@ class AgentPadHost(
 
     fun teardown() {
         visible = false
+        focusPending = false
+        capture.cancel("teardown")
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -291,6 +332,7 @@ class AgentPadHost(
     fun onPause() {
         val view = web ?: return
         visible = false
+        capture.cancel("pause")
         digestBridge.interrupt()
         speech.stopSummary()
         when (state.pauseAction(recorder.active)) {
@@ -317,6 +359,14 @@ class AgentPadHost(
     }
 
     fun onPermissionsResult(requestCode: Int, grants: IntArray) {
+        if (requestCode == REQUEST_FOCUS_MIC) {
+            val ok = grants.isNotEmpty() && grants[0] == PackageManager.PERMISSION_GRANTED
+            // Only the capture that asked (page still on screen) may start; a stale grant is dropped.
+            val wanted = focusPending
+            focusPending = false
+            if (ok && wanted && web != null) capture.start()
+            return
+        }
         if (requestCode == REQUEST_NATIVE_MIC) {
             val ok = grants.isNotEmpty() && grants[0] == PackageManager.PERMISSION_GRANTED
             // Only the page that asked (still on screen) gets an answer; a stale result is dropped.
@@ -349,6 +399,8 @@ class AgentPadHost(
         if (next != hostJson) { digestBridge.interrupt(); speech.stopSummary() }
         hostJson = next
         driving = mode == PadMode.DRIVING
+        // A restricted host silences the mic: a spoken capture in flight is cancelled, undelivered.
+        if (driving) capture.cancel("driving")
         pushHost()
     }
 
@@ -389,6 +441,8 @@ class AgentPadHost(
         @JavascriptInterface fun startFor(name: String) {
             activity.runOnUiThread {
                 if (web == null) return@runOnUiThread
+                // A pad note takes the mic: a Wingman capture in flight ends first, undelivered.
+                capture.cancel("recording")
                 digestBridge.interrupt()
                 speech.stopSummary()
                 if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -411,6 +465,29 @@ class AgentPadHost(
 
         @JavascriptInterface fun stop() {
             activity.runOnUiThread { finishNative() }
+        }
+
+        /**
+         * The Wingman surface's Record button (?surface=wingman): one bounded spoken capture through the
+         * app's single speech path ([FocusCapture]); the transcript comes back as editable text on
+         * window.__hnWingmanCapture. A busy mic (a pad note arming/recording, a capture in flight)
+         * refuses outright instead of queueing; no recognition provider, or no mic permission while
+         * driving, also delivers nothing - the surface's typed fallback serves in every refusal. Never
+         * records in the background: pause, teardown, tab switch and driving all cancel it.
+         */
+        @JavascriptInterface fun captureFocus() {
+            activity.runOnUiThread {
+                if (web == null || capture.active) return@runOnUiThread
+                digestBridge.interrupt()
+                speech.stopSummary()
+                if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    capture.start()
+                } else if (!driving) {
+                    // A permission dialog is a setup flow: asked only while parked, like the pad's mic.
+                    focusPending = true
+                    activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOCUS_MIC)
+                }
+            }
         }
 
         /**
@@ -597,6 +674,7 @@ class AgentPadHost(
     companion object {
         const val REQUEST_AUDIO = 2
         const val REQUEST_NATIVE_MIC = 3
+        const val REQUEST_FOCUS_MIC = 5
         private const val TAG = "HoloceneAgentPad"
     }
 }
