@@ -352,9 +352,9 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   // Run segmentation, turn boundaries and child inheritance follow processing
   // order, so an unclosed run would leak across the next turn and let a later
   // routine turn rewrite earlier work. Restore the explicit scalar cause chain
-  // inside each equal-time group; cross-time causes already sort first and
-  // cycles/unknown causes keep the deterministic id fallback. This is
-  // producer-agnostic: only observed causation ids create edges.
+  // inside each equal-time group; cross-time causes already sort first. Cycles
+  // keep the deterministic fallback only for their unresolved component. These
+  // ranks order processing, not purpose/run membership (resolved below).
   for (let start = 0; start < ordered.length;) {
     let end = start + 1;
     while (end < ordered.length && ordered[end].ms === ordered[start].ms) end++;
@@ -387,10 +387,10 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
             ready.splice(slot, 0, next);
           }
         }
-        if (rank.size === group.length) {
-          group.sort((a, b) => rank.get(a.fact.id)! - rank.get(b.fact.id)!);
-          ordered.splice(start, group.length, ...group);
-        }
+        // A cyclic component must not discard valid ranks in another session.
+        // Leave only the unresolved remainder in deterministic id order.
+        group.sort((a, b) => (rank.get(a.fact.id) ?? Infinity) - (rank.get(b.fact.id) ?? Infinity) || a.fact.id.localeCompare(b.fact.id));
+        ordered.splice(start, group.length, ...group);
       }
     }
     start = end;
@@ -400,22 +400,83 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (unattributed.sample.length < UNATTRIBUTED_SAMPLE_CAP) unattributed.sample.push({ actor: actorOf(f), reason, at: f.at });
   };
 
-  // Native turn/tool ids are repeatable. Only a proven turn episode supplies
-  // their run scope; every explicit start is a new immutable boundary even when
-  // a producer reuses the turn id. Missing turn evidence supplies no tool join.
+  // Native ids repeat, and a topological traversal is not episode membership:
+  // a delayed/forked tool may still belong to an already completed turn. Resolve
+  // same-scope cause/turn evidence before considering chronological continuity.
   const byId = new Map(ordered.map((item) => [item.fact.id, item]));
+  const startsByTurn = new Map<string, typeof ordered>();
+  const turnKey = (f: WorkFact) => JSON.stringify([nativeScope(f), f.turnId]);
+  for (const item of ordered) {
+    if (nativeScope(item.fact) && item.fact.type.endsWith("turn.started") && item.fact.turnId) {
+      const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
+      starts.push(item); startsByTurn.set(key, starts);
+    }
+  }
+  type Run = { key?: string; uncertain?: boolean };
   const runs = new Map<string, string>();
-  const activeRuns = new Map<string, { key: string; turnId?: string }>();
-  for (const { fact: f } of ordered) {
+  const runEvidence = new Map<string, Run>();
+  const resolvingRun = new Set<string>();
+  const turnStart = (f: WorkFact, ms: number): Run => {
+    const starts = startsByTurn.get(turnKey(f)) ?? [];
+    let lo = 0, hi = starts.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (starts[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+    const latest = starts[lo - 1];
+    if (!latest || ms - latest.ms > 2 * 60 * 60 * 1000) return {};
+    return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: true } : { key: `e:${latest.fact.id}` };
+  };
+  const resolveRun = (f: WorkFact, ms: number, depth = 0): Run => {
+    const cached = runEvidence.get(f.id); if (cached) return cached;
+    if (f.type.endsWith("turn.started")) return { key: `e:${f.id}` };
+    if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: true };
+    resolvingRun.add(f.id);
+    let result: Run = {};
+    const scope = nativeScope(f);
+    const explicitTurn = scope && f.turnId ? turnStart(f, ms) : {};
+    const cause = f.causationId ? byId.get(f.causationId) : undefined;
+    if (f.causationId && (!cause || cause.ms > ms)) result = { uncertain: true };
+    else if (cause && scope && scope === nativeScope(cause.fact)) result = resolveRun(cause.fact, cause.ms, depth + 1);
+    // A reused native turn id does not override a precise cause to an older
+    // episode. A contradictory explicit turn, however, cannot become its peer.
+    if (result.key) {
+      const root = byId.get(result.key.slice(2))?.fact;
+      if (f.turnId && root?.turnId && f.turnId !== root.turnId) result = { uncertain: true };
+    } else if (explicitTurn.key) result = explicitTurn;
+    else if (explicitTurn.uncertain) result = explicitTurn;
+    resolvingRun.delete(f.id);
+    runEvidence.set(f.id, result);
+    return result;
+  };
+  for (const { fact: f, ms } of ordered) {
+    const scope = nativeScope(f);
+    if (!scope || f.type.includes(".session.")) continue;
+    const run = resolveRun(f, ms);
+    if (run.key) runs.set(f.id, run.key);
+  }
+  // Retain compatibility for producers with no cause scalar at all. Only an
+  // unclosed observed turn may supply continuity; an explicit absent/invalid
+  // cause must never borrow the currently active WORK episode.
+  const startsAtTime = new Map<string, number>();
+  const closesAt = new Map<string, number>();
+  for (const { fact: f, ms } of ordered) {
+    if (f.type.endsWith("turn.started")) {
+      const key = JSON.stringify([nativeScope(f), ms]); startsAtTime.set(key, (startsAtTime.get(key) ?? 0) + 1);
+    }
+    const run = runs.get(f.id);
+    if (run && f.type.endsWith("turn.completed")) closesAt.set(run, Math.min(closesAt.get(run) ?? Infinity, ms));
+  }
+  const activeRuns = new Map<string, string>();
+  for (const { fact: f, ms } of ordered) {
     const scope = nativeScope(f);
     if (!scope) continue;
-    const node = `e:${f.id}`;
     if (f.type.includes(".session.")) { activeRuns.delete(scope); continue; }
-    if (f.type.endsWith("turn.started")) activeRuns.set(scope, { key: node, turnId: f.turnId });
-    const active = activeRuns.get(scope);
-    const compatible = active && (!f.turnId || !active.turnId || f.turnId === active.turnId);
-    if (compatible) runs.set(f.id, active.key);
-    if (f.type.endsWith("turn.completed") && compatible) activeRuns.delete(scope);
+    const own = runs.get(f.id);
+    if (f.type.endsWith("turn.started")) activeRuns.set(scope, `e:${f.id}`);
+    else if (!f.causationId && !own && !runEvidence.get(f.id)?.uncertain && !f.turnId) {
+      const active = activeRuns.get(scope), start = active ? byId.get(active.slice(2)) : undefined;
+      if ((startsAtTime.get(JSON.stringify([scope, ms])) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
+      else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms < (closesAt.get(active) ?? Infinity)) runs.set(f.id, active);
+    }
+    if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }
   const exactKeys = (f: WorkFact): string[] => {
     const run = runs.get(f.id), scope = nativeScope(f);
@@ -444,7 +505,8 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     // Native hook cause chains follow session order, not purpose. A known new
     // turn cuts that continuity; independently proven invocation edges remain.
     const followsPriorTurn = f.type.endsWith("turn.started") && cause && nativeScope(f) === nativeScope(cause.fact) && runs.get(f.id) !== runs.get(cause.fact.id);
-    if (cause && cause.ms <= ms && !followsPriorTurn) edge(`e:${cause.fact.id}`, node);
+    const uncertainRun = runEvidence.get(f.id)?.uncertain;
+    if (cause && cause.ms <= ms && !followsPriorTurn && !uncertainRun) edge(`e:${cause.fact.id}`, node);
     masks.set(node, (f.routine ? ROUTINE : 0) | (f.workPurpose ? WORK : 0) | (f.scheduled ? SCHEDULED : 0) | (f.noReply ? SILENT : 0));
     if (f.type.endsWith("invocation.started") && f.childSessionId && f.invocationId === f.childSessionId) {
       const starts = childStarts.get(f.childSessionId) ?? []; starts.push({ id: f.id, ms }); childStarts.set(f.childSessionId, starts);
@@ -474,6 +536,9 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const mask = masks.get(`e:${f.id}`) ?? 0;
     if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";
     if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
+    const cause = f.causationId ? byId.get(f.causationId) : undefined;
+    if (!(mask & WORK) && (runEvidence.get(f.id)?.uncertain ||
+        (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) return "unknown";
     return "work";
   };
 

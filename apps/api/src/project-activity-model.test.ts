@@ -547,6 +547,45 @@ test("equal-time fallback: groups without proven causes keep deterministic id or
   assert.deepEqual(reversed.byProject.get("alpha")!.facts, forward.byProject.get("alpha")!.facts, "input order cannot change the outcome");
 });
 
+test("causal membership: late terminal closes its own reused-turn episode, not the active monitor", () => {
+  const scope = { correlationId: "overlap", producer: "hermes-agent:director", nativeSessionId: "raw", threadId: "raw" };
+  const result = attributeWorkFacts([
+    fact({ ...scope, id: "work-start", type: "bloodbank.conversation.turn.started", turnId: "reused", cwd: "/repos/alpha", workPurpose: true }),
+    fact({ ...scope, id: "monitor", type: "bloodbank.conversation.turn.started", turnId: "reused", routine: true, cwd: "/repos/alpha", causationId: "work-start", at: "2026-11-28T10:01:00Z" }),
+    fact({ ...scope, id: "late-end", turnId: "reused", cwd: "/repos/alpha", causationId: "work-start", at: "2026-11-28T10:02:00Z" }),
+    fact({ ...scope, id: "monitor-tool", type: "bloodbank.agent.tool.completed", invocationId: "raw", cwd: "/repos/alpha", at: "2026-11-28T10:03:00Z" })
+  ].reverse(), [project("alpha", "/repos/alpha")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id).sort(), ["late-end", "work-start"]);
+  assert.equal(result.ignoredRoutine, 2);
+});
+
+test("causal membership: explicit missing, future and cyclic causes never borrow the active work run", () => {
+  const scope = { correlationId: "partial", producer: "hermes-agent:director" };
+  const result = attributeWorkFacts([
+    fact({ ...scope, id: "start", type: "bloodbank.conversation.turn.started", turnId: "work", cwd: "/repos/alpha", workPurpose: true }),
+    fact({ ...scope, id: "missing", type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", causationId: "not-retained", at: "2026-11-28T10:01:00Z" }),
+    fact({ ...scope, id: "future-cause", type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", causationId: "later", at: "2026-11-28T10:01:00Z" }),
+    fact({ ...scope, id: "later", cwd: "/repos/alpha", workPurpose: true, at: "2026-11-28T10:02:00Z" }),
+    fact({ ...scope, id: "cycle-a", type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", causationId: "cycle-b", at: "2026-11-28T10:03:00Z" }),
+    fact({ ...scope, id: "cycle-b", type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", causationId: "cycle-a", at: "2026-11-28T10:03:00Z" }),
+    fact({ ...scope, id: "own-positive", type: "bloodbank.agent.tool.completed", cwd: "/repos/beta", causationId: "absent", scheduled: true, workPurpose: true, at: "2026-11-28T10:04:00Z" })
+  ], [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["start", "later"]);
+  assert.deepEqual(result.byProject.get("beta")!.facts.map((f) => f.id), ["own-positive"], "own purpose/path remains usable independently of a missing cause");
+  assert.equal(result.unknownPurpose, 4);
+});
+
+test("causal membership: contradictory native turn and observed cause is unknown, not a routine/work bridge", () => {
+  const scope = { correlationId: "conflicting-turns", producer: "hermes-agent:director" };
+  const result = attributeWorkFacts([
+    fact({ ...scope, id: "work", type: "bloodbank.conversation.turn.started", turnId: "work", workPurpose: true, cwd: "/repos/alpha" }),
+    fact({ ...scope, id: "monitor", type: "bloodbank.conversation.turn.started", turnId: "check", routine: true, cwd: "/repos/alpha", at: "2026-11-28T10:01:00Z" }),
+    fact({ ...scope, id: "conflict", type: "bloodbank.agent.tool.completed", turnId: "check", causationId: "work", cwd: "/repos/alpha", at: "2026-11-28T10:02:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["work"]);
+  assert.equal(result.ignoredRoutine, 1); assert.equal(result.unknownPurpose, 1);
+});
+
 test("unknown repeated native tool ids remain non-unique even with a native turn scalar but no start", () => {
   const result = attributeWorkFacts([
     fact({ id: "work", correlationId: "same", turnId: "repeatable", toolId: "same", cwd: "/repos/alpha" }),

@@ -884,3 +884,117 @@ for (const [name, native, correlation, callId] of [
     assert.ok(!JSON.stringify([afterList, after]).includes("/repos/alpha"));
   } finally { await h.app.close(); s.close(); }
 });
+
+const canonicalWork = (facts: Array<{ id: string }>) => [...facts].sort((a, b) => a.id.localeCompare(b.id));
+type EpisodeEnvelope = { id: string; type: string; time: string; causationid?: string; correlationid: string; data: Record<string, unknown> };
+
+// Owner-helper scalar shape, including the legal tool/terminal fork produced
+// when both hook snapshots observe the same start. Neither tool has a turn id.
+function forkedNativeFacts(): EpisodeEnvelope[] {
+  const events: EpisodeEnvelope[] = nativeEqualTimeFacts("fork-native", "fork-correlation", "repeated-call");
+  const ids = ["f0000000-0000-4000-8000-000000000001", "ff000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000003", "20000000-0000-4000-8000-000000000004", "30000000-0000-4000-8000-000000000005", "fff00000-0000-4000-8000-000000000006"];
+  events.forEach((e, i) => { e.id = ids[i]; e.time = "2026-11-28T11:00:00.000Z"; });
+  events[1].causationid = ids[0]; events[1].data.outcome = "failed";
+  events[2].causationid = ids[0]; // sibling, not tool -> terminal
+  events[3].causationid = ids[2]; events[4].causationid = ids[3]; events[5].causationid = ids[4];
+  return events;
+}
+
+for (const variant of ["fork", "tool-only-anchor", "delayed-tool", "late-old-terminal"] as const) {
+  for (const reverse of [false, true]) test(`real store/GET causal membership: ${variant}, reverse=${reverse}, retained failed work after cache expiry`, async () => {
+    const events = forkedNativeFacts();
+    if (variant === "tool-only-anchor") events.forEach((e, i) => {
+      if (i !== 1) { e.data.working_directory = "/unbound/scratch"; (e.data.payload as Record<string, unknown>).cwd = "/unbound/scratch"; }
+    });
+    if (variant === "delayed-tool") {
+      events[1].time = "2026-11-28T11:05:00.000Z";
+      events.slice(3).forEach((e) => { e.time = events[1].time; });
+    }
+    // A terminal from an older run arrives while a new run with the same native
+    // turn id is active. It must not close the new run or change either purpose.
+    if (variant === "late-old-terminal") {
+      events[2].time = "2026-11-28T11:02:00.000Z";
+      events[3].time = "2026-11-28T11:01:00.000Z"; events[3].causationid = events[0].id;
+      events[3].data.turn_id = events[0].data.turn_id;
+      events[4].time = "2026-11-28T11:03:00.000Z"; delete events[4].causationid;
+      events[5].time = "2026-11-28T11:04:00.000Z"; events[5].data.turn_id = events[0].data.turn_id;
+    }
+    const s = new EventStore(":memory:"), h = realHarness(s);
+    const ingest = (xs: EpisodeEnvelope[]) => (reverse ? [...xs].reverse() : xs).forEach((e) => seed(s, e, "2026-11-28T11:59:00Z"));
+    try {
+      ingest(events.slice(0, 3));
+      const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+      const expectedIds = (variant === "tool-only-anchor" ? [events[1].id] : events.slice(0, 3).map((e) => e.id)).sort();
+      assert.deepEqual(before.work.map((f: { id: string }) => f.id).sort(), expectedIds);
+      assert.equal(before.work.find((f: { id: string }) => f.id === events[1].id).outcome, "failed");
+      assert.equal(before.lastWorkAt, variant === "delayed-tool" ? "2026-11-28T11:05:00.000Z" : variant === "late-old-terminal" ? "2026-11-28T11:02:00.000Z" : "2026-11-28T11:00:00.000Z");
+      ingest(events.slice(3));
+      assert.deepEqual(await h.get("/api/modules/project-activity/alpha/timeline"), before, "unexpired cache");
+      h.clock.t += 6000;
+      const afterList = await h.get(), after = await h.get("/api/modules/project-activity/alpha/timeline");
+      assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work), "immutable fact objects by identity, not arbitrary equal-time order");
+      assert.equal(after.lastWorkAt, before.lastWorkAt);
+      assert.equal(afterList.projects[0].id, "alpha");
+      assert.equal(afterList.projects[0].lastWorkAt, beforeList.projects[0].lastWorkAt);
+      assert.equal(afterList.coverage.ignoredRoutine, 3);
+      assert.equal(afterList.coverage.unknownPurpose, 0);
+    } finally { await h.app.close(); s.close(); }
+  });
+}
+
+for (const reverse of [false, true]) test(`real store/GET unrelated late cycles isolate their component, reverse=${reverse}`, async () => {
+  const events = nativeEqualTimeFacts("isolated", "isolated-correlation", "repeat");
+  const s = new EventStore(":memory:"), h = realHarness(s);
+  const ingest = (xs: Array<Record<string, unknown>>) => (reverse ? [...xs].reverse() : xs).forEach((e) => seed(s, e, "2026-11-28T11:59:00Z"));
+  try {
+    ingest(events);
+    const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.equal(before.work.length, 3);
+    const cycles = ["2026-11-28T11:00:00Z", "2026-11-28T11:05:00Z"].flatMap((time, t) => [0, 1].map((n) => ({
+      id: `cycle-${t}-${n}`, type: "bloodbank.agent.tool.completed", time,
+      producer: "hermes-agent:unrelated", correlationid: "unrelated", causationid: `cycle-${t}-${1 - n}`,
+      data: { invocation_id: "other-native", working_directory: "/repos/beta", payload: { session_id: "other-native" } }
+    })));
+    ingest(cycles);
+    assert.deepEqual(await h.get("/api/modules/project-activity/alpha/timeline"), before);
+    h.clock.t += 6000;
+    const after = await h.get("/api/modules/project-activity/alpha/timeline"), list = await h.get();
+    assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work));
+    assert.equal(after.lastWorkAt, before.lastWorkAt);
+    assert.deepEqual(list.projects, beforeList.projects, "cycles in another project cannot add work or remove Recent rows");
+    assert.equal(list.coverage.ignoredRoutine, 3);
+    assert.equal(list.coverage.unknownPurpose, 4, "cyclic purpose evidence is explicitly unknown");
+  } finally { await h.app.close(); s.close(); }
+});
+
+for (const [purpose, scheduled, missing] of [
+  ["monitoring", false, true], ["monitoring", true, true], ["ticket-delegation", true, false], [undefined, true, false]
+] as const) test(`real store/GET partial cause no-op vs scheduled work: purpose=${purpose}, cron=${scheduled}, missing=${missing}`, async () => {
+  const events: EpisodeEnvelope[] = nativeEqualTimeFacts("partial-native", "partial-correlation", "reused");
+  events.slice(3).forEach((e) => {
+    const payload = e.data.payload as Record<string, unknown>;
+    if (scheduled) payload.platform = "cron";
+    if (e.type.endsWith("turn.started")) {
+      if (purpose) payload.purpose = purpose; else delete payload.purpose;
+    }
+    if (missing) e.causationid = `absent-${e.id}`;
+  });
+  const s = new EventStore(":memory:"), h = realHarness(s);
+  try {
+    events.slice(0, 3).forEach((e) => seed(s, e));
+    const before = await h.get("/api/modules/project-activity/alpha/timeline");
+    events.slice(3).reverse().forEach((e) => seed(s, e)); h.clock.t += 6000;
+    const after = await h.get("/api/modules/project-activity/alpha/timeline"), list = await h.get();
+    if (purpose === "ticket-delegation") {
+      assert.equal(after.work.length, 6, "positive structured purpose counts even scheduled NO_REPLY work");
+      assert.equal(after.lastWorkAt, "2026-11-28T11:05:00.000Z");
+      assert.equal(list.coverage.unknownPurpose, 0); assert.equal(list.coverage.ignoredRoutine, 0);
+    } else {
+      assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work), "no-op tool with absent cause must not borrow prior WORK");
+      assert.equal(after.lastWorkAt, before.lastWorkAt);
+      assert.equal(list.projects[0].lastWorkAt, before.lastWorkAt);
+      assert.equal(list.coverage.ignoredRoutine + list.coverage.unknownPurpose, 3);
+      if (missing) assert.ok(list.coverage.unknownPurpose >= 1, "missing tool purpose is unknown, not invented work");
+    }
+  } finally { await h.app.close(); s.close(); }
+});
