@@ -73,4 +73,4 @@ The original candidate passed `test_pad_digest test_converse_pipeline` (72/72). 
 
 ## Parent-owned gates after independent review
 
-Commit/merge/push the exact reviewed candidate, then use existing `mise run deploy` / `deploy:api` / `deploy:web`; Pad through `mise run pad:build`. Auto ships only via mobile-deploy-hub (`mise run deploy`), never a hand-installed release. Verify public rendered UI and approved native host after deployment. This candidate's browser/loopback/native-unit fixtures do not claim live acoustic or device-adoption proof. Live private reads remain disabled even after deployment until HOLOC-73 is answered.
+Commit/merge/push the exact reviewed candidate, then use existing `mise run deploy:web-api` / `deploy:api` / `deploy:web`; Pad through `mise run pad:build`. Auto ships only via mobile-deploy-hub (`mise run deploy`), never a hand-installed release. Verify public rendered UI and approved native host after deployment. This candidate's browser/loopback/native-unit fixtures do not claim live acoustic or device-adoption proof. Live private reads remain disabled even after deployment until HOLOC-73 is answered.
