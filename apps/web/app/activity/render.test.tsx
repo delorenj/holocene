@@ -55,3 +55,12 @@ test("unmeasured coincident timeline renders one failure-aware cluster, never oc
   assert.equal((html.match(/<button/g) ?? []).length, 1);
   for (let i = 0; i < 4; i++) assert.match(html, new RegExp(`coincident-${i}`));
 });
+
+test("HOLOC-81: a sampled timeline counts each shown fact for its whole slice", () => {
+  const at = "2026-11-28T11:00:00Z";
+  const timeline = { axis: { from: "2026-11-28T00:00:00Z", to: "2026-11-28T12:00:00Z" }, coverage: { state: "incomplete", capped: false, queriedFrom: at }, workCapped: true,
+    work: Array.from({ length: 2 }, (_, i) => ({ id: `slice-${i}`, at, outcome: i === 0 ? "failed" : "completed", kind: "tool", actor: "director", type: "bloodbank.agent.tool.completed", basis: "path", represents: { facts: 40, failed: i === 0 ? 30 : 0 } })) } as Timeline;
+  const html = render(TimelineMarkers, { timeline, onSelect: () => {} });
+  assert.match(html, /80 work facts, 30 explicit failures/);
+  assert.match(html, />× 80<\/button>/);
+});

@@ -14,11 +14,13 @@ export type Coverage = {
   capped: boolean; detail?: string; queriedFrom: string; earliestCollectedAt?: string; historyGapAt?: string;
   retention?: { types: string[]; from: string }[];
 };
-export type Fact = { id: string; at: string; type: string; kind: string; outcome: string; actor: string; basis: string; taskKey?: string };
+/** `represents`: on a sampled timeline, the exact totals of the slice this fact stands for. */
+export type Fact = { id: string; at: string; type: string; kind: string; outcome: string; actor: string; basis: string; taskKey?: string; represents?: { facts: number; failed: number } };
 export type Timeline = {
   project: { id: string; name: string; href: string; boardUrl?: string };
   window: Window; fixture?: string; axis: { from: string; to: string }; lastWorkAt: string | null;
   mode: Mode; crank: Crank; work: Fact[]; workCapped: boolean;
+  buckets?: { at: string; facts: number; failed: number }[];
   metadata: { at: string; kind: string; detail: string }[];
   actors: { actor: string; facts: number; lastAt: string }[];
   coverage: Coverage; generatedAt: string; sources: Record<string, Source>;
@@ -77,5 +79,12 @@ export function markerGroups(work: Fact[], axis: Timeline["axis"], width: number
     else groups.push({ facts: [fact], left: x, from: x, to: x });
   }
   return groups;
+}
+/** Exact work and failure counts behind shown facts: a sampled fact counts for its whole slice. */
+export function factTotals(facts: Fact[]) {
+  return facts.reduce((t, f) => ({
+    facts: t.facts + (f.represents?.facts ?? 1),
+    failed: t.failed + (f.represents?.failed ?? (f.outcome === "failed" ? 1 : 0))
+  }), { facts: 0, failed: 0 });
 }
 export const dateLabel = (at?: string | null) => at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString() : "Unknown timestamp";

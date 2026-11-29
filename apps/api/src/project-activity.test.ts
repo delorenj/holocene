@@ -1242,6 +1242,46 @@ test("HOLOC-81: the reader thread answers what the in-process reader answers", a
   } finally { await reader.close(); s.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("HOLOC-81: the production path: reader thread through GET, freshness judged after the read, cost and stale-while-revalidate", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "holoc81-prod-"));
+  const path = join(dir, "events.sqlite3");
+  const s = busyStore(path, 2_000);
+  let collectDuringRead = false;
+  const work = storeWork(s, { thread: true, observation: () => ({ state: "live", pending: 0, catching_up: false }) });
+  const fromIso = new Date(T0 - 3 * 86_400_000).toISOString();
+  work.warm!(fromIso);
+  for (let i = 0; i < 100 && (await work(fromIso, T0, THREE())).capped; i++) await new Promise((r) => setTimeout(r, 20));
+  const h = realHarness(s, { work, serveStaleMs: 60_000, snapshotTtlMs: 15_000, projects: async () => {
+    // An event collected while the source reads ran: later than the snapshot's now, read by the thread, still fresh.
+    if (collectDuringRead) { bulkSeed(s, [{ id: `in-flight-${h.clock.t}`, time: new Date(h.clock.t + 1500).toISOString(), data: { working_directory: "/repos/beta" } }]); h.clock.t += 2000; }
+    return { projects: THREE() };
+  } });
+  try {
+    collectDuringRead = true;
+    const list = await h.get();
+    assert.equal(list.coverage.capped, false);
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["gamma", "beta", "alpha"]);
+    assert.equal(list.projects[2].lastWorkAt, TWO_DAYS_AGO);
+    assert.equal(list.sources.events.state, "ok", "freshness is judged after the thread's answer");
+    assert.equal(list.sources.events.ageSeconds, 0);
+    assert.equal(list.coverage.reader.heldRows, 2_004);
+    assert.equal(typeof list.coverage.reader.ms, "number");
+    collectDuringRead = false;
+    // Past the TTL but inside serveStaleMs: the previous snapshot answers at once while the next one is read.
+    const first = list.generatedAt;
+    h.clock.t += 20_000;
+    assert.equal((await h.get()).generatedAt, first);
+    let next = first;
+    for (let i = 0; i < 200 && next === first; i++) { await new Promise((r) => setTimeout(r, 20)); next = (await h.get()).generatedAt; }
+    assert.notEqual(next, first, "the background refresh replaces it");
+    // Past serveStaleMs a request waits for a fresh snapshot.
+    h.clock.t += 120_000;
+    assert.equal((await h.get()).generatedAt, new Date(h.clock.t).toISOString());
+    const timeline = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    assert.deepEqual(timeline.work.map((f: { id: string }) => f.id), ["alpha-old"]);
+  } finally { await h.app.close(); await work.close?.(); s.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("HOLOC-81: the row bound and a failing reader are explicit, never healthy or empty-quiet", async () => {
   const s = busyStore(":memory:", 3_000);
   try {

@@ -61,6 +61,8 @@ export type EventRead = {
   capped: boolean;
   /** The reader is still loading the window after a start: older facts are not read yet. */
   warming?: boolean;
+  /** What the work reader held and how long its answer took (criteria 3 and 7: request cost). */
+  reader?: { heldRows: number; ms: number };
   earliestCollectedAt?: string;
   lastEventAt?: string;
   historyGapAt?: string;
@@ -138,20 +140,20 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
 
 /** Work through the shared row cache: in process for a test store (whole window read before answering),
  * or through the reader thread for the live store. Freshness metadata is read after the answer. */
-export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void } {
+export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
     const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
     return async (fromIso, nowMs, projects) => {
       const answer = local.answer({ fromIso, nowMs, projects });
-      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, ...storeEventMeta(store, fromIso, opts.observation) };
+      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
     };
   }
   const reader = workerWork(store.path);
   const work = async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
     const answer = await reader.request({ fromIso, nowMs, projects });
-    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, ...storeEventMeta(store, fromIso, opts.observation) };
+    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
   };
-  return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso) });
+  return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso), close: () => reader.close() });
 }
 
 /** The plain path: one capped `events` read, attributed on this thread. */
@@ -178,7 +180,7 @@ export function defaultProjectActivityDeps(sources: {
   };
 }
 
-const EMPTY_WINDOWS = { "1h": { facts: [], total: 0, buckets: [] }, "24h": { facts: [], total: 0, buckets: [] }, "3d": { facts: [], total: 0, buckets: [] } };
+const EMPTY_WINDOWS = { "1h": { facts: [], total: 0, buckets: [], actors: [] }, "24h": { facts: [], total: 0, buckets: [], actors: [] }, "3d": { facts: [], total: 0, buckets: [], actors: [] } };
 
 // No error message/stderr/code is response data, even if regexes would scrub it.
 function failed(source: "registry" | "crank" | "events", error?: unknown): string {
@@ -210,7 +212,8 @@ function coverageOf(read: Omit<EventRead, "rows">, attribution: WorkSummary, now
     intervals: [{ from: fromIso, to: new Date(now).toISOString(), state: "unobserved" }],
     ...(read.retention ? { retention: read.retention } : {}),
     ...(read.earliestCollectedAt ? { earliestCollectedAt: read.earliestCollectedAt } : {}),
-    ...(read.historyGapAt ? { historyGapAt: read.historyGapAt } : {})
+    ...(read.historyGapAt ? { historyGapAt: read.historyGapAt } : {}),
+    ...(read.reader ? { reader: read.reader } : {})
   };
 }
 

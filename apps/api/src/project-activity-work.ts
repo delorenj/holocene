@@ -17,11 +17,14 @@
 // - Held rows: at most MAX_HELD_ROWS; past it the oldest are dropped and every
 //   answer says truncated (coverage capped), never complete.
 // - Output: per project and window at most TIMELINE_WORK_CAP facts and as many
-//   buckets, plus at most 100 board links.
+//   buckets (exact totals; a sampled fact carries its slice's), plus at most
+//   100 board links.
 // - Concurrency: one reader thread per store answers requests one at a time; the
 //   API keeps one in-flight snapshot (project-activity.ts), recomputes at most
 //   every LIVE_SNAPSHOT_TTL_MS and serves the previous one meanwhile. A request
-//   the reader does not answer in REQUEST_TIMEOUT_MS reports the source down.
+//   the reader does not answer in REQUEST_TIMEOUT_MS reports the source down, and
+//   the thread skips it rather than attributing for a caller that has gone.
+// - Cost: every answer reports its held rows and elapsed ms (coverage.reader).
 // - Restart: nothing is persisted; a new process reads the window again (about a
 //   minute at live volume), reporting it as warming until it is complete.
 import { Worker } from "node:worker_threads";
@@ -153,19 +156,20 @@ function spawnReader(path: string): Worker {
 export function workerWork(path: string) {
   let worker: Worker | undefined;
   let seq = 0;
-  const pending = new Map<number, { resolve(a: WorkAnswer): void; reject(e: Error): void; timer: NodeJS.Timeout }>();
-  const failAll = (error: Error) => {
-    for (const [id, p] of pending) { clearTimeout(p.timer); pending.delete(id); p.reject(error); }
+  const pending = new Map<number, { resolve(a: WorkAnswer): void; reject(e: Error): void; timer: NodeJS.Timeout; worker: Worker }>();
+  /** Fails the requests sent to `from` (every request when absent); a new thread's requests outlive an old one's exit. */
+  const failAll = (error: Error, from?: Worker) => {
+    for (const [id, p] of pending) if (!from || p.worker === from) { clearTimeout(p.timer); pending.delete(id); p.reject(error); }
   };
   const start = () => {
     const w = spawnReader(path);
     w.unref();
-    w.on("message", (m: { id: number; ok: boolean; answer?: WorkAnswer }) => {
+    w.on("message", (m: { id: number; ok: boolean; answer?: WorkAnswer; expired?: boolean }) => {
       const p = pending.get(m.id); if (!p) return;
       pending.delete(m.id); clearTimeout(p.timer);
-      if (m.ok && m.answer) p.resolve(m.answer); else p.reject(new Error("work_reader_failed"));
+      if (m.ok && m.answer) p.resolve(m.answer); else p.reject(new Error(m.expired ? "work_reader_timeout" : "work_reader_failed"));
     });
-    const gone = () => { if (worker === w) worker = undefined; failAll(new Error("work_reader_exited")); };
+    const gone = () => { if (worker === w) worker = undefined; failAll(new Error("work_reader_exited"), w); };
     w.on("error", gone); w.on("exit", gone);
     return w;
   };
@@ -176,8 +180,9 @@ export function workerWork(path: string) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { pending.delete(id); reject(new Error("work_reader_timeout")); }, REQUEST_TIMEOUT_MS);
         timer.unref();
-        pending.set(id, { resolve, reject, timer });
-        w.postMessage({ id, kind: "answer", req });
+        pending.set(id, { resolve, reject, timer, worker: w });
+        // The thread skips a request whose caller already gave up, so a slow catch-up never queues attributions.
+        w.postMessage({ id, kind: "answer", req, deadline: Date.now() + REQUEST_TIMEOUT_MS });
       });
     },
     /** Starts the thread and its backward read now, so the window is held before anyone asks. */

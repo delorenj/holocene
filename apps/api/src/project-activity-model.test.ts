@@ -718,9 +718,7 @@ test("timeline over the cap: one fact per slice of the axis, failures first, tot
   assert.equal(t3d.total, 2001);
   assert.ok(t3d.facts.length <= TIMELINE_WORK_CAP);
   assert.equal(t3d.facts[0].id, "t000000", "the lone fact two days back survives sampling");
-  const failedSlice = Math.floor((facts[1500].atMs - (NOW - 3 * DAY)) / (3 * DAY / TIMELINE_WORK_CAP));
   assert.ok(t3d.facts.some((f) => f.outcome === "failed"), "an explicit failure wins its slice");
-  assert.ok(failedSlice < TIMELINE_WORK_CAP);
   assert.equal(t3d.buckets.reduce((n, b) => n + b.facts, 0), 2001, "bucket totals count every fact, sampled or not");
   assert.equal(t3d.buckets.reduce((n, b) => n + b.failed, 0), 1);
   assert.equal(t3d.buckets.length, t3d.facts.length, "one shown fact per non-empty slice");
@@ -731,6 +729,18 @@ test("timeline over the cap: one fact per slice of the axis, failures first, tot
     coverage: { state: "incomplete", capped: false, duplicates: 0, rejectedInvalidTime: 0, rejectedFutureTime: 0, queriedFrom: "x" } });
   assert.equal(timeline.workCapped, true);
   assert.deepEqual(timeline.work.map((f) => f.id), t3d.facts.map((f) => f.id));
+  // A shown fact stands for its slice; actor counts are exact, not counts of shown facts.
+  assert.equal(timeline.work.reduce((n, f) => n + f.represents!.facts, 0), 2001);
+  assert.equal(timeline.work.reduce((n, f) => n + f.represents!.failed, 0), 1);
+  assert.deepEqual(timeline.actors.map((a) => [a.actor, a.facts]), [[facts[0].actor, 2001]]);
+  // Slices are fixed in time: 15 s later the same facts are shown for every slice both reads cover fully.
+  const later = selectTimelineFacts(facts, "1h", NOW + 15_000);
+  const keptLater = new Set(later.facts.map((f) => f.id));
+  const inner = t1h.facts.filter((f) => f.atMs > NOW - 3_600_000 + 30_000);
+  assert.ok(inner.length > 100 && inner.every((f) => keptLater.has(f.id)), "a refresh keeps showing the same facts");
+  for (const w of ["1h", "24h", "3d"] as const) for (const at of [NOW, NOW + 7_777, NOW + 15_000]) {
+    assert.ok(selectTimelineFacts(facts, w, at).facts.length <= TIMELINE_WORK_CAP, `${w} stays within the cap at any instant`);
+  }
   const few = selectTimelineFacts(facts.slice(0, 10), "3d", NOW);
   assert.deepEqual(few.facts.map((f) => f.id), facts.slice(0, 10).map((f) => f.id), "under the cap every fact is kept");
 });

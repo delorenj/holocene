@@ -747,6 +747,8 @@ export function isTimelineWindow(value: string): value is TimelineWindow {
 
 export type TimelineCoverage = {
   state: "observed" | "incomplete" | "unavailable";
+  /** Rows the work reader held for this snapshot and its answer time in ms (HOLOC-81). */
+  reader?: { heldRows: number; ms: number };
   intervals?: Array<{ from: string; to: string; state: "unobserved" | "observed" }>;
   retention?: Array<{ types: string[]; from: string }>;
   ignoredRoutine?: number;
@@ -767,7 +769,8 @@ export type ProjectTimeline = {
   window: TimelineWindow;
   axis: { from: string; to: string };
   lastWorkAt: string | null;
-  work: Array<Omit<AttributedFact, "atMs">>;
+  /** When `workCapped`, each shown fact stands for its slice: `represents` gives that slice's exact totals. */
+  work: Array<Omit<AttributedFact, "atMs"> & { represents?: { facts: number; failed: number } }>;
   workCapped: boolean;
   /** Exact per-slice totals of the window (HOLOC-81), also when `work` is a sample. */
   buckets: TimelineBucket[];
@@ -780,23 +783,30 @@ export const TIMELINE_WORK_CAP = 500;
 const TIMELINE_METADATA_CAP = 200;
 const WORK_LINK_CAP = 100;
 
-/** Per-slice totals of a window: TIMELINE_WORK_CAP equal slices of the axis, non-empty ones only. */
+/** Per-slice totals of a window (non-empty slices only). */
 export type TimelineBucket = { at: string; facts: number; failed: number };
-export type TimelineSelection = { facts: AttributedFact[]; total: number; buckets: TimelineBucket[] };
+export type TimelineActor = { actor: string; facts: number; lastAtMs: number };
+export type TimelineSelection = { facts: AttributedFact[]; total: number; buckets: TimelineBucket[]; actors: TimelineActor[] };
 
 /** The facts a window shows. Up to the cap, every fact. Past it, one fact per
- * equal slice of the axis (an explicit failure first, else the newest), so a
- * busy 3d window keeps its shape across the whole axis instead of collapsing
- * into the newest few minutes (HOLOC-81). `total` is the full in-window count;
- * `buckets` carries every slice's exact totals whether or not it was sampled. */
+ * slice of the axis (an explicit failure first, else the newest), so a busy 3d
+ * window keeps its shape across the whole axis instead of collapsing into the
+ * newest few minutes (HOLOC-81). Slices are fixed multiples of the slice span
+ * since the epoch, so a refresh keeps each fact in the same slice and keeps
+ * showing the same one; a window touches at most TIMELINE_WORK_CAP of them.
+ * `total`, `buckets` and `actors` are exact over every in-window fact whether
+ * or not the facts were sampled. */
 export function selectTimelineFacts(facts: AttributedFact[], window: TimelineWindow, nowMs: number): TimelineSelection {
   const fromMs = nowMs - TIMELINE_WINDOW_MS[window];
-  const span = TIMELINE_WINDOW_MS[window] / TIMELINE_WORK_CAP;
+  const span = TIMELINE_WINDOW_MS[window] / (TIMELINE_WORK_CAP - 1);
   const inWindow = facts.filter((f) => f.atMs >= fromMs && f.atMs <= nowMs)
     .sort((a, b) => a.atMs - b.atMs);
   const slices = new Map<number, { kept: AttributedFact; facts: number; failed: number }>();
+  const actors = new Map<string, TimelineActor>();
   for (const f of inWindow) {
-    const index = Math.min(TIMELINE_WORK_CAP - 1, Math.floor((f.atMs - fromMs) / span));
+    const actor = actors.get(f.actor) ?? { actor: f.actor, facts: 0, lastAtMs: 0 };
+    actor.facts++; actor.lastAtMs = Math.max(actor.lastAtMs, f.atMs); actors.set(f.actor, actor);
+    const index = Math.floor(f.atMs / span);
     const slice = slices.get(index);
     if (!slice) { slices.set(index, { kept: f, facts: 1, failed: f.outcome === "failed" ? 1 : 0 }); continue; }
     slice.facts++;
@@ -804,9 +814,10 @@ export function selectTimelineFacts(facts: AttributedFact[], window: TimelineWin
     if (f.outcome === "failed" || slice.kept.outcome !== "failed") slice.kept = f;
   }
   const ordered = [...slices.entries()].sort(([a], [b]) => a - b);
-  const buckets = ordered.map(([index, slice]) => ({ at: new Date(fromMs + index * span).toISOString(), facts: slice.facts, failed: slice.failed }));
-  if (inWindow.length <= TIMELINE_WORK_CAP) return { facts: inWindow, total: inWindow.length, buckets };
-  return { facts: ordered.map(([, slice]) => slice.kept), total: inWindow.length, buckets };
+  const buckets = ordered.map(([index, slice]) => ({ at: new Date(Math.max(fromMs, Math.ceil(index * span))).toISOString(), facts: slice.facts, failed: slice.failed }));
+  const actorList = [...actors.values()].sort((a, b) => b.lastAtMs - a.lastAtMs || a.actor.localeCompare(b.actor));
+  if (inWindow.length <= TIMELINE_WORK_CAP) return { facts: inWindow, total: inWindow.length, buckets, actors: actorList };
+  return { facts: ordered.map(([, slice]) => slice.kept), total: inWindow.length, buckets, actors: actorList };
 }
 
 /** One project's work, reduced to what the list and the timelines read. */
@@ -855,7 +866,7 @@ export function buildProjectTimeline(input: {
   const fromMs = nowMs - TIMELINE_WINDOW_MS[window];
   const selection = input.work?.windows[window] ?? selectTimelineFacts(input.facts ?? [], window, nowMs);
   const workCapped = selection.total > selection.facts.length;
-  const work = selection.facts.map((f) => ({
+  const work = selection.facts.map((f, i) => ({
     id: f.id,
     at: f.at,
     type: f.type,
@@ -864,7 +875,8 @@ export function buildProjectTimeline(input: {
     actor: f.actor,
     basis: f.basis,
     ...(f.taskKey ? { taskKey: f.taskKey } : {}),
-    ...(f.taskId ? { taskId: f.taskId } : {})
+    ...(f.taskId ? { taskId: f.taskId } : {}),
+    ...(workCapped ? { represents: { facts: selection.buckets[i].facts, failed: selection.buckets[i].failed } } : {})
   }));
   const metadata: ProjectTimeline["metadata"] = [];
   if (input.crank?.open && input.crank.observedAt) {
@@ -874,13 +886,6 @@ export function buildProjectTimeline(input: {
     }
   }
   metadata.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const actors = new Map<string, { facts: number; lastAtMs: number }>();
-  for (const f of work) {
-    const entry = actors.get(f.actor) ?? { facts: 0, lastAtMs: 0 };
-    entry.facts += 1;
-    entry.lastAtMs = Math.max(entry.lastAtMs, Date.parse(f.at));
-    actors.set(f.actor, entry);
-  }
   const lastWorkAtMs = input.work ? input.work.lastWorkAtMs : (input.facts ?? []).reduce((max, f) => Math.max(max, f.atMs), 0);
   return {
     project: {
@@ -897,9 +902,7 @@ export function buildProjectTimeline(input: {
     workCapped,
     buckets: selection.buckets,
     metadata: metadata.filter((m) => { const t = validFactTime(m.at, nowMs); return "ms" in t && t.ms >= fromMs; }).slice(0, TIMELINE_METADATA_CAP),
-    actors: [...actors.entries()]
-      .map(([actor, a]) => ({ actor, facts: a.facts, lastAt: new Date(a.lastAtMs).toISOString() }))
-      .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.actor.localeCompare(b.actor)),
+    actors: selection.actors.map((a) => ({ actor: a.actor, facts: a.facts, lastAt: new Date(a.lastAtMs).toISOString() })),
     coverage: input.coverage
   };
 }

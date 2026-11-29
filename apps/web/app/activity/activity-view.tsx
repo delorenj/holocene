@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { projectHref } from "../projects/review-model";
 import { TimelineMarkers } from "./timeline-markers";
-import { dateLabel, position, recentRows, type ActivityPayload, type Crank, type Mode, type Source, type Timeline, type Window } from "./model";
+import { dateLabel, factTotals, position, recentRows, type ActivityPayload, type Crank, type Mode, type Source, type Timeline, type Window } from "./model";
 import { useRead } from "./use-read";
 import "./activity.css";
 
@@ -65,7 +65,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
       {t.fixture ? <p className="activity-warning">{t.fixture}</p> : null}
       {retained ? <p className="activity-warning" role="status">Work source unavailable. Facts retained from {dateLabel(retained.generatedAt)}; not current activity. Positions use this attempt's labelled axis, and all coverage is unknown.</p> : null}
       <div className="activity-summary"><ModeBadge mode={t.mode} /><span>Last actual work<small>{t.lastWorkAt ? dateLabel(t.lastWorkAt) : "Unknown — no attributable work observed"}</small></span><CrankBadge crank={t.crank} source={t.sources.crank} /><span>Observed actors in window<small>{t.actors.length ? t.actors.slice(0, 8).map((a) => `${a.actor} (${a.facts})`).join(", ") : "None observed — not proof of inactivity"}{t.actors.length > 8 ? ` · +${t.actors.length - 8} more` : ""}</small></span></div>
-      <p className="activity-caption">Projection {dateLabel(t.generatedAt)} · {t.coverage.state}{t.workCapped || t.coverage.capped ? " · capped / partial" : ""}</p>
+      <p className="activity-caption">Projection {dateLabel(t.generatedAt)} · {t.coverage.state}{t.coverage.capped ? " · capped / partial" : ""}{t.workCapped ? ` · ${t.work.length} markers for ${factTotals(t.work).facts} facts` : ""}</p>
       <Sources sources={t.sources} />
       <p id="timeline-legend">● Work · × Explicit failure · neutral background = observed quiet · hatched = unknown/unobserved. Silence is not a stall alarm.</p>
       <div className="activity-axis" aria-label={`Real time axis from ${dateLabel(t.axis.from)} to now ${dateLabel(t.axis.to)}`}><time>{dateLabel(t.axis.from)}</time><time>{dateLabel(new Date((Date.parse(t.axis.from) + Date.parse(t.axis.to)) / 2).toISOString())}</time><time>Now · {dateLabel(t.axis.to)}</time></div>
@@ -73,7 +73,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
       <div className="activity-metadata-track" aria-label="Presence metadata timeline (not work)">{t.metadata.map((m, i) => { const x = position(m.at, t.axis); return x === undefined ? null : <span key={i} style={{ left: `clamp(12px, ${x}%, calc(100% - 12px))` }} title={`${m.kind} · ${dateLabel(m.at)} (not work)`} aria-label={`${m.kind} at ${dateLabel(m.at)}, not work`}>◇</span>; })}</div>
       <details className="activity-metadata"><summary>Presence / check metadata ({t.metadata.length}) — not work</summary><ul>{t.metadata.map((m, i) => <li key={i}>{dateLabel(m.at)} · {m.kind} · {m.detail}</li>)}</ul></details>
       <div className="activity-detail" data-selected-fact-id={fact?.id} aria-live="polite">{fact ? <><h3>{fact.outcome === "failed" ? "Explicit failure" : "Work fact"}</h3><dl><dt>When</dt><dd>{dateLabel(fact.at)}</dd><dt>Who</dt><dd>{fact.actor}</dd><dt>Evidence source</dt><dd>{fact.type}</dd><dt>Attribution</dt><dd>{fact.basis}</dd><dt>Kind / outcome</dt><dd>{fact.kind} / {fact.outcome}</dd>{fact.taskKey ? <><dt>Work</dt><dd>{fact.taskKey}</dd></> : null}</dl></> : <p>{selected ? "Selected fact is outside this bounded window/read; no replacement was selected." : "Select a marker to inspect its timestamp, actor and evidence source."}</p>}</div>
-      <details><summary>All {t.work.length} retained work facts (keyboard list)</summary><ul>{t.work.map((w) => <li key={w.id}><button onClick={() => setSelected(w.id)}>{dateLabel(w.at)} · {w.actor} · {w.kind} · {w.outcome}</button></li>)}</ul></details>
+      <details><summary>{t.workCapped ? `${t.work.length} sampled of ${factTotals(t.work).facts} work facts (keyboard list)` : `All ${t.work.length} retained work facts (keyboard list)`}</summary><ul>{t.work.map((w) => <li key={w.id}><button onClick={() => setSelected(w.id)}>{dateLabel(w.at)} · {w.actor} · {w.kind} · {w.outcome}</button></li>)}</ul></details>
       <details><summary>Coverage and retention</summary><p>{t.coverage.detail ?? "Continuous observation is not proven."}</p><p>Queried from {dateLabel(t.coverage.queriedFrom)} · earliest collected {dateLabel(t.coverage.earliestCollectedAt)} · gap {dateLabel(t.coverage.historyGapAt)}</p><ul>{t.coverage.retention?.map((r, i) => <li key={i}>{r.types.join(", ")} retained from {dateLabel(r.from)}</li>)}</ul></details>
       <nav aria-label="Project work links">{t.project.boardUrl ? <a href={t.project.boardUrl}>Project board</a> : null}{t.workLinks.slice(0, 12).map((l) => <a key={l.href} href={l.href}>{l.key ?? "Work item"}</a>)}</nav>
     </> : null}

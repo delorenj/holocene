@@ -21,12 +21,13 @@ function continueBackfill() {
   setImmediate(step);
 }
 
-port.on("message", (m: { id: number; kind: "answer"; req: WorkRequest } | { id: number; kind: "warm"; fromIso: string }) => {
+port.on("message", (m: { id: number; kind: "answer"; req: WorkRequest; deadline?: number } | { id: number; kind: "warm"; fromIso: string }) => {
   if (m.kind === "warm") {
     try { work.warm(m.fromIso); } catch { /* the next request reports the failure */ }
     continueBackfill();
     return;
   }
+  if (m.deadline !== undefined && Date.now() > m.deadline) { port.postMessage({ id: m.id, ok: false, expired: true }); return; }
   try {
     const answer = work.answer(m.req);
     port.postMessage({ id: m.id, ok: true, answer });
