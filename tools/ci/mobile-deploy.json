@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "project": {
+    "slug": "holocene-auto",
+    "name": "Holocene Auto"
+  },
+  "version": {
+    "read": "node apps/auto/tools/hub-version.mjs",
+    "bump": "node apps/auto/tools/hub-version.mjs bump"
+  },
+  "android": {
+    "package": "io.automaticai.holocene",
+    "export": "mise run auto:hub-apk",
+    "artifact": "apps/auto/app/build/outputs/apk/release/app-release.apk",
+    "signer_sha256": "90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17"
+  }
+}

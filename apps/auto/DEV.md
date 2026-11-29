@@ -218,4 +218,4 @@ and 150 ms on hardware (`SpeechTail`).
   then use `auto:sim` again. This erases app data and the saved snapshot.
 - On the Wayland desktop the emulator runs through XWayland (`QT_QPA_PLATFORM=xcb`); the script finds
   Mutter's Xauthority cookie itself when launched from a shell without it.
-- Do not change `versionCode`/`versionName` for dev work; releases go through `auto:release-bundle`.
+- Do not change `versionCode`/`versionName` for dev work. Holocene Auto versions ship only through mobile-deploy-hub: `mise run deploy` (dry run), then `mise run deploy --dry-run false` (real), or `mise run ship` for the coordinated front door. Never bump, tag, publish or install a release by hand. `mise run auto:hub-apk` exports a signed APK only; the former `auto:release-bundle`/AAB entry point is retired. Web/API deployment is separate: `mise run deploy:web-api`, `deploy:api`, or `deploy:web`.
