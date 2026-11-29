@@ -1887,11 +1887,11 @@ class OperatorOnCall(unittest.TestCase):
         self.assertEqual((v["on_call"], v["call"], v["since"], v["device"], v["gate"]), (True, "ringing", 100, "S26", True))
         v = oc.heartbeat("S26", "in_call", now=110)
         self.assertEqual((v["call"], v["since"]), ("in_call", 100), "ringing then answered is one call, from its first beat")
-        self.assertEqual(self.sent, [{"on_call": True, "call": "ringing", "since": 100, "gate": True}],
+        self.assertEqual(self.sent, [{"on_call": True, "call": "ringing", "since": 100, "gate": True, **up.car_presence(100)}],
                          "one transition, not one event per beat")
         v = oc.heartbeat("S26", None, now=200)
         self.assertEqual((v["on_call"], v["call"], v["since"], v["device"], v["age_s"]), (False, None, None, "S26", 0.0))
-        self.assertEqual(self.sent[-1], {"on_call": False, "call": None, "since": None, "gate": True})
+        self.assertEqual(self.sent[-1], {"on_call": False, "call": None, "since": None, "gate": True, **up.car_presence(200)})
 
     def test_a_stale_heartbeat_is_not_a_call_and_the_staleness_is_announced(self):
         oc = self.oc()
@@ -2116,7 +2116,7 @@ class OperatorCallHttp(unittest.TestCase):
     def test_the_operator_route_follows_the_heartbeats(self):
         code, v = self.call("/upload/operator")
         self.assertEqual((code, v["on_call"], v["call"], v["since"], v["gate"]), (200, False, None, None, True))
-        self.assertEqual(set(v), {"on_call", "call", "since", "device", "age_s", "gate"})
+        self.assertEqual(set(v), {"on_call", "call", "since", "device", "age_s", "gate", "in_car", "car_device", "car_since", "car_expires_at"})
         self.assertEqual(self.call("/upload/heard", {**HEARTBEAT, "call": "in_call"})[0], 200)
         code, v = self.call("/upload/operator?x=1")
         self.assertEqual((v["on_call"], v["call"], v["device"]), (True, "in_call", "S26"))

@@ -48,6 +48,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -4471,8 +4472,8 @@ class Watcher:
         if m["key"] in self.narrating:
             return "render_in_flight"
         if (m.get("narr_pending") or {}).get("cid") == m.get("command_id") and m.get("command_id"):
-            # a one-off line (the detach notice) goes out as soon as nothing else is rendering, never into a phone call
-            return "operator_on_call" if on_call(cached=True) else None
+            # A one-off line goes out when nothing else is rendering; during a call it needs live car presence.
+            return "operator_on_call" if on_call(cached=True, car=True) else None
         if live_followup(m) is not None:
             return "followup"   # background work after the quick answer: nobody is waiting on it, and the car drops it
         if detached_now(m):
@@ -4487,10 +4488,8 @@ class Watcher:
             return "too_early"
         if now < float(m.get("narr_last_ts") or 0) + NARRATE_GAP_S:
             return "too_soon"
-        if on_call(cached=True):
-            # Due right now, but the operator is on a phone call: maybe_narrate DROPS this line (a progress update
-            # after the call is noise; the next one is spoken in its own time). Cache only: this runs under the lock,
-            # poll_progress refreshed it a moment ago.
+        if on_call(cached=True, car=True):
+            # Due now but held without live car presence: maybe_narrate drops this momentary line.
             return "operator_on_call"
         return None
 
@@ -4577,7 +4576,7 @@ class Watcher:
             audio, engine, choice, _ = result
             voice = choice["voice"]
             tts_s = time.time() - t0
-            calling = on_call()   # outside the lock: the render may have taken seconds, a call may have started
+            calling = on_call(car=True)   # outside the lock: the render may have taken seconds, a call may have started
             with self.mu:
                 mm = self.s.memos.get(key)
                 why = self._still_working(mm, job)
@@ -4705,7 +4704,7 @@ class Watcher:
     def _hold_claim(self, m: dict, still) -> int | None:
         """Under no lock: claim the memo's render slot for one hold cue (None: dropped, nothing claimed). n is the clip number.
         A cue that meets the operator on a phone call is dropped (operator_on_call), never held for later."""
-        calling = on_call()
+        calling = on_call(car=True)
         with self.mu:
             why = still(m)
             if why is None and m["key"] in self.narrating:
@@ -4747,7 +4746,7 @@ class Watcher:
                     clip_s=round(clip_s, 2), max_s=HOLD_MAX_CLIP_S, text=text,
                     note="a long cue holds the pad's speech queue: dropped, and this line is not used again until restart")
                 return
-            calling = on_call()
+            calling = on_call(car=True)
             with self.mu:
                 why = still(m) or ("voice_round_changed" if not self._cue_current(m, choice) else None)
                 why = why or ("operator_on_call" if calling else None)
@@ -4763,7 +4762,7 @@ class Watcher:
             size = audio.stat().st_size
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        calling = on_call()
+        calling = on_call(car=True)
         with self.mu:
             why = still(m) or ("voice_round_changed" if not self._cue_current(m, choice) else None)
             why = why or ("operator_on_call" if calling else None)
@@ -4808,7 +4807,7 @@ class Watcher:
             return False
         ka["n"] += 1
         ka["last"] = now
-        if on_call(cached=True):
+        if on_call(cached=True, car=True):
             # due, but the operator is on a phone call: this keep-alive is DROPPED (its slot is spent; the next one comes
             # HOLD_FALL_GAP_S later, if the turn is still quiet then). Cache only: the caller holds the lock.
             log("hold_cue_dropped", memo_id=m["memo_id"], key=m["key"], agent=m["agent"], reason="operator_on_call",
@@ -4959,9 +4958,23 @@ def call_state(cached: bool = False) -> dict:
     return state
 
 
-def on_call(cached: bool = False) -> bool:
-    """True while the operator is on a phone call (see call_state)."""
-    return call_state(cached).get("on_call") is True
+def on_call(cached: bool = False, car: bool = False) -> bool:
+    """Call policy for this output: phone always holds; car-only audio may use the proxy's live-car exemption.
+    Missing/malformed/expired presence never exempts a known call. No local device or UA inference.
+    """
+    state = call_state(cached)
+    exempt = False
+    if car and state.get("in_car") is True:
+        device, since, until = (state.get(k) for k in ("car_device", "car_since", "car_expires_at"))
+        try:
+            exempt = (isinstance(device, str) and re.fullmatch(r"[A-Za-z0-9-]{8,64}", device) is not None
+                      and isinstance(since, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since) is not None
+                      and isinstance(until, (int, float)) and not isinstance(until, bool)
+                      and time.time() < until < float("inf")
+                      and datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() < until)
+        except (ValueError, TypeError, OverflowError):
+            exempt = False
+    return state.get("on_call") is True and not exempt
 
 
 class OperatorOnCall(Exception):

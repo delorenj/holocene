@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CALL_FAIL_GRACE_MS, CALL_RECHECK_MS, CALL_TRUST_MS, CALL_UNKNOWN, PROGRESS_CUT_MS, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold.ts'
+import { CALL_FAIL_GRACE_MS, CALL_RECHECK_MS, CALL_TRUST_MS, CALL_UNKNOWN, PROGRESS_CUT_MS, carDeadline, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold.ts'
 import { claimAnswer, noteClaim, startPlan, startVerdict } from './claim.ts'
 import { parsePush } from './push.ts'
 
@@ -18,6 +18,44 @@ test('the call event and the endpoint body parse; junk does not', () => {
   assert.equal(parseCall({ on_call: 'yes' }), null)
   assert.equal(parseCall(null), null)
 })
+
+test('a call is held on every other surface; only validated, live, server-issued car presence exempts the car', () => {
+  const car = { on_call: true, call: 'in_call', since: 1763300000, gate: true, in_car: true,
+    car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: T / 1000 + 12 }
+  const parsed = parseCall(car)!
+  const on = noteCall(CALL_UNKNOWN, parsed, T)
+  assert.equal(parsed.carUntil, T + 12_000)
+  assert.equal(holding(on, T, true), false)
+  assert.equal(holding(on, T, false), true, 'a browser on the same event still holds')
+  assert.equal(holding(on, T + 11_999, true), false)
+  assert.equal(holding(on, T + 12_000, true), true, 'the absolute deadline is not renewed by client receipt')
+  assert.equal(holding(on, T + CALL_TRUST_MS, true), false, 'the old call fail-open still applies')
+  assert.equal(holding(noteCall(on, { ...parsed, carUntil: undefined }, T + 200), T + 201, true), true,
+    'loss during the same call resumes the hold immediately')
+  assert.equal(holding(noteCall(on, { ...parsed, carUntil: T + 40_000 }, T + 200), T + 201, true), false,
+    'reconnect during the same call resumes car speech')
+  assert.equal(holding(noteCallRefusal(on, T + 300), T + 301, true), true,
+    'a proxy refusal wins over stale car presence')
+  assert.equal(holding(noteCall(CALL_UNKNOWN, { ...parsed, gate: false, carUntil: undefined }, T), T + 1, true), false)
+})
+
+test('missing, malformed, and expired car evidence never exempts a known call', () => {
+  const good = { in_car: true, car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: T / 1000 + 10 }
+  const bad = [ {}, { in_car: 'true' }, { car_device: null }, { car_device: 'car-device-0078\n' },
+    { car_since: 'yesterday' }, { car_since: '2026-01-01' }, { car_expires_at: null },
+    { car_expires_at: true }, { car_expires_at: '9999999999' }, { car_expires_at: Infinity },
+    { car_expires_at: (Date.parse(good.car_since) / 1000) - 1 } ]
+  for (const extra of bad) {
+    const fields = { ...good, ...extra }
+    if (Object.keys(extra).length === 0) delete (fields as Partial<typeof good>).in_car
+    assert.equal(carDeadline(fields), undefined, JSON.stringify(extra))
+    const on = noteCall(CALL_UNKNOWN, parseCall({ on_call: true, call: 'in_call', since: 1, ...fields })!, T)
+    assert.equal(holding(on, T, true), true)
+  }
+  const old = noteCall(CALL_UNKNOWN, parseCall({ on_call: true, ...good, car_expires_at: T / 1000 - 1 })!, T)
+  assert.equal(holding(old, T, true), true)
+})
+
 
 test('the call event never reads as a memo fact (the memo parser is untouched)', () => {
   assert.equal(parsePush('{"on_call":true,"call":"in_call","since":1}'), null)

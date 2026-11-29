@@ -624,7 +624,7 @@ function App() {
   const callReadAsked = useRef(0) // send time of the newest read applied: an older read landing later is not
   const progressHanded = useRef<Map<string, number>>(new Map()) // memo -> its newest progress clip went to the host
   const [onCall, setOnCall] = useState(false)
-  const onCallNow = () => holding(callState.current, Date.now())
+  const onCallNow = () => holding(callState.current, Date.now(), HOST_KIND === 'car')
   const applyCallRef = useRef<(next: CallState) => void>(() => {})
   // A push `call` event or an on_call refusal: newer than any endpoint read sent before it (askOperator)
   const callEvent = (next: CallState) => { callEventAt.current = Date.now(); applyCallRef.current(next) }
@@ -1340,7 +1340,7 @@ function App() {
   // A new view of the call: its start mutes, its end resumes the queue. Also re-evaluated on a timer, so a call the pad
   // stopped hearing about (CALL_TRUST_MS) ends there too.
   const evalCall = () => {
-    const now = holding(callState.current, Date.now())
+    const now = holding(callState.current, Date.now(), HOST_KIND === 'car')
     const shift = callShift(callHeld.current, now)
     callHeld.current = now
     if (!shift) return

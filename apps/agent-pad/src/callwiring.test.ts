@@ -27,7 +27,9 @@ const code = stripTypeScriptTypes([
   cut('const playFailed = ', '  // The host\'s native player reports'),
   cut(';(window as any).__hnPlayback = ', '    return () => { delete (window as any).__hnPlayback }'),
   cut('const callStopped = ', '  const askOperatorRef = '),
-  'globalThis.api = { claimReply, passGate, playFailed, callStopped, muteForCall, evalCall, askOperator, applyCallRef, callEvent, onCallNow };',
+  cut('const sayProgress = async', '  const pollFlightsRef = '),
+  cut('const feedStream = async', '  pump.current = async () => {'),
+  'globalThis.api = { claimReply, passGate, playFailed, callStopped, muteForCall, evalCall, askOperator, applyCallRef, callEvent, onCallNow, sayProgress, feedStream };',
 ].join('\n'), { mode: 'strip' })
 
 const A = 'replies/2026/11/16/aaaa.ogg'
@@ -74,6 +76,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     callEventAt: { current: 0 }, callReadAsked: { current: 0 },
     playingKey: { current: '' }, playingProgress: { current: false }, streaming: { current: null },
     startedKeys: { current: new Set<string>() }, units: { current: new Map([[A, {}], [B, {}]]) },
+    flights: { current: new Map() }, chunkBlobs: { current: new Map() },
     queue: { current: [B] }, progressQ: { current: [] }, progressHanded: { current: new Map() },
     audioRef: { current: audio }, focusFails: { current: {} }, loadFails: { current: {} }, failedAt: { current: {} },
     claims: { current: new Map() }, unconfirmed: { current: new Map<string, number>() }, holdInflight: { current: new Map() },
@@ -85,12 +88,14 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     speak: (e: { t: string }) => log.push(`speak:${e.t}`), report: (p: string) => log.push(`report:${p}`),
     finish: (k: string) => log.push(`finish:${k}`), park: (k: string) => log.push(`park:${k}`),
     leaveToPhone: (k: string) => log.push(`phone:${k}`), waitForProxy: (k: string) => log.push(`wait:${k}`),
-    dropBarged: () => false, beacon() {}, feedStream() {}, playProgress() {}, forgetPhoneTake() {}, lookAtPhoneTake() {},
+    dropBarged: () => false, beacon() {}, playProgress() {}, forgetPhoneTake() {}, lookAtPhoneTake() {},
+    mayPlayProgress: () => true,
     nativeDigest: () => 'fixture-page', digestNonce: { current: 'fixture-page' },
     cancelEntry: { current: () => log.push('summary:cancel-entry') },
     nativeSpeech: () => null, nativeChunks: () => null, nativeReply: () => (host === 'car' ? native : null),
     nextUnit: (q: string[]) => (q.length ? { key: q[0], plan: 'file' } : null),
     getBlob: async () => ({ size: 10 }), blobToBase64: async () => 'eA==', replyExt: () => 'ogg',
+    readyChunks: (u: { chunks: Record<number, string> }, from: number) => Object.keys(u.chunks).map(Number).filter((i) => i >= from),
   }
   const log: string[] = []
   vm.createContext(ctx)
@@ -103,6 +108,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     claimReply: (k: string, a: string) => Promise<string>; passGate: (k: string, g: unknown) => Promise<boolean>
     callStopped: (k: string) => void; muteForCall: () => void; evalCall: () => void; askOperator: () => Promise<void>
     applyCallRef: { current: (s: unknown) => void }; callEvent: (s: unknown) => void; onCallNow: () => boolean; playFailed: (k: string, t: string, d?: string) => void
+    sayProgress: (f: unknown, pick: { key: string; seq: number; hold?: true }) => Promise<void>; feedStream: () => Promise<void>
   }
   const r = <T,>(name: string) => (ctx[name] as { current: T })
   const call = (onCall: boolean) => api.callEvent(callhold.noteCall(r<callhold.CallState>('callState').current, { onCall, call: onCall ? 'in_call' : null, since: onCall ? 1 : null }, now))
@@ -259,6 +265,87 @@ test('a call verdict the pad did not take as a call asks again shortly; one it d
   assert.equal(t.timers.length, 0, 'on a call: the hang-up pumps')
   assert.equal(t.r<string>('playingKey').current, '')
 })
+
+test('an endpoint presence-only change during one call resumes car speech and loss requeues it without a strike', async () => {
+  const s = sandbox()
+  const car = { on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,
+    car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: s.now / 1000 + 30 }
+  s.proxy.operator = () => ({ ...car, in_car: false, car_device: null, car_since: null, car_expires_at: null })
+  await s.api.askOperator()
+  assert.equal(s.api.onCallNow(), true)
+  s.proxy.operator = () => car
+  s.advance(100)
+  await s.api.askOperator()
+  assert.equal(s.api.onCallNow(), false)
+  assert.ok(s.log.includes('pump'), 'presence-only connect resumes a waiting reply')
+  s.r<string>('playingKey').current = A
+  s.r<Set<string>>('startedKeys').current.add(A)
+  s.proxy.operator = () => ({ ...car, in_car: false, car_device: null, car_since: null, car_expires_at: null })
+  s.advance(100)
+  await s.api.askOperator()
+  assert.equal(s.api.onCallNow(), true, 'same call, presence lost')
+  assert.equal(s.native.stops, 1)
+  assert.deepEqual(s.r<string[]>('queue').current, [A, B])
+  assert.equal(s.r<Record<string, number>>('loadFails').current[A], undefined)
+  assert.deepEqual(s.sent, [], 'no reply released to the phone')
+  s.advance(100)
+  s.api.callEvent(callhold.noteCall(s.r<callhold.CallState>('callState').current, callhold.parseCall(car)!, s.now))
+  assert.equal(s.api.onCallNow(), false, 'reconnect during the same call resumes the queue')
+  assert.equal(s.native.stops, 1)
+})
+
+test('real progress and chunk handoff permit live car audio on a call, then stop on presence loss or expiry', async () => {
+  const s = sandbox()
+  const car = { on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,
+    car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: s.now / 1000 + 10 }
+  s.proxy.operator = () => car
+  await s.api.askOperator()
+  const handed: string[] = []
+  s.ctx.nativeSpeech = () => ({ speechProgress: (_m: string, seq: number) => handed.push(`progress:${seq}`) })
+  s.ctx.nativeChunks = () => ({ playReplyChunk: (_k: string, i: number) => handed.push(`chunk:${i}`) })
+  const f = { memoId: 'm', progressSeq: 0, finalAt: 0 }
+  await s.api.sayProgress(f, { key: 'progress/one.ogg', seq: 1, hold: true })
+  assert.deepEqual(handed, ['progress:1'])
+  s.r<Map<string, unknown>>('units').current.set(A, { chunks: { 1: 'c1' }, n: 1 })
+  const stream = { unit: A, offered: new Set<number>(), gate: null, busy: false, again: false, fails: 0 }
+  s.r<typeof stream | null>('streaming').current = stream
+  await s.api.feedStream()
+  assert.deepEqual(handed, ['progress:1', 'chunk:1'])
+  s.r<typeof stream | null>('streaming').current = null
+  s.advance(10_001)
+  s.api.evalCall()
+  assert.equal(s.api.onCallNow(), true, 'server-issued deadline restores the call hold')
+  await s.api.sayProgress(f, { key: 'progress/two.ogg', seq: 2 })
+  assert.deepEqual(handed, ['progress:1', 'chunk:1'])
+  const next = { ...stream, offered: new Set<number>(), busy: false, again: false }
+  s.r<typeof stream | null>('streaming').current = next
+  await s.api.feedStream()
+  assert.deepEqual(handed, ['progress:1', 'chunk:1'], 'no second chunk handed to the host')
+  assert.equal(next.offered.size, 0)
+})
+
+
+test('a proxy refusal overrides previously valid car presence and browser never gets the car exception', async () => {
+  const s = sandbox()
+  const car = { on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,
+    car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: s.now / 1000 + 30 }
+  s.proxy.operator = () => car
+  await s.api.askOperator()
+  assert.equal(s.api.onCallNow(), false)
+  s.advance(1)
+  s.proxy.claim = () => ({ ok: false, on_call: true })
+  assert.equal(await s.api.claimReply(A, 'hold'), 'call')
+  assert.equal(s.api.onCallNow(), true, 'the authoritative claim refusal supersedes a cached exemption')
+  const b = sandbox('browser')
+  b.proxy.operator = () => car
+  await b.api.askOperator()
+  assert.equal(b.api.onCallNow(), true, 'browser host cannot claim car presence')
+  b.r<string>('playingKey').current = A
+  b.advance(31_000)
+  b.api.evalCall()
+  assert.equal(b.api.onCallNow(), true, 'expiry cannot lift the browser hold')
+})
+
 
 test('an endpoint read that a newer push report overtook is not applied', async () => {
   const s = sandbox()

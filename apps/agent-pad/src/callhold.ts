@@ -4,7 +4,8 @@
 // event on the push stream at every transition and on connect), and the proxy refuses the car's claims (hold, start)
 // while the call lasts with {ok:false, on_call:true}. This page is the car's half:
 //
-// - While on a call nothing STARTS: no reply, no chunk, no progress or hold-cue clip.
+// - While on a call nothing STARTS unless the proxy confirms a live car host with valid, unexpired presence. A
+//   browser or phone never gets this exemption; once car presence expires or disconnects the old call hold resumes.
 // - The call starting MUTES what plays: a reply is stopped at once (the host's stopReply, else the <audio> is paused)
 //   and goes back to the HEAD of the queue, to be said again from the start after the hang-up; a progress or hold-cue
 //   clip is dropped (it is news about a moment that passed). A call stop is not a play failure: no strike, no watchdog,
@@ -32,14 +33,24 @@ export const CALL_FETCH_MS = 2_500
 const KIND = /^[a-z][a-z_]{0,31}$/
 
 /** One report of the operator's call state: the push stream's `call` event or the endpoint's body. */
-export type CallInfo = { onCall: boolean; call: string | null; since: number | null; gate?: boolean }
+export type CallInfo = { onCall: boolean; call: string | null; since: number | null; gate?: boolean; carUntil?: number }
+
+/** Strict proxy presence contract. The absolute expiry is server-issued, never extended by client receipt time. */
+export function carDeadline(e: Record<string, unknown>): number | undefined {
+  if (e.in_car !== true || typeof e.car_device !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(e.car_device)
+    || typeof e.car_since !== 'string'
+    || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(e.car_since) || !Number.isFinite(Date.parse(e.car_since))
+    || typeof e.car_expires_at !== 'number' || !Number.isFinite(e.car_expires_at)
+    || e.car_expires_at <= Date.parse(e.car_since) / 1000) return undefined
+  return e.car_expires_at * 1000
+}
 
 /**
  * What the pad believes. `at`: when it was last confirmed (0: never). `gate`: the proxy's kill switch
  * (OPERATOR_CALL_GATE=0 records and reports the call but holds nothing); the push event does not carry it, so the
  * last known value stands, and a proxy that never said is taken to hold.
  */
-export type CallState = { onCall: boolean; call: string | null; since: number | null; gate: boolean; at: number }
+export type CallState = { onCall: boolean; call: string | null; since: number | null; gate: boolean; at: number; carUntil?: number }
 
 export const CALL_UNKNOWN: CallState = { onCall: false, call: null, since: null, gate: true, at: 0 }
 
@@ -55,12 +66,14 @@ export function parseCall(data: unknown): CallInfo | null {
   const since = typeof e.since === 'number' && Number.isFinite(e.since) && e.since > 0 ? e.since : null
   const out: CallInfo = { onCall: e.on_call, call: e.on_call ? call : null, since: e.on_call ? since : null }
   if (typeof e.gate === 'boolean') out.gate = e.gate
+  const until = carDeadline(e)
+  if (until !== undefined) out.carUntil = until
   return out
 }
 
 /** A report replaces what the pad believed; a report without the kill switch keeps the last known one. */
 export function noteCall(prev: CallState, info: CallInfo, now: number): CallState {
-  return { onCall: info.onCall, call: info.call, since: info.since, gate: info.gate ?? prev.gate, at: now }
+  return { onCall: info.onCall, call: info.call, since: info.since, gate: info.gate ?? prev.gate, at: now, carUntil: info.carUntil ?? 0 }
 }
 
 /** A claim the proxy refused with on_call:true: it is on a call now, and its gate is on (it refused). */
@@ -69,8 +82,9 @@ export function noteCallRefusal(prev: CallState, now: number): CallState {
 }
 
 /** Is the pad holding everything for a call right now? Unknown, stale, gate off or off a call: no (fail-open). */
-export function holding(s: CallState, now: number): boolean {
-  return s.onCall && s.gate && s.at > 0 && now - s.at < CALL_TRUST_MS
+export function holding(s: CallState, now: number, carHost = false): boolean {
+  const exempt = carHost && (s.carUntil ?? 0) > now && now - s.at < CALL_TRUST_MS
+  return s.onCall && s.gate && s.at > 0 && now - s.at < CALL_TRUST_MS && !exempt
 }
 
 /** start: the call began (mute and hold). end: it ended (resume the queue). null: nothing changed. */

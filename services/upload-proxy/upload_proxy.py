@@ -274,7 +274,7 @@ HOST_KINDS = ("car", "browser")
 
 def clean_device(device, host):
     """(device id or None, host kind or None) from what a pad sent; anything malformed is dropped, never guessed."""
-    d = device if isinstance(device, str) and DEVICE_RE.match(device) else None
+    d = device if isinstance(device, str) and DEVICE_RE.fullmatch(device) else None
     h = host if isinstance(host, str) and host in HOST_KINDS else None
     return d, h
 
@@ -289,33 +289,55 @@ PRESENCE_MEMOS = 2000
 class Presence:
     """Which devices hold a push stream right now (or did a moment ago), and which device sent which memo."""
 
-    def __init__(self, grace_s: float = PRESENCE_GRACE_S, memos_max: int = PRESENCE_MEMOS):
+    def __init__(self, grace_s: float = PRESENCE_GRACE_S, memos_max: int = PRESENCE_MEMOS, notify=None):
         self._lock = threading.Lock()
-        self._devices: dict = {}   # device -> {"host", "open", "since", "closed_at"}
+        self._devices: dict = {}   # device -> {host, streams: [opened_at], since, closed_at}
         self._memos: dict = {}     # memo_id -> (device, host)  (insertion ordered, bounded)
         self.grace_s = grace_s
         self._max = memos_max
+        self.notify = notify
 
-    def opened(self, device, host, now: float | None = None) -> None:
-        if not device:
-            return
+    def _live(self, d: dict, now: float) -> dict:
+        # Bound even an edge-held stream or a delayed handler by its original open time, not the time we notice it.
+        streams = [at for at in d["streams"] if now < at + PUSH_MAX_AGE_S]
+        ends = [at + PUSH_MAX_AGE_S for at in d["streams"] if now >= at + PUSH_MAX_AGE_S]
+        if d["closed_at"] is not None:
+            ends.append(d["closed_at"])
+        until = max([at + PUSH_MAX_AGE_S + self.grace_s for at in streams]
+                    + [at + self.grace_s for at in ends], default=0)
+        ok = bool(streams) or now <= until
+        return {"live": ok, "host": d["host"], "streams": len(streams),
+                "since": datetime.fromtimestamp(d["since"], timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if ok else None,
+                "expires_at": until if ok else None}
+
+    def opened(self, device, host, now: float | None = None):
+        device, host = clean_device(device, host)
+        if not device or not host:
+            return None
         now = time.time() if now is None else now
         with self._lock:
-            d = self._devices.setdefault(device, {"host": host, "open": 0, "since": now, "closed_at": None})
-            if d["open"] == 0 and (d["closed_at"] is None or now - d["closed_at"] > self.grace_s):
-                d["since"] = now
-            d["open"] += 1
-            d["host"] = host or d["host"]
+            d = self._devices.setdefault(device, {"host": host, "streams": [], "since": now, "closed_at": None})
+            if not self._live(d, now)["live"] or d["host"] != host:
+                d.update(since=now, host=host, streams=[], closed_at=None)
+            d["streams"].append(now)
+        if self.notify:
+            self.notify()
+        return now  # the stream's identity: overlapping reconnects must close their own registration
 
-    def closed(self, device, now: float | None = None) -> None:
-        if not device:
-            return
+    def closed(self, device, now: float | None = None, stream=None) -> None:
         now = time.time() if now is None else now
         with self._lock:
-            d = self._devices.get(device)
-            if d:
-                d["open"] = max(0, d["open"] - 1)
-                d["closed_at"] = now
+            d = self._devices.get(device) if isinstance(device, str) else None
+            if not d or not d["streams"]:
+                return
+            at = d["streams"][0] if stream is None else stream
+            if at not in d["streams"]:
+                return
+            d["streams"].remove(at)
+            ended = min(now, at + PUSH_MAX_AGE_S)
+            d["closed_at"] = max(d["closed_at"] or ended, ended)
+        if self.notify:
+            self.notify()
 
     def sent(self, memo_id: str, device, host) -> None:
         if not memo_id or not (device or host):
@@ -336,10 +358,8 @@ class Presence:
         with self._lock:
             d = self._devices.get(device) if device else None
             if not d:
-                return {"live": False, "host": None, "streams": 0, "since": None}
-            ok = d["open"] > 0 or (d["closed_at"] is not None and now - d["closed_at"] <= self.grace_s)
-            return {"live": ok, "host": d["host"], "streams": d["open"],
-                    "since": datetime.fromtimestamp(d["since"], timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if ok else None}
+                return {"live": False, "host": None, "streams": 0, "since": None, "expires_at": None}
+            return self._live(d, now)
 
     def devices(self, now: float | None = None) -> list:
         with self._lock:
@@ -348,6 +368,34 @@ class Presence:
 
 
 PRESENCE = Presence()
+
+
+def car_presence(now: float | None = None, presence: "Presence | None" = None) -> dict:
+    """One car-policy answer, only from validated push registrations (never uploads or User-Agent).
+    Multiple live cars: report the lexicographically smallest device id, regardless of connection order.
+    car_expires_at bounds consumers' cached exemption even if the stream or operator feed goes silent.
+    """
+    cars = [d for d in (presence or PRESENCE).devices(now)
+            if d["live"] is True and clean_device(d["device"], d["host"]) == (d["device"], "car")]
+    car = min(cars, key=lambda d: d["device"]) if cars else None
+    return {"in_car": bool(car), "car_device": car["device"] if car else None,
+            "car_since": car["since"] if car else None, "car_expires_at": car["expires_at"] if car else None}
+
+
+def valid_car_presence(view, now: float) -> bool:
+    """Fail closed if a presence provider cannot supply the same bounded evidence sent to the pad and watcher."""
+    if not isinstance(view, dict) or view.get("in_car") is not True:
+        return False
+    device, since, until = (view.get(k) for k in ("car_device", "car_since", "car_expires_at"))
+    if clean_device(device, "car") != (device, "car") or not isinstance(since, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since):
+        return False
+    if isinstance(until, bool) or not isinstance(until, (float, int)) or not now < until < float("inf"):
+        return False
+    try:
+        return datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() < until
+    except (ValueError, OverflowError):
+        return False
 
 
 # ---------------------------------------------------------------- reply claims: who speaks a reply in the cabin
@@ -398,7 +446,7 @@ class ReplyClaims:
     memo's newest claim (see CLAIM_FIELDS)."""
 
     def __init__(self, lease_s: float = CLAIM_LEASE_S, memos_max: int = CLAIM_MEMOS, state_file: str | None = None,
-                 settle_s: float = CLAIM_SETTLE_S, boot_at: float | None = None, quiet=None):
+                 settle_s: float = CLAIM_SETTLE_S, boot_at: float | None = None, quiet=None, in_car=None):
         self._lock = threading.Lock()
         self._m: dict = {}   # reply key (or, for a memo-only claim, memo id) -> state (insertion ordered, bounded)
         self.lease_s = lease_s
@@ -409,6 +457,7 @@ class ReplyClaims:
         # quiet(now) -> True while the operator is on a phone call and the gate is on (OperatorCall.refuses): nobody may
         # START speaking a reply then. None (a bare arbiter, every test that is not about calls): never quiet.
         self.quiet = quiet
+        self.in_car = in_car
         self.loaded = self._load()  # claims read back (0: no file yet), None: the file could not be read
 
     @staticmethod
@@ -511,13 +560,17 @@ class ReplyClaims:
     def car(self, memo_id: str, action: str, device=None, now: float | None = None, reply_key: str | None = None,
             gate: bool = True) -> dict:
         """The car holds (renews its lease), starts or ends the reply. ok False: the phone took it, the car leaves it.
-        ok False with on_call True: the operator is on a phone call, so the car may neither hold nor start the reply,
-        not even renew a live lease (a lease that runs on would keep the phone out for the whole call, and its start
-        would speak into the call); nothing is recorded, and the car keeps the reply at the head of its queue until the
-        call ends. gate False (the car's played beacon / speech start: it already played, refusing it changes nothing
-        but the record) bypasses that."""
+        ok False with on_call True: while the operator is on a phone call without valid live car-host presence,
+        the car may neither hold nor start the reply, not even renew a live lease; nothing is recorded, and the car
+        keeps the reply at the head of its queue until presence returns or the call ends. A live car-host presence
+        exempts only this car claim; the phone take stays held. gate False (a played beacon / speech start: already
+        played) bypasses the request gate but never changes the ownership arbiter."""
         now = time.time() if now is None else now
-        quiet = gate and action in ("hold", "start") and self._quiet(now)
+        try:
+            exempt = self.in_car is not None and valid_car_presence(self.in_car(now), now)
+        except Exception:  # malformed/missing presence cannot exempt an otherwise known call
+            exempt = False
+        quiet = gate and action in ("hold", "start") and self._quiet(now) and not exempt
         with self._lock:
             st = self._state(memo_id, reply_key)
             if st["owner"] == "phone":
@@ -616,8 +669,8 @@ class ReplyClaims:
 # - Written through to CALL_STATE_FILE (beside the claims) so a proxy restart mid-call keeps quiet.
 # - Read: GET /upload/operator. Pushed: one SSE `call` event on every transition (and the current state when a stream
 #   opens); a transition that only staleness causes (no beacon at all) is found by the streams' 15 s beat (check()).
-# - Gate: while on a call the claims refuse the phone's take and the car's hold / start (ReplyClaims, on_call True).
-#   OPERATOR_CALL_GATE=0 keeps recording and reporting the call (gate False on the answers) but never refuses.
+# - Gate: during a call the phone's take remains refused; the car's hold / start is refused unless validated live
+#   car-host push presence exempts car-only speech. OPERATOR_CALL_GATE=0 reports the call but refuses neither.
 CALL_FRESH_S = float(os.environ.get("CALL_FRESH_S", "150"))
 # 3 h = the watcher's MEMO_CALL_HOLD_MAX_S. Was 1 h: the first real call (2026-11-17, Groundwire, ringing at 01:43 UTC,
 # hung up 02:48) outlived it, and the cap let speech back in 4.5 min before the hang-up. A stuck mode costs 3 h of quiet.
@@ -639,7 +692,7 @@ class OperatorCall:
     called (outside the lock) on every on_call transition with {on_call, call, since}."""
 
     def __init__(self, fresh_s: float = CALL_FRESH_S, hold_max_s: float = CALL_HOLD_MAX_S, state_file: str | None = None,
-                 gate: bool = OPERATOR_CALL_GATE, notify=None, now: float | None = None):
+                 gate: bool = OPERATOR_CALL_GATE, notify=None, now: float | None = None, presence=None):
         self._lock = threading.Lock()
         # Held across a transition AND its announcement (outside _lock, so notify may take the push hub's lock): two
         # beats handled on two threads (ring, then an instant decline) are announced in the order they were decided,
@@ -650,9 +703,10 @@ class OperatorCall:
         self.fresh_s, self.hold_max_s, self.gate = fresh_s, hold_max_s, gate
         self.state_file = state_file or None
         self.notify = notify
+        self.presence = presence or car_presence
         self.loaded = self._load()
-        # what was last announced: a restart mid-call starts quiet without a spurious transition
-        self._last = self._eval(time.time() if now is None else now)["on_call"]
+        # Presence is state too: connect/expiry can change policy during the SAME phone call.
+        self._last = self._signature(self._eval(time.time() if now is None else now))
 
     def _load(self) -> int | None:
         if not self.state_file:
@@ -689,32 +743,39 @@ class OperatorCall:
     def _eval(self, now: float) -> dict:
         """The answer of GET /upload/operator (lock held or not needed: reads only). Off a call, device / age_s still
         name the freshest heartbeat, so "is Earshot reporting at all" is answerable from the same route."""
+        car = self.presence(now)
         live = [(st["at"], d, st) for d, st in self._dev.items()
                 if st["call"] and now - st["at"] <= self.fresh_s and st["since"] is not None
                 and now - st["since"] <= self.hold_max_s]
         if live:
             at, d, st = max(live, key=lambda x: x[0])
             return {"on_call": True, "call": st["call"], "since": round(st["since"], 3), "device": d,
-                    "age_s": round(max(0.0, now - at), 1), "gate": self.gate}
+                    "age_s": round(max(0.0, now - at), 1), "gate": self.gate, **car}
         newest = max(((st["at"], d) for d, st in self._dev.items()), default=None)
         return {"on_call": False, "call": None, "since": None, "device": newest[1] if newest else None,
-                "age_s": round(max(0.0, now - newest[0]), 1) if newest else None, "gate": self.gate}
+                "age_s": round(max(0.0, now - newest[0]), 1) if newest else None, "gate": self.gate, **car}
 
     @staticmethod
     def event(view: dict) -> dict:
-        """The SSE `call` event's data for a state (gate rides along: the pad holds nothing when the proxy's gate is off)."""
-        return {"on_call": view["on_call"], "call": view["call"], "since": view["since"], "gate": view["gate"]}
+        """The SSE `call` state; call and car metadata are separate. No replay id."""
+        return {k: view[k] for k in ("on_call", "call", "since", "gate", "in_car", "car_device", "car_since", "car_expires_at")}
+
+    @staticmethod
+    def _signature(view: dict):
+        # Ignore heartbeat age and call-kind changes, but refresh the car deadline on close/reconnect.
+        return tuple(view[k] for k in ("on_call", "in_car", "car_device", "car_since", "car_expires_at"))
 
     def _transition(self, now: float):
-        """Lock held: the view, and whether on_call changed since it was last announced."""
+        """Lock held: the view, and whether call/presence policy changed since its last announcement."""
         view = self._eval(now)
-        changed = view["on_call"] != self._last
-        self._last = view["on_call"]
+        signature = self._signature(view)
+        changed = signature != self._last
+        self._last = signature
         return view, changed
 
     def _announce(self, view: dict, why: str) -> None:
         log("operator_call", on_call=view["on_call"], call=view["call"], device=view["device"], since=view["since"],
-            gate=view["gate"], reason=why)
+            gate=view["gate"], in_car=view["in_car"], car_device=view["car_device"], car_since=view["car_since"], reason=why)
         if self.notify:
             try:
                 self.notify(self.event(view))
@@ -784,6 +845,8 @@ def _publish_call(data: dict) -> None:
 
 
 OPERATOR_CALL = OperatorCall(state_file=CALL_STATE_FILE, notify=_publish_call)
+# Notify outside Presence's lock; OperatorCall serializes its state and announcements before taking PushHub's lock.
+PRESENCE.notify = lambda: OPERATOR_CALL.check()
 
 
 # CLAIMS (the live arbiter) is built below parse_reply_key: reading a v2 state file back needs it.
@@ -923,7 +986,7 @@ def parse_reply_key(key: str):
 
 
 # The live arbiter, read back from CLAIM_STATE_FILE: built here, after parse_reply_key, which reading its keys needs.
-CLAIMS = ReplyClaims(state_file=CLAIM_STATE_FILE, quiet=OPERATOR_CALL.refuses)
+CLAIMS = ReplyClaims(state_file=CLAIM_STATE_FILE, quiet=OPERATOR_CALL.refuses, in_car=car_presence)
 
 
 def _envelope(action: str, memo_id: str, data: dict) -> dict:
@@ -2063,7 +2126,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log("push", status=503, reason="too many streams", remote=self.client_address[0], ua=ua)
             return self.send_error(503, "too many streams")
         client, backlog = sub
-        PRESENCE.opened(device, host)
+        stream = PRESENCE.opened(device, host)
         t0 = time.time()
         sent = 0
         why = "closed"
@@ -2107,7 +2170,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             why = "client_gone"
         finally:
             PUSH.unsubscribe(client)
-            PRESENCE.closed(device)
+            if stream is not None:
+                PRESENCE.closed(device, stream=stream)
             log("push", status=200, phase="close", reason=why, sent=sent, s=int(time.time() - t0),
                 device=device, remote=self.client_address[0])
 
