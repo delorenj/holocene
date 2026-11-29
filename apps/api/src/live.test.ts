@@ -381,7 +381,7 @@ test("sales: when op cannot give the key the source is unavailable with the reas
   const { apps } = await read(h);
   const sales = apps[0].sources.sales;
   assert.equal(sales.status, "unavailable");
-  assert.match(sales.detail ?? "", /1Password/);
+  assert.match(sales.detail ?? "", /DeLoSecrets/);
   assert.equal(sales.data, undefined);
   assert.equal(h.calls.fetch.filter((c) => c.url.includes("stripe.com")).length, 0);
 });
