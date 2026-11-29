@@ -256,7 +256,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
   }
   let declarationActive = 0;
   const declarationWaiters: Array<() => void> = [];
-  const modeCache = new Map<string, { at: number; pending: boolean; promise: Promise<ProjectModeView> }>();
+  const modeCache = new Map<string, { at: number; pending: boolean; promise: Promise<ProjectModeView>; value?: ProjectModeView; stale?: ProjectModeView }>();
   async function readMode(p: ProjectRecord): Promise<ProjectModeView> {
     if (declarationActive >= DECLARATION_CONCURRENCY) await new Promise<void>((resolve) => declarationWaiters.push(resolve));
     else declarationActive++;
@@ -274,12 +274,14 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       const key = `${p.id}:${p.repoPath}`;
       const now = deps.now();
       let entry = modeCache.get(key);
-      if (!entry || (!entry.pending && now - entry.at >= CACHE_TTL_MS)) {
-        const next = { at: now, pending: true, promise: Promise.resolve(unavailableMode()) };
-        next.promise = readMode(p).finally(() => { next.pending = false; next.at = deps.now(); });
+      if (!entry || (!entry.pending && now - entry.at >= (deps.snapshotTtlMs ?? CACHE_TTL_MS))) {
+        const next: NonNullable<typeof entry> = { at: now, pending: true, promise: Promise.resolve(unavailableMode()), stale: entry?.value };
+        next.promise = readMode(p).then((value) => { next.value = value; return value; }).finally(() => { next.pending = false; next.at = deps.now(); });
         entry = next; modeCache.set(key, next);
       }
-      out.set(p.id, await entry.promise);
+      // With serve-stale on (production), a declaration re-read never holds the list up:
+      // the previous answer stands until the new one is in.
+      out.set(p.id, entry.pending && entry.stale && deps.serveStaleMs ? entry.stale : await entry.promise);
     }));
     return out;
   }
