@@ -452,17 +452,22 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const run = resolveRun(f, ms);
     if (run.key) runs.set(f.id, run.key);
   }
-  // Retain compatibility for producers with no cause scalar at all. Only an
-  // unclosed observed turn may supply continuity; an explicit absent/invalid
-  // cause must never borrow the currently active WORK episode.
+  // Retain compatibility for producers with no cause scalar at all. Continuity
+  // includes a terminal's source instant while its observed turn is still active;
+  // a boundary at the same instant without an active turn is uncertain instead.
+  // An explicit absent/invalid cause cannot borrow the active WORK episode.
   const startsAtTime = new Map<string, number>();
   const closesAt = new Map<string, number>();
+  const closesAtTime = new Set<string>();
   for (const { fact: f, ms } of ordered) {
     if (f.type.endsWith("turn.started")) {
       const key = JSON.stringify([nativeScope(f), ms]); startsAtTime.set(key, (startsAtTime.get(key) ?? 0) + 1);
     }
     const run = runs.get(f.id);
-    if (run && f.type.endsWith("turn.completed")) closesAt.set(run, Math.min(closesAt.get(run) ?? Infinity, ms));
+    if (run && f.type.endsWith("turn.completed")) {
+      closesAt.set(run, Math.min(closesAt.get(run) ?? Infinity, ms));
+      closesAtTime.add(JSON.stringify([nativeScope(f), ms]));
+    }
   }
   const activeRuns = new Map<string, string>();
   for (const { fact: f, ms } of ordered) {
@@ -473,8 +478,10 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (f.type.endsWith("turn.started")) activeRuns.set(scope, `e:${f.id}`);
     else if (!f.causationId && !own && !runEvidence.get(f.id)?.uncertain && !f.turnId) {
       const active = activeRuns.get(scope), start = active ? byId.get(active.slice(2)) : undefined;
-      if ((startsAtTime.get(JSON.stringify([scope, ms])) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
-      else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms < (closesAt.get(active) ?? Infinity)) runs.set(f.id, active);
+      const instant = JSON.stringify([scope, ms]);
+      if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
+      else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms <= (closesAt.get(active) ?? Infinity)) runs.set(f.id, active);
+      else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: true });
     }
     if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }

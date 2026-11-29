@@ -886,7 +886,7 @@ for (const [name, native, correlation, callId] of [
 });
 
 const canonicalWork = (facts: Array<{ id: string }>) => [...facts].sort((a, b) => a.id.localeCompare(b.id));
-type EpisodeEnvelope = { id: string; type: string; time: string; causationid?: string; correlationid: string; data: Record<string, unknown> };
+type EpisodeEnvelope = { id: string; type: string; time: string; causationid?: string | null; correlationid: string; data: Record<string, unknown> };
 
 // Owner-helper scalar shape, including the legal tool/terminal fork produced
 // when both hook snapshots observe the same start. Neither tool has a turn id.
@@ -940,6 +940,74 @@ for (const variant of ["fork", "tool-only-anchor", "delayed-tool", "late-old-ter
       assert.equal(afterList.coverage.unknownPurpose, 0);
     } finally { await h.app.close(); s.close(); }
   });
+}
+
+for (const causeMode of ["intact", "null", "absent"] as const) {
+  for (const sameTime of [false, true]) {
+    for (const reverse of [false, true]) test(`real store/GET F3 no-cause boundary: ${causeMode}, sameTime=${sameTime}, reverse=${reverse}`, async () => {
+      const events = forkedNativeFacts();
+      events.slice(3).forEach((e, i) => { e.time = `2026-11-28T11:0${5 + (sameTime ? 0 : i)}:00.000Z`; });
+      events[5].causationid = events[3].id; // terminal is a sibling, not evidence of the tool's cause
+      if (causeMode === "null") events[4].causationid = null;
+      if (causeMode === "absent") delete events[4].causationid;
+      const s = new EventStore(":memory:"); let reads = 0;
+      const real = storeEvents(s), h = realHarness(s, { events: (...args) => { reads++; return real(...args); } });
+      const ingest = (xs: EpisodeEnvelope[]) => (reverse ? [...xs].reverse() : xs).forEach(e => seed(s, e, "2026-11-28T11:59:00Z"));
+      try {
+        ingest(events.slice(0, 3));
+        const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+        assert.deepEqual(before.work.map((f: { id: string }) => f.id).sort(), events.slice(0, 3).map(e => e.id).sort());
+        assert.equal(before.lastWorkAt, "2026-11-28T11:00:00.000Z");
+        assert.equal(before.work.find((f: { id: string }) => f.id === events[1].id).outcome, "failed");
+        ingest(events.slice(3));
+        assert.deepEqual(await h.get("/api/modules/project-activity/alpha/timeline"), before, "unexpired snapshot");
+        assert.equal(reads, 1);
+        h.clock.t += 6000;
+        const afterList = await h.get(), after = await h.get("/api/modules/project-activity/alpha/timeline");
+        assert.equal(reads, 2, "list and timeline share the expired snapshot read");
+        assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work), "same-time monitoring cannot add work or rewrite retained facts");
+        assert.equal(after.lastWorkAt, before.lastWorkAt);
+        assert.deepEqual(afterList.projects, beforeList.projects, "Recent ordering and last work stay unchanged");
+        assert.equal(afterList.coverage.ignoredRoutine, 3);
+        assert.equal(afterList.coverage.unknownPurpose, 0);
+      } finally { await h.app.close(); s.close(); }
+    });
+  }
+}
+
+// Check the other side of the same coarse terminal instant without treating
+// its arbitrary id order as evidence. Positive scheduled work still counts.
+for (const causeMode of ["null", "absent"] as const) {
+  for (const positive of [false, true]) {
+    for (const reverse of [false, true]) test(`real store/GET F3 closed-boundary control: ${causeMode}, positive=${positive}, reverse=${reverse}`, async () => {
+      const events = forkedNativeFacts();
+      events.slice(3).forEach(e => { e.time = "2026-11-28T11:05:00.000Z"; });
+      events[4].id = "ffff0000-0000-4000-8000-000000000005"; // after the terminal
+      events[5].causationid = events[3].id;
+      if (causeMode === "null") events[4].causationid = null; else delete events[4].causationid;
+      if (positive) events.slice(3).forEach(e => {
+        const payload = e.data.payload as Record<string, unknown>;
+        payload.platform = "cron"; payload.purpose = "ticket-delegation";
+      });
+      const s = new EventStore(":memory:"), h = realHarness(s);
+      const ingest = (xs: EpisodeEnvelope[]) => (reverse ? [...xs].reverse() : xs).forEach(e => seed(s, e, "2026-11-28T11:59:00Z"));
+      try {
+        ingest(events.slice(0, 3));
+        const before = await h.get("/api/modules/project-activity/alpha/timeline");
+        ingest(events.slice(3));
+        assert.deepEqual(await h.get("/api/modules/project-activity/alpha/timeline"), before);
+        h.clock.t += 6000;
+        const after = await h.get("/api/modules/project-activity/alpha/timeline"), list = await h.get();
+        const earlier = after.work.filter((f: { id: string }) => events.slice(0, 3).some(e => e.id === f.id));
+        assert.deepEqual(canonicalWork(earlier), canonicalWork(before.work));
+        assert.deepEqual(after.work.map((f: { id: string }) => f.id).sort(), (positive ? events : events.slice(0, 3)).map(e => e.id).sort());
+        assert.equal(after.lastWorkAt, positive ? "2026-11-28T11:05:00.000Z" : "2026-11-28T11:00:00.000Z");
+        assert.equal(list.projects[0].lastWorkAt, after.lastWorkAt);
+        assert.equal(list.coverage.ignoredRoutine, positive ? 0 : 2);
+        assert.equal(list.coverage.unknownPurpose, positive ? 0 : 1);
+      } finally { await h.app.close(); s.close(); }
+    });
+  }
 }
 
 for (const reverse of [false, true]) test(`real store/GET unrelated late cycles isolate their component, reverse=${reverse}`, async () => {

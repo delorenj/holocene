@@ -586,6 +586,28 @@ test("causal membership: contradictory native turn and observed cause is unknown
   assert.equal(result.ignoredRoutine, 1); assert.equal(result.unknownPurpose, 1);
 });
 
+// F3: missing causal scalars use only the observed, bounded compatibility path.
+// A coarse terminal instant is inclusive while active, uncertain after closure;
+// explicit work remains work and a later independent tool is not swallowed.
+for (const position of ["before-terminal", "after-terminal"] as const) test(`no-cause terminal boundary: ${position} never fabricates monitoring work`, () => {
+  const scope = { producer: "hermes-agent:director", correlationId: "coarse-terminal" };
+  const instant = "2026-11-28T11:05:00Z";
+  const facts = [
+    fact({ ...scope, id: "a-monitor", type: "bloodbank.conversation.turn.started", turnId: "monitor", at: instant, routine: true, cwd: "/repos/alpha" }),
+    fact({ ...scope, id: "m-terminal", causationId: "a-monitor", turnId: "monitor", at: instant, noReply: true, cwd: "/repos/alpha" }),
+    fact({ ...scope, id: position === "before-terminal" ? "b-tool" : "z-tool", type: "bloodbank.agent.tool.completed", at: instant, cwd: "/repos/alpha" }),
+    fact({ ...scope, id: "later-genuine-tool", type: "bloodbank.agent.tool.completed", at: "2026-11-28T11:06:00Z", cwd: "/repos/alpha" }),
+    fact({ ...scope, id: "z-positive", type: "bloodbank.agent.tool.completed", at: instant, workPurpose: true, scheduled: true, cwd: "/repos/beta" })
+  ];
+  for (const reverse of [false, true]) {
+    const result = attributeWorkFacts(reverse ? [...facts].reverse() : facts, [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
+    assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id), ["later-genuine-tool"]);
+    assert.deepEqual(result.byProject.get("beta")!.facts.map(f => f.id), ["z-positive"]);
+    assert.equal(result.ignoredRoutine, position === "before-terminal" ? 3 : 2);
+    assert.equal(result.unknownPurpose, position === "before-terminal" ? 0 : 1);
+  }
+});
+
 test("unknown repeated native tool ids remain non-unique even with a native turn scalar but no start", () => {
   const result = attributeWorkFacts([
     fact({ id: "work", correlationId: "same", turnId: "repeatable", toolId: "same", cwd: "/repos/alpha" }),
