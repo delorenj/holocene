@@ -1,10 +1,12 @@
-"""Private Jev consumer. No memo, bus, bucket, model, scheduler or device provisioning."""
+"""Private Jev consumer. No memo, bus, bucket, model or scheduler. Device credentials come from the environment
+(device_credentials.py, HOLOC-73); nothing here mints or stores one."""
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import socket
 import json
 import os
@@ -182,7 +184,16 @@ class Consumer:
             self.slots.release()
 
 
-def server(consumer, port=8769):
+def bind_address(raw) -> str:
+    """A literal IP to listen on, loopback by default. Never the unspecified address: the only widening
+    allowed is one named interface (the docker0 gateway, so Traefik in Docker can reach it)."""
+    address = ipaddress.ip_address(raw or "127.0.0.1")
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError("bind address must name one interface")
+    return str(address)
+
+
+def server(consumer, port=8769, bind="127.0.0.1"):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             code, body = consumer.read(self.path, self.headers.get("Authorization"))
@@ -199,23 +210,27 @@ def server(consumer, port=8769):
 
         def log_message(self, format, *args):
             pass
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return ThreadingHTTPServer((bind_address(bind), port), Handler)
 
 
 def main():
-    # Explicitly opt in only after HOLOC-73 provisions native per-device credentials.
+    # Opt-in by the unit (HOLOCENE_PAD_DIGEST_ENABLED=1): a bare run still refuses.
     if os.environ.get("HOLOCENE_PAD_DIGEST_ENABLED") != "1":
-        raise SystemExit("private digest reads disabled (HOLOC-73)")
+        raise SystemExit("private digest reads disabled (set HOLOCENE_PAD_DIGEST_ENABLED=1; HOLOC-73)")
     from converse import Desk
+    from device_credentials import load_devices
     from inbox_watcher import synthesize, TtsGate
-    devices = json.loads(os.environ.get("JEV_DIGEST_DEVICES", "{}"))
+    devices = load_devices()
     if not devices:
         raise SystemExit("private digest reads disabled: no devices")
     desk = Desk(Path(os.environ.get("MEMO_STATE_DIR", str(Path.home() / ".local/state/holocene-auto"))))
     def render(text, tmp, voice):
         path, _ = synthesize(text, tmp, voice=voice, prio=TtsGate.REPLY, timeout=12, max_bytes=MAX_AUDIO)
         return path.read_bytes()
-    server(Consumer(devices, desk, render), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769"))).serve_forever()
+    # Loopback unless the unit names one interface: Traefik runs in Docker and reaches this process
+    # through the docker0 gateway (host.docker.internal), the form-intake/target-watch pattern.
+    server(Consumer(devices, desk, render), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769")),
+           os.environ.get("HOLOCENE_PAD_DIGEST_BIND", "127.0.0.1")).serve_forever()
 
 
 if __name__ == "__main__":

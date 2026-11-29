@@ -1,19 +1,32 @@
 [Unit]
-Description=Holocene private Agent Pad session digest/audio consumer (HOLOC-73 disabled)
+Description=Holocene private Agent Pad session digest/audio consumer (172.17.0.1:8769 behind Traefik, HOLOC-73)
 Documentation=file://%h/code/33GOD/holocene/services/inbox-watcher/HOLOC-51-focus.md
-# No install target: this candidate must not be enabled or started by normal deploys.
-ConditionEnvironment=HOLOCENE_PAD_DIGEST_ENABLED=1
-After=network-online.target
+After=network-online.target jev-digest-serve.service
+Wants=jev-digest-serve.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=%h/code/33GOD/holocene/services/inbox-watcher
-ExecStart=/usr/bin/python3 -u %h/code/33GOD/holocene/services/inbox-watcher/pad_digest.py
-Environment=HOLOCENE_PAD_DIGEST_ENABLED=0
+# Device secrets arrive in the ENVIRONMENT only: op run resolves the op:// refs in the env file at start
+# (op-router -> OpenBao, paid by the user manager's OP_SERVICE_ACCOUNT_TOKEN). Nothing is at rest on disk.
+ExecStart=%h/.local/bin/op run --env-file=%h/code/33GOD/holocene/services/inbox-watcher/holocene-pad-digest.env.op -- /usr/bin/python3 -u %h/code/33GOD/holocene/services/inbox-watcher/pad_digest.py
+Environment=HOLOCENE_PAD_DIGEST_ENABLED=1
+# The docker0 gateway, not loopback and never 0.0.0.0: Traefik runs in Docker and reaches this as
+# host.docker.internal:8769 (the form-intake / target-watch-sink pattern). The route is Path-limited to
+# /v1/pad-digest and /v1/pad-summary (traefik dynamic/agent-pad-digest.yml); this process re-checks the bearer.
+Environment=HOLOCENE_PAD_DIGEST_BIND=172.17.0.1
+Environment=HOLOCENE_PAD_DIGEST_PORT=8769
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
-# No device secret, public route or opt-in supplied. HOLOC-73 owns all provisioning.
-Restart=no
+# VOX_API_KEY (the watcher's vox credential, for /v1/pad-summary audio) is resolved by the env file too: op run
+# strips OP_SERVICE_ACCOUNT_TOKEN from the child, so memo_common's in-process `op read` of a ref cannot work here.
+# 172.17.0.1 exists only once Docker is up; keep trying instead of giving up at boot.
+Restart=on-failure
+RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 UMask=0077
+
+[Install]
+WantedBy=default.target
