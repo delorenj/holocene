@@ -24,7 +24,7 @@ export function editDraft(row: CandybarRow, execution: Execution): Draft {
 }
 export function validateDraft(d: Draft): { execution: Execution; tags: string[] } | { error: string } {
   const tags = d.tags.split(",").map((s) => s.trim()).filter(Boolean);
-  if (d.kind === "entrypoint") return d.execution.startsWith("/") && !!d.execution.trim() ? { execution: { entrypoint: d.execution.trim() }, tags } : { error: "Entrypoint must be an absolute existing file on the Candybar host." };
+  if (d.kind === "entrypoint") return d.execution.startsWith("/") && !/[\0\uD800-\uDFFF]/u.test(d.execution) ? { execution: { entrypoint: d.execution }, tags } : { error: "Entrypoint must be an absolute existing file on the Candybar host." };
   let runner: unknown;
   try { runner = JSON.parse(d.execution); } catch { return { error: "Runner must be valid JSON with Candybar wire keys." }; }
   if (!runner || typeof runner !== "object" || Array.isArray(runner) || (runner as Record<string, unknown>).kind !== d.kind) return { error: `Runner JSON must have kind ${d.kind}.` };
@@ -44,6 +44,15 @@ export function registration(d: Draft): Record<string, unknown> | { error: strin
   if ("error" in parsed) return parsed;
   return { name: d.name, schedule: d.schedule.trim(), timezone: d.timezone, tags: parsed.tags, enabled: false, ...parsed.execution };
 }
+// Runner JSON objects have no key order; argv and nested data arrays do.
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => sameJson(value, b[i]));
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  return Object.keys(left).length === Object.keys(right).length && Object.keys(left).every((key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]));
+}
+
 export function changedDefinition(original: Draft, draft: Draft): Record<string, unknown> | { error: string } {
   const parsed = validateDraft(draft);
   if ("error" in parsed) return parsed;
@@ -54,6 +63,6 @@ export function changedDefinition(original: Draft, draft: Draft): Record<string,
   try { new Intl.DateTimeFormat("en-US", { timeZone: draft.timezone }); } catch { return { error: "Use an IANA timezone such as America/New_York." }; }
   if (draft.schedule.trim() !== original.schedule) patch.schedule = draft.schedule.trim();
   if (draft.timezone !== original.timezone) patch.timezone = draft.timezone;
-  if (JSON.stringify(parsed.execution) !== JSON.stringify(before.execution)) Object.assign(patch, parsed.execution);
+  if (!sameJson(parsed.execution, before.execution)) Object.assign(patch, parsed.execution);
   return patch;
 }

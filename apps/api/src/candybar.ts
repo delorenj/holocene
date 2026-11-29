@@ -804,10 +804,11 @@ async function readRunnerLimits(fetchImpl: Fetch, baseUrl: string, ids: string[]
   const worker = async () => {
     while (next < due.length) {
       const id = due[next++];
+      const gen = generation;
       const raw = await getJson(fetchImpl, baseUrl, `/candybars/${encodeURIComponent(id)}/runner`);
       const limitMs = raw.ok ? runnerLimitMs(raw.body) : undefined;
-      // An unreadable answer is not cached: the next refresh asks again.
-      if (raw.ok && limitMs !== undefined) runnerCache.set(id, { at: now, limitMs });
+      // Unreadable or pre-write answers cannot repopulate the invalidated runner cache.
+      if (gen === generation && raw.ok && limitMs !== undefined) runnerCache.set(id, { at: now, limitMs });
       out.set(id, limitMs);
     }
   };

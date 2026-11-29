@@ -1,9 +1,9 @@
 // Candybar Definitions adapter. Keep the runner kinds and wire keys aligned with candybar/src/candybar/runners.py.
 export type Runner =
-  | { kind: "exec"; argv: string[]; workdir?: string; env?: Record<string, string>; timeout_s?: number; on_failure?: string[] }
-  | { kind: "systemd"; unit: string; on_failure?: string[] }
-  | { kind: "hermes"; profile: string; job_id: string; timeout_s?: number; on_failure?: string[] }
-  | { kind: "n8n"; webhook?: string; url?: string; data?: Record<string, unknown>; timeout_s?: number; on_failure?: string[] };
+  | { kind: "exec"; argv: string[]; workdir?: string | null; env?: Record<string, string>; timeout_s?: number | null; on_failure?: string[] | null }
+  | { kind: "systemd"; unit: string; on_failure?: string[] | null }
+  | { kind: "hermes"; profile: string; job_id: string; timeout_s?: number; on_failure?: string[] | null }
+  | { kind: "n8n"; webhook?: string | null; url?: string | null; data?: Record<string, unknown>; timeout_s?: number; on_failure?: string[] | null };
 export type Execution = { runner: Runner; entrypoint?: never } | { entrypoint: string; runner?: never };
 export type Registration = { name: string; schedule: string; timezone: string; tags: string[]; enabled: false } & Execution;
 export type DefinitionPatch = Partial<Pick<Registration, "schedule" | "timezone"> & Execution>;
@@ -11,25 +11,29 @@ export type DefinitionPatch = Partial<Pick<Registration, "schedule" | "timezone"
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every((k) => allowed.includes(k));
 const word = (v: unknown): v is string => typeof v === "string" && !!v.trim() && !/[\0-\x1f\x7f]/.test(v);
-const argv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 256 && v.every((x) => typeof x === "string" && !/[\0]/.test(x)) && word(v[0]) && (!v[0].includes("/") || v[0].startsWith("/"));
+// OS paths and argv may contain tabs/newlines. Only NUL and unpaired UTF-16 surrogates are unsafe for UTF-8/jsonb.
+const safeText = (v: unknown): v is string => typeof v === "string" && !/[\0\uD800-\uDFFF]/u.test(v);
+const argv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 256 && v.every(safeText) && !!v[0].trim() && (!v[0].includes("/") || v[0].startsWith("/"));
 const timeout = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 604800;
 
 export function parseRunner(v: unknown): Runner | undefined {
   if (!record(v) || !word(v.kind)) return;
   const common = ["kind", "on_failure"];
-  if (v.on_failure !== undefined && !argv(v.on_failure)) return;
+  if (v.on_failure != null && !argv(v.on_failure)) return;
   if (v.kind === "exec" && keys(v, [...common, "argv", "workdir", "env", "timeout_s"]) && argv(v.argv) &&
-      (v.workdir === undefined || (word(v.workdir) && v.workdir.startsWith("/"))) &&
-      (v.timeout_s === undefined || timeout(v.timeout_s)) &&
-      (v.env === undefined || (record(v.env) && Object.keys(v.env).length <= 256 && Object.entries(v.env).every(([k, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !k.startsWith("CANDYBAR_") && typeof value === "string" && !value.includes("\0"))))) return v as Runner;
+      (v.workdir == null || (safeText(v.workdir) && v.workdir.startsWith("/"))) &&
+      (v.timeout_s == null || timeout(v.timeout_s)) &&
+      (v.env === undefined || (record(v.env) && Object.keys(v.env).length <= 256 && Object.entries(v.env).every(([k, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !k.startsWith("CANDYBAR_") && safeText(value))))) return v as Runner;
   if (v.kind === "systemd" && keys(v, [...common, "unit"]) && typeof v.unit === "string" && /^[A-Za-z0-9_.:@\\][A-Za-z0-9_.:@\\-]*\.service$/.test(v.unit)) return v as Runner;
   if (v.kind === "hermes" && keys(v, [...common, "profile", "job_id", "timeout_s"]) &&
       [v.profile, v.job_id].every((x) => typeof x === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:@-]*$/.test(x)) &&
       (v.timeout_s === undefined || timeout(v.timeout_s))) return v as Runner;
+  // Deliberate adapter boundary: allowlisted structure here; Candybar is authoritative for URL ports,
+  // Python's ASCII-escaped data byte limit and recursively unsafe data strings. Its 422 is forwarded, never success.
   if (v.kind === "n8n" && keys(v, [...common, "webhook", "url", "data", "timeout_s"]) &&
-      (v.webhook === undefined) !== (v.url === undefined) &&
-      (v.webhook === undefined || (typeof v.webhook === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:@/-]*$/.test(v.webhook) && !v.webhook.split("/").includes(".."))) &&
-      (v.url === undefined || (typeof v.url === "string" && /^https?:\/\/[^\s/?#]+(\/\S*)?$/.test(v.url))) &&
+      (v.webhook == null) !== (v.url == null) &&
+      (v.webhook == null || (typeof v.webhook === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:@/-]*$/.test(v.webhook) && !v.webhook.split("/").includes(".."))) &&
+      (v.url == null || (typeof v.url === "string" && /^https?:\/\/[^\s/?#]+(\/\S*)?$/.test(v.url))) &&
       (v.timeout_s === undefined || timeout(v.timeout_s)) &&
       (v.data === undefined || (record(v.data) && JSON.stringify(v.data).length <= 65536))) return v as Runner;
 }
@@ -40,7 +44,7 @@ export function parseExecution(v: Record<string, unknown>): Execution | undefine
     const runner = parseRunner(v.runner);
     return runner ? { runner } : undefined;
   }
-  return typeof v.entrypoint === "string" && v.entrypoint.startsWith("/") && word(v.entrypoint) ? { entrypoint: v.entrypoint } : undefined;
+  return safeText(v.entrypoint) && v.entrypoint.startsWith("/") ? { entrypoint: v.entrypoint } : undefined;
 }
 
 export function parseDefinitionBody(raw: unknown, mode: "register" | "edit"): { value: Registration | DefinitionPatch } | { error: string } {
@@ -76,9 +80,6 @@ export function parseDefinitionBody(raw: unknown, mode: "register" | "edit"): { 
 
 export function parseRunnerRead(raw: unknown): Execution | undefined {
   if (!record(raw) || !keys(raw, ["runner", "entrypoint"])) return;
-  const runner = raw.runner === null ? undefined : parseRunner(raw.runner);
-  const entrypoint = raw.entrypoint === null ? undefined : raw.entrypoint;
-  if (!!runner === !!entrypoint) return;
-  if (runner) return { runner };
-  return typeof entrypoint === "string" && entrypoint.startsWith("/") && word(entrypoint) ? { entrypoint } : undefined;
+  if ((raw.runner != null) === (raw.entrypoint != null)) return;
+  return raw.runner != null ? parseExecution({ runner: raw.runner }) : parseExecution({ entrypoint: raw.entrypoint });
 }
