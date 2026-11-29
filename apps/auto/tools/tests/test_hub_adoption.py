@@ -3,7 +3,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -21,6 +23,10 @@ def snapshot(root):
 
 
 class VersionHookTests(unittest.TestCase):
+    """Transition-based tests: they read the starting values at test time, so
+    they keep holding after every legitimate hub version bump. Nothing here
+    pins current numbers."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="holoc82-version-")
         self.addCleanup(self.temp.cleanup)
@@ -41,30 +47,57 @@ class VersionHookTests(unittest.TestCase):
         return subprocess.run([node, HOOK, *args], cwd=self.root, env=self.env,
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
+    def reset_authority(self):
+        # The checked-in authority is the starting state; the exact numbers are
+        # whatever the current release is, never literals baked into the test.
+        shutil.copyfile(ROOT / AUTHORITY, self.root / AUTHORITY)
+
+    def read_start(self):
+        result = self.run_hook()
+        self.assertEqual(0, result.returncode, result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def expected_bump(self, start, increment):
+        major, minor, patch = map(int, start["version"].split("."))
+        if increment == "major":
+            return f"{major + 1}.0.0"
+        if increment == "minor":
+            return f"{major}.{minor + 1}.0"
+        return f"{major}.{minor}.{patch + 1}"
+
     def test_read_is_exact_final_line_json_and_changes_nothing(self):
         before = snapshot(self.root)
         result = self.run_hook()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual({"version": "0.2.11", "android_code": 13}, json.loads(result.stdout.splitlines()[-1]))
+        start = self.read_start()
+        self.assertEqual({"version": start["version"], "android_code": start["android_code"]},
+                         json.loads(result.stdout.splitlines()[-1]))
         self.assertEqual(before, snapshot(self.root))
 
     def test_every_increment_changes_exact_auto_file_and_never_git_or_web(self):
-        for increment, expected in [("patch", "0.2.12"), ("minor", "0.3.0"), ("major", "1.0.0")]:
+        for increment in ["patch", "minor", "major"]:
             with self.subTest(increment=increment):
-                shutil.copyfile(ROOT / AUTHORITY, self.root / AUTHORITY)
+                self.reset_authority()
+                start = self.read_start()
                 before = snapshot(self.root)
                 result = self.run_hook("bump", increment)
                 self.assertEqual(0, result.returncode, result.stderr)
                 data = json.loads(result.stdout.splitlines()[-1])
-                self.assertEqual({"version": expected, "android_code": 14, "files": [AUTHORITY]}, data)
+                self.assertEqual(self.expected_bump(start, increment), data["version"])
+                self.assertEqual(start["android_code"] + 1, data["android_code"])
+                self.assertEqual([AUTHORITY], data["files"])
                 after = snapshot(self.root)
                 self.assertEqual(data["files"], [p for p in after if after[p] != before.get(p)])
-                self.assertEqual({"version": expected, "android_code": 14}, json.loads(self.run_hook().stdout))
+                self.assertEqual({"version": data["version"], "android_code": data["android_code"]},
+                                 json.loads(self.run_hook().stdout))
+                self.assertFalse((self.root / "git-invoked").exists())
+                self.assertEqual(before["package.json"], after["package.json"])
 
     def test_repeated_bumps_increase_code(self):
-        for code in range(14, 17):
+        start = self.read_start()
+        for offset in range(1, 4):
             data = json.loads(self.run_hook("bump", "patch").stdout)
-            self.assertEqual(code, data["android_code"])
+            self.assertEqual(start["android_code"] + offset, data["android_code"])
         self.assertFalse((self.root / "git-invoked").exists())
 
     def test_invalid_args_and_suffix_refuse_without_mutation(self):
@@ -73,7 +106,8 @@ class VersionHookTests(unittest.TestCase):
             self.assertNotEqual(0, self.run_hook(*args).returncode)
             self.assertEqual(before, snapshot(self.root))
         path = self.root / AUTHORITY
-        path.write_text(path.read_text().replace('versionName = "0.2.11"', 'versionName = "0.2.11-internal"'))
+        current = self.read_start()["version"]
+        path.write_text(path.read_text().replace(f'versionName = "{current}"', f'versionName = "{current}-internal"'))
         for args in [(), ("bump", "patch")]:
             before = snapshot(self.root)
             self.assertNotEqual(0, self.run_hook(*args).returncode)
@@ -81,12 +115,42 @@ class VersionHookTests(unittest.TestCase):
 
     def test_code_overflow_and_duplicate_authority_refuse(self):
         path = self.root / AUTHORITY
-        path.write_text(path.read_text().replace("versionCode = 13", "versionCode = 2100000000"))
+        current_code = self.read_start()["android_code"]
+        path.write_text(path.read_text().replace(f"versionCode = {current_code}", "versionCode = 2100000000"))
         before = snapshot(self.root)
         self.assertNotEqual(0, self.run_hook("bump", "patch").returncode)
         self.assertEqual(before, snapshot(self.root))
+        self.reset_authority()
         path.write_text(path.read_text() + '\nversionName = "1.2.3"\n')
         self.assertNotEqual(0, self.run_hook().returncode)
+
+    def test_current_authority_survives_a_simulated_hub_patch_bump(self):
+        # Simulate the hub's first real bump in a private fixture, then re-run
+        # the whole transition suite against the post-bump authority. This is
+        # the regression that pinned-numbers tests fail after a legitimate bump.
+        start = self.read_start()
+        result = self.run_hook("bump", "patch")
+        self.assertEqual(0, result.returncode, result.stderr)
+        bumped = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(self.expected_bump(start, "patch"), bumped["version"])
+        self.assertEqual(start["android_code"] + 1, bumped["android_code"])
+        # Post-bump read still reports the new authority exactly.
+        reread = json.loads(self.run_hook().stdout)
+        self.assertEqual(bumped["version"], reread["version"])
+        self.assertEqual(bumped["android_code"], reread["android_code"])
+        # A further bump keeps transitioning from the new baseline.
+        result = self.run_hook("bump", "patch")
+        self.assertEqual(0, result.returncode, result.stderr)
+        again = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(self.expected_bump(bumped, "patch"), again["version"])
+        self.assertEqual(bumped["android_code"] + 1, again["android_code"])
+
+    def test_current_checkout_authority_is_valid_semver_without_pinning(self):
+        result = subprocess.run(["node", HOOK], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        data = json.loads(result.stdout.splitlines()[-1])
+        self.assertRegex(data["version"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertGreater(data["android_code"], 0)
 
 
 class AdapterTests(unittest.TestCase):
@@ -160,6 +224,40 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("mobile-deploy-hub", result.stderr)
 
+    def test_web_versioning_owns_no_tags_after_an_auto_hub_tag(self):
+        # The web versioning manifest must never read or create v* tags: Auto hub
+        # releases own that namespace. Even with a fake Auto tag v0.2.12 present
+        # in a private git fixture, a web version:bump must only touch
+        # package.json and never invoke git for tags.
+        with tempfile.TemporaryDirectory(prefix="holoc82-webtag-") as temp:
+            root = Path(temp)
+            (root / ".mise/scripts").mkdir(parents=True)
+            shutil.copyfile(ROOT / ".mise/scripts/versioning.sh", root / ".mise/scripts/versioning.sh")
+            shutil.copyfile(ROOT / ".mise/version-files.conf", root / ".mise/version-files.conf")
+            shutil.copyfile(ROOT / "package.json", root / "package.json")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            git = ["git", "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture"]
+            subprocess.run([*git, "add", "."], cwd=root, check=True)
+            subprocess.run([*git, "commit", "-qm", "fixture"], cwd=root, check=True)
+            # Fake Auto hub release tag in the namespace web must not adopt.
+            subprocess.run(["git", "tag", "-a", "v0.2.12", "-m", "v0.2.12"], cwd=root, check=True)
+            self.assertIn("v0.2.12", subprocess.check_output(["git", "tag", "--list", "v*"], cwd=root, text=True))
+            # No active gittag manifest entry (only the commented type list may mention it).
+            entries = [line for line in (root / ".mise/version-files.conf").read_text().splitlines()
+                       if line.strip() and not line.strip().startswith("#")]
+            self.assertFalse(any(line.split()[0] == "gittag" for line in entries))
+            before_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+            start_version = json.loads((root / "package.json").read_text())["version"]
+            result = subprocess.run(["bash", ".mise/scripts/versioning.sh", "bump", "patch"],
+                                    cwd=root, text=True, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            bumped = json.loads((root / "package.json").read_text())["version"]
+            self.assertEqual("0.0.1", start_version)
+            self.assertEqual("0.0.2", bumped)
+            after_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+            self.assertEqual(before_tags, after_tags)
+            self.assertNotIn("v0.0.2", after_tags)
+
     def test_vault_never_falls_back_to_frozen_op(self):
         spec = importlib.util.spec_from_file_location("hub_apk_vault", ROOT / EXPORT)
         assert spec is not None and spec.loader is not None
@@ -170,7 +268,7 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError): module.vault("read", "fixture")
                 run.assert_not_called()
 
-    def test_signing_adapter_redacts_and_cleans_keystore_on_success_and_failure(self):
+    def test_signing_adapter_redacts_and_cleans_keystore_and_gradle_home_on_success_and_failure(self):
         spec = importlib.util.spec_from_file_location("hub_apk", ROOT / EXPORT)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -182,6 +280,7 @@ class AdapterTests(unittest.TestCase):
                 artifact.parent.mkdir(parents=True)
                 artifact.write_bytes(b"explicit fake APK fixture, not real build evidence")
                 keystores = []
+                gradle_homes = []
                 def vault(*args):
                     if args[0] == "item":
                         return json.dumps({"fields": [{"label": "key_alias", "value": "fixture-alias"}], "files": [{"name": "keystore"}]}).encode()
@@ -189,20 +288,30 @@ class AdapterTests(unittest.TestCase):
                         p = Path(args[args.index("--out-file") + 1]); p.write_bytes(b"fixture keystore"); keystores.append(p)
                         return b""
                     return b"fixture-password-for-redaction"
-                def run(argv, **kwargs):
-                    if argv[0] == "./gradlew":
-                        self.assertEqual(["assembleRelease", "--no-daemon", "--console=plain"], argv[1:])
-                        self.assertEqual(0o600, keystores[0].stat().st_mode & 0o777)
-                        self.assertNotIn("fixture-password-for-redaction", " ".join(argv))
-                        return subprocess.CompletedProcess(argv, code, stdout=b"sign --ks-pass pass:fixture-password-for-redaction\n")
-                    self.assertTrue(argv[0].endswith("apksigner"))
-                    return subprocess.CompletedProcess(argv, 0)
+                real_popen = subprocess.Popen
+                def fake_popen(argv, **kwargs):
+                    # The adapter invokes a Popen itself (the patched call); what
+                    # matters here is that its requested env scopes GRADLE_USER_HOME
+                    # to a private per-export directory. Return a real short-lived
+                    # child process so communicate() and termination are exercised.
+                    env = kwargs["env"]
+                    home = Path(env["GRADLE_USER_HOME"])
+                    gradle_homes.append(home)
+                    self.assertTrue(home.is_dir())
+                    self.assertNotEqual(Path.home() / ".gradle", home)
+                    self.assertEqual(0o600, keystores[0].stat().st_mode & 0o777)
+                    self.assertNotIn("fixture-password-for-redaction", " ".join(argv))
+                    return real_popen(["sh", "-c", "printf 'sign --ks-pass pass:fixture-password-for-redaction\\n'; exit %d" % code],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
                 def check_output(argv, **kwargs):
                     if argv[0] == "node": return b'{"version":"0.2.11","android_code":13}'
                     return "package: name='io.automaticai.holocene' versionCode='13' versionName='0.2.11'\n"
+                def run(argv, **kwargs):
+                    self.assertTrue(argv[0].endswith("apksigner"))
+                    return subprocess.CompletedProcess(argv, 0)
                 import io
                 output = io.StringIO()
-                with patch.object(module, "ROOT", root), patch.object(module, "AUTO", root), patch.object(module, "vault", side_effect=vault), patch.object(module.subprocess, "run", side_effect=run), patch.object(module.subprocess, "check_output", side_effect=check_output), patch.object(module.sys, "argv", [EXPORT]), patch.object(module.sys, "stdout", output):
+                with patch.object(module, "ROOT", root), patch.object(module, "AUTO", root), patch.object(module, "vault", side_effect=vault), patch.object(module.subprocess, "Popen", side_effect=fake_popen), patch.object(module.subprocess, "run", side_effect=run), patch.object(module.subprocess, "check_output", side_effect=check_output), patch.object(module.sys, "argv", [EXPORT]), patch.object(module.sys, "stdout", output):
                     if code:
                         with self.assertRaises(RuntimeError): module.build()
                     else: module.build()
@@ -210,6 +319,113 @@ class AdapterTests(unittest.TestCase):
                 self.assertIn("[REDACTED]", output.getvalue())
                 self.assertFalse(keystores[0].exists())
                 self.assertFalse(keystores[0].parent.exists())
+                self.assertFalse(gradle_homes[0].exists())
+
+    def test_export_terminates_gradle_group_and_cleans_up_on_sigterm(self):
+        # Real child CLI over a private fixture: fake op hands out fake signing
+        # material and a fake gradlew (a real child process group that sleeps).
+        # SIGTERM must unwind cleanup, reaping the child and removing both the
+        # keystore and the private Gradle user home.
+        with tempfile.TemporaryDirectory(prefix="holoc82-sigterm-") as temp:
+            root = Path(temp)
+            (root / "apps/auto/tools").mkdir(parents=True)
+            shutil.copyfile(ROOT / "apps/auto/tools/build_hub_apk.py", root / "apps/auto/tools/build_hub_apk.py")
+            shutil.copyfile(ROOT / "apps/auto/tools/hub-version.mjs", root / "apps/auto/tools/hub-version.mjs")
+            (root / "apps/auto/app").mkdir(parents=True)
+            (root / "apps/auto/app/build.gradle.kts").write_text((ROOT / AUTHORITY).read_text())
+            bindir = root / "bin"
+            bindir.mkdir()
+            op = bindir / "op"
+            op.write_text(
+                "#!/bin/sh\n"
+                "case \"$1\" in\n"
+                "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
+                "  read)\n"
+                "    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf 'fixture-sigterm-password'; fi;;\n"
+                "esac\n"
+            )
+            op.chmod(0o755)
+            gradlew = root / "apps/auto/gradlew"
+            gradlew.write_text(
+                "#!/bin/sh\n"
+                "echo fixture gradlew ready\n"
+                "sleep 600\n"
+            )
+            gradlew.chmod(0o755)
+            env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+            proc = subprocess.Popen(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
+                                    cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+            keystores = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*") if (p / "release.jks").exists()]
+            deadline = 0
+            while not keystores and deadline < 600:
+                import time
+                time.sleep(0.05)
+                deadline += 1
+                keystores = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*") if (p / "release.jks").exists()]
+            self.assertTrue(keystores, "fake gradlew never saw the exported keystore")
+            gradle_homes = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-gradle-*") if p.is_dir()]
+            self.assertTrue(gradle_homes, "private Gradle user home never appeared")
+            os.killpg(proc.pid, signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=30)
+            self.assertNotIn("fixture-sigterm-password", stderr)
+            self.assertEqual(1, proc.returncode)
+            self.assertFalse(keystores[0].exists(), "keystore left behind after SIGTERM")
+            self.assertFalse(gradle_homes[0].exists(), "private Gradle home left behind after SIGTERM")
+
+    def test_export_scopes_secret_bearing_gradle_logs_to_a_private_home(self):
+        # A fake gradlew writes a secret-bearing daemon log under its
+        # GRADLE_USER_HOME, exactly like a real single-use daemon's
+        # daemon-<version>/daemon-*.out.log. The export must scope that home to
+        # a private per-export directory and remove it, never touching the
+        # operator's shared Gradle logs, while stdout stays redacted.
+        with tempfile.TemporaryDirectory(prefix="holoc82-gradlehome-") as temp:
+            root = Path(temp)
+            (root / "apps/auto/tools").mkdir(parents=True)
+            shutil.copyfile(ROOT / "apps/auto/tools/build_hub_apk.py", root / "apps/auto/tools/build_hub_apk.py")
+            shutil.copyfile(ROOT / "apps/auto/tools/hub-version.mjs", root / "apps/auto/tools/hub-version.mjs")
+            (root / "apps/auto/app").mkdir(parents=True)
+            (root / "apps/auto/app/build.gradle.kts").write_text((ROOT / AUTHORITY).read_text())
+            bindir = root / "bin"
+            bindir.mkdir()
+            op = bindir / "op"
+            op.write_text(
+                "#!/bin/sh\n"
+                "case \"$1\" in\n"
+                "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
+                "  read)\n"
+                "    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf 'fixture-daemon-log-password'; fi;;\n"
+                "esac\n"
+            )
+            op.chmod(0o755)
+            gradlew = root / "apps/auto/gradlew"
+            gradlew.write_text(
+                "#!/bin/sh\n"
+                "daemon_dir=\"$GRADLE_USER_HOME/daemon/8.11.1\"\n"
+                "mkdir -p \"$daemon_dir\"\n"
+                "echo \"synthetic-signing-failure-password=fixture-daemon-log-password\" > \"$daemon_dir/daemon-4242.out.log\"\n"
+                "echo 'sign --ks-pass pass:fixture-daemon-log-password'\n"
+                "exit 7\n"
+            )
+            gradlew.chmod(0o755)
+            env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+            shared_gradle = Path.home() / ".gradle"
+            before = {p for p in shared_gradle.glob("daemon/*/daemon-*.out.log")} if shared_gradle.exists() else set()
+            result = subprocess.run(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
+                                    cwd=root, env=env, text=True, capture_output=True)
+            self.assertEqual(1, result.returncode)
+            self.assertNotIn("fixture-daemon-log-password", result.stdout)
+            self.assertIn("[REDACTED]", result.stdout)
+            self.assertNotIn("fixture-daemon-log-password", result.stderr)
+            leftover = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-gradle-*")
+                        if any("fixture-daemon-log-password" in q.read_text(errors="replace") for q in p.rglob("*") if q.is_file())]
+            self.assertEqual([], leftover)
+            self.assertFalse(list(Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*")))
+            if shared_gradle.exists():
+                after = {p for p in shared_gradle.glob("daemon/*/daemon-*.out.log")}
+                self.assertEqual(before, after)
+                for p in after:
+                    self.assertNotIn("fixture-daemon-log-password", p.read_text(errors="replace"))
 
 
 if __name__ == "__main__":

@@ -25,8 +25,22 @@ release. `mise run auto:hub-apk` is a build-only signed APK export.
 changes `0.2.11-internal` to `0.2.11`, retaining numeric version `0.2.11` and code
 `13`. This is suffix normalization, not a release/bump. The hook rejects any
 suffix; it never silently strips one. Patch/minor/major change only that Gradle
-file and increment code by one. Web/workspace versioning remains separate and
-unchanged.
+file and increment code by one.
+
+Web/workspace versioning is now disjoint from the Auto tag namespace. The hub
+assigns release tags with its own policy prefix (`apps.<repo>.tag_prefix` in
+mobile-deploy-hub `tools/ci/lib/policy.mjs`, default `v`), so Holocene cannot
+set it and the web versioning engine was the colliding side: its `gittag .`
+manifest entry let `version:bump`/`sync` read and create `v*` tags. That entry
+is removed (`.mise/version-files.conf` is now `package.json` only), so web
+versioning never reads or creates `v*` tags. **Auto owns the `v*` tag namespace
+via the hub.** The repo had zero `v*` tags before adoption, so nothing is
+reparented. Handoff note for MOBI-54 (recommendation, not a change made here):
+consider giving the Holocene Auto app entry a distinct `tag_prefix` (e.g.
+`auto-v`) in hub policy if the namespace should be per-app. A regression
+(`test_web_versioning_owns_no_tags_after_an_auto_hub_tag`) proves a web
+`version:bump` after an Auto `v0.2.12` tag neither reads nor creates a `v*`
+tag.
 
 The former `auto:release-bundle` task and direct `build_release_bundle.sh` now
 refuse (exit 2), with hub guidance. Debug tooling and Honda SDK image installation
@@ -49,10 +63,19 @@ frozen-op refusal) was exercised again: exit **0**, `BUILD SUCCESSFUL in 31s`,
 
 The adapter reuses the existing DeLoSecrets item through the `op` wrapper
 (op-router/OpenBao, machine copy of Bitwarden); no `/usr/bin/op` fallback. It
-keeps passwords in memory/environment, redacts the password before writing Gradle
-output, uses a single-use daemon, and removes the private temporary keystore.
-Success and Gradle-failure cleanup/redaction paths are tested. No raw password or
-keystore bytes are included in this evidence.
+keeps passwords in memory/environment and redacts the password before writing
+Gradle output. Every export runs Gradle under a **per-export private
+`GRADLE_USER_HOME`** (`holocene-auto-hub-gradle-*`): Gradle daemon logs (e.g.
+`daemon/<version>/daemon-*.out.log`) can persist a raw signing password even
+when stdout is redacted, so they are scoped to the export and removed on every
+exit path; the operator's shared `~/.gradle` logs are never touched. SIGTERM,
+SIGINT and SIGHUP are caught: the handler terminates and reaps the Gradle
+child's whole process group, then unwinds the cleanup that removes the
+temporary keystore directory and the private Gradle home. SIGKILL and host
+crashes cannot be intercepted; that is a documented limit. Success, Gradle
+failure and cancellation cleanup/redaction paths are tested, including a real
+child-process SIGTERM regression and a fake-gradlew daemon-log regression. No
+raw password or keystore bytes are included in this evidence.
 
 Verifiable local APK (intentionally **not published**):
 
@@ -82,7 +105,7 @@ release bump, tag, install, publication or live adb operation was performed.
 | `pnpm --filter './packages/*' build` | exit 0; required workspace type declarations built locally |
 | `pnpm --filter @holocene/api typecheck` | exit 0 (also repeated after adapter changes) |
 | `pnpm --filter @holocene/web typecheck` | exit 0 (also repeated after adapter changes) |
-| `mise run auto:hub-check` | exit 0; **12/12** hermetic hook/caller/manifest/mise/signing tests |
+| `mise run auto:hub-check` | exit 0; **17/17** hermetic hook/caller/manifest/mise/signing tests, including transition-based bump tests that read the starting values at test time (no pinned numbers), the web-tag-namespace regression, the real child-process SIGTERM cleanup regression and the fake-gradlew daemon-log Gradle-home regression |
 | `heavy mise run auto:check` | exit 0; **74** Python tests, **4 skipped**, plus Android unit/lint/debug build |
 | Gradle `testDebugUnitTest` XML | **211 tests**, 23 suites; 0 failures/errors/skips |
 | Gradle `lintDebug assembleDebug` | exit 0; initial 49-task run built, final 49-task run 48 up-to-date |
@@ -124,9 +147,12 @@ The base checkout has concurrent unrelated work; it was not reset or switched.
    reports exactly the existing `version:bump`, `version:bump-minor`,
    `version:bump-major`, and `version:sync` tasks as out-of-hub bumps. These are
    explicitly required to remain web/workspace tools, not Auto release hooks;
-   `.mise/version-files.conf` is unchanged (`package.json` and existing git-tag
-   authority). No scanner bypass or hub mutation was added. MOBI-54 owns the
-   policy/scanner contract resolution. Full Holocene conformance is **not green**.
+   `.mise/version-files.conf` no longer contains any git-tag authority (the
+   `gittag .` entry was removed so web versioning can never adopt or reserve an
+   Auto hub tag; see the version-authority section above). No scanner bypass or
+   hub mutation was added. MOBI-54 owns the policy/scanner contract resolution,
+   including the optional per-app `tag_prefix` recommendation recorded there.
+   Full Holocene conformance is **not green**.
 3. **Production proof owed:** independent review must accept this exact candidate
    first. Then merge/push main and watch the renamed `deploy-web.yml` main-push
    run through API and frontend checks. Record its URL and public route result;
