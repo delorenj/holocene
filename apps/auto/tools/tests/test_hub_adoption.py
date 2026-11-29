@@ -228,35 +228,46 @@ class AdapterTests(unittest.TestCase):
         # The web versioning manifest must never read or create v* tags: Auto hub
         # releases own that namespace. Even with a fake Auto tag v0.2.12 present
         # in a private git fixture, a web version:bump must only touch
-        # package.json and never invoke git for tags.
-        with tempfile.TemporaryDirectory(prefix="holoc82-webtag-") as temp:
-            root = Path(temp)
-            (root / ".mise/scripts").mkdir(parents=True)
-            shutil.copyfile(ROOT / ".mise/scripts/versioning.sh", root / ".mise/scripts/versioning.sh")
-            shutil.copyfile(ROOT / ".mise/version-files.conf", root / ".mise/version-files.conf")
-            shutil.copyfile(ROOT / "package.json", root / "package.json")
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-            git = ["git", "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture"]
-            subprocess.run([*git, "add", "."], cwd=root, check=True)
-            subprocess.run([*git, "commit", "-qm", "fixture"], cwd=root, check=True)
-            # Fake Auto hub release tag in the namespace web must not adopt.
-            subprocess.run(["git", "tag", "-a", "v0.2.12", "-m", "v0.2.12"], cwd=root, check=True)
-            self.assertIn("v0.2.12", subprocess.check_output(["git", "tag", "--list", "v*"], cwd=root, text=True))
-            # No active gittag manifest entry (only the commented type list may mention it).
-            entries = [line for line in (root / ".mise/version-files.conf").read_text().splitlines()
-                       if line.strip() and not line.strip().startswith("#")]
-            self.assertFalse(any(line.split()[0] == "gittag" for line in entries))
-            before_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
-            start_version = json.loads((root / "package.json").read_text())["version"]
-            result = subprocess.run(["bash", ".mise/scripts/versioning.sh", "bump", "patch"],
-                                    cwd=root, text=True, capture_output=True)
-            self.assertEqual(0, result.returncode, result.stderr)
-            bumped = json.loads((root / "package.json").read_text())["version"]
-            self.assertEqual("0.0.1", start_version)
-            self.assertEqual("0.0.2", bumped)
-            after_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
-            self.assertEqual(before_tags, after_tags)
-            self.assertNotIn("v0.0.2", after_tags)
+        # package.json and never create tags. Runs against the real package.json
+        # version and against private versions, so a legitimate web bump never
+        # turns this gate red.
+        for forced in [None, "0.3.4", "9.9.9"]:
+            with self.subTest(web_version=forced), tempfile.TemporaryDirectory(prefix="holoc82-webtag-") as temp:
+                root = Path(temp)
+                (root / ".mise/scripts").mkdir(parents=True)
+                shutil.copyfile(ROOT / ".mise/scripts/versioning.sh", root / ".mise/scripts/versioning.sh")
+                shutil.copyfile(ROOT / ".mise/version-files.conf", root / ".mise/version-files.conf")
+                shutil.copyfile(ROOT / "package.json", root / "package.json")
+                if forced is not None:
+                    pkg = json.loads((root / "package.json").read_text())
+                    pkg["version"] = forced
+                    (root / "package.json").write_text(json.dumps(pkg, indent=2) + "\n")
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                git = ["git", "-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture"]
+                subprocess.run([*git, "add", "."], cwd=root, check=True)
+                subprocess.run([*git, "commit", "-qm", "fixture"], cwd=root, check=True)
+                # Fake Auto hub release tag in the namespace web must not adopt.
+                subprocess.run(["git", "tag", "-a", "v0.2.12", "-m", "v0.2.12"], cwd=root, check=True)
+                self.assertIn("v0.2.12", subprocess.check_output(["git", "tag", "--list", "v*"], cwd=root, text=True))
+                # No active gittag manifest entry (only the commented type list may mention it).
+                entries = [line for line in (root / ".mise/version-files.conf").read_text().splitlines()
+                           if line.strip() and not line.strip().startswith("#")]
+                self.assertFalse(any(line.split()[0] == "gittag" for line in entries))
+                before_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+                start_version = json.loads((root / "package.json").read_text())["version"]
+                if forced is not None:
+                    self.assertEqual(forced, start_version)
+                result = subprocess.run(["bash", ".mise/scripts/versioning.sh", "bump", "patch"],
+                                        cwd=root, text=True, capture_output=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                bumped = json.loads((root / "package.json").read_text())["version"]
+                # Transition, not pinned numbers: patch bump adds exactly one.
+                major, minor, patch = map(int, start_version.split("."))
+                self.assertEqual(f"{major}.{minor}.{patch + 1}", bumped)
+                after_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+                self.assertEqual(before_tags, after_tags)
+                self.assertEqual(["v0.2.12"], after_tags.split())
+                self.assertNotIn(f"v{bumped}", after_tags)
 
     def test_vault_never_falls_back_to_frozen_op(self):
         spec = importlib.util.spec_from_file_location("hub_apk_vault", ROOT / EXPORT)
