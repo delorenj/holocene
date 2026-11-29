@@ -185,3 +185,69 @@ The base checkout has concurrent unrelated work; it was not reset or switched.
    successful Holocene conformance and coordinated release dry proof remain
    MOBI-54. Dependency direction stays HOLOC-82 → MOBI-54 → HOLOC-51; HOLOC-73,
    live private reads and Play remain untouched.
+
+## Post-landing (round 3)
+
+Observed 2026-11-29 after independent review passed at `92990b8`.
+
+### Landing and production (AC1)
+
+- Merge commit: `a49ec14e` "merge(holoc-82): adopt the mobile-deploy-hub Automotive contract (HOLOC-82)"
+  (merge of `holoc82-hub` @ `92990b8` into `origin/main` @ `8e1edb4`; clean, no conflicts with
+  HOLOC-25 `560faff`). Pushed to `main` as a fast-forward of origin.
+- Pre-push checks on the merge result: `mise run auto:hub-check` 18 tests OK; `@holocene/api` and
+  `@holocene/web` typechecks clean.
+- Deploy Web/API run (`deploy-web.yml`, main push): https://github.com/delorenj/holocene/actions/runs/46297785718
+  — **success**, 48s. Steps green: merge into live checkout, build workspace packages, typecheck,
+  build and restart API, recreate web container, verify the hub is served, record deployed commit
+  (Install dependencies skipped as unchanged). Nothing was restarted by hand.
+- Live checks: `curl http://127.0.0.1:4000/health` -> `{"ok":true,"service":"holocene-api"}`;
+  `https://holocene.delo.sh/` -> `307` to accounts.google.com (healthy, behind Google sign-in);
+  `holocene-web` log: "Ready in 130ms".
+
+### Target facts, observed read-only (AC7)
+
+**No Automotive target is reachable from big-chungus right now. This is the explicit prerequisite
+handover for MOBI-54; no pins were guessed and nothing was changed.**
+
+- `adb devices -l` (default server `127.0.0.1:5037`): two physical phones, neither Automotive.
+  - `R5CX31AEJDA` usb, `SM_S928U` (`e3qsqw`): `ro.serialno=R5CX31AEJDA`, no `ro.kernel.qemu.avd_name`,
+    `pm list features | grep -i automotive` empty, `am get-current-user` = 0.
+  - `adb-R5GL43A7PCH-NGdiLU._adb-tls-connect._tcp` wifi, `SM_S948U` (`m3qsqw`, the S26):
+    `ro.serialno=R5GL43A7PCH`, no automotive feature, current user 0.
+- No emulator is attached to adb. The only emulator-looking process is a hub test fixture
+  (`node /tmp/hub-emu-test-iLzgyh/bin/emulator -avd hub-force-a -port 5800`, a fake script, not an
+  AAOS image); it was not touched.
+- `emulator -list-avds` lists 16 AVDs. Exactly one is tagged `android-automotive`:
+  `HOLOC_9_Honda_API33` (system image `android-33/Honda-ivi-9inch-LHD/x86_64`). It is not running,
+  so no serial, `ro.kernel.qemu.avd_name`, automotive feature or foreground user could be observed.
+  It is a candidate only; booting it and recording the facts is the owed step.
+- Runner account: the Holocene self-hosted runner is `actions.runner.delorenj-holocene.delonet-holo-r1`,
+  user `delorenj`, dir `/home/delorenj/actions-runner/holo1`. Its `.env` sets only `JAVA_HOME`,
+  `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `LANG`, `LD_LIBRARY_PATH`: no `ANDROID_ADB_SERVER_PORT`, so it
+  uses the default adb server `127.0.0.1:5037` (the same server that shows the two phones). Other
+  adb servers run on this host on ports 5041, 5043, 5047, 5055, 5067, 5068, 5093 (not the runner's).
+- `HUB_LOCK_DIR` is not set in the runner unit, runner `.env` or this shell; it is not discoverable
+  from the runner account. Where the hub expects it is a MOBI-54 fact to supply.
+
+### Hub dry run (AC8)
+
+`mise run deploy` was run from the main checkout with no flags; the task's `--dry-run` default is
+`true`, confirmed in `mise.toml` before running. Output:
+
+```
+DEPLOY_S26 SM-S948U on adb as adb-R5GL43A7PCH-NGdiLU._adb-tls-connect._tcp
+DEPLOY_DISPATCH delorenj/holocene dry run bump=patch platform=both metered=auto main=a49ec14e hub=v1 (newest earlier run: none)
+DEPLOY_RUN 46297889916 https://github.com/delorenj/holocene/actions/runs/46297889916
+DEPLOY_RED run 46297889916 dry run https://github.com/delorenj/holocene/actions/runs/46297889916
+```
+
+Result: **policy refusal, as anticipated.** Job `deploy / gate`, step "Policy, caller, Mac link, S26,
+build directory", failed with:
+
+`HUB_GATE_REFUSED repo: delorenj/holocene is not listed in the hub policy (tools/ci/policy.json apps); a policy change is a hub release`
+
+All later jobs (plan, android, ios, deliver) were skipped. This is valid blocked evidence: the
+adopted caller dispatches and reaches the hub gate; Holocene is not yet enrolled in hub policy.
+No pins, policy edits or bypass were added. Enrolling `holocene-auto` in the hub policy (apps,
+devices, Resource id, lock integration) remains MOBI-54.
