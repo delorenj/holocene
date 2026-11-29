@@ -2,13 +2,10 @@ import { PassThrough, Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { streamHeaders } from "./event-stream.js";
 import { fetchRegistry, lookupProject } from "./project-identity.js";
+import { parseDefinitionBody, parseRunnerRead } from "./candybar-definition.js";
 
 // Projection of Candybar, the host's single clock for recurring work (HOLOC-24: Definitions and Schedule), plus the
-// row actions. Upstream contracts: candybar/_bmad-output/specs/spec-cron-framework/holocene-view-contract.md (reads)
-// and steward-contract.md (archive, profile, steward tasks). The Candybar API sends no CORS headers, so only this
-// process talks to it; the browser reads the composed list and writes through the POST-only proxies below, which
-// validate every field and forward one narrow call each. Holocene never registers, edits or runs a candybar: that
-// stays with the `candybar` CLI.
+// row actions and HOLOC-79 definition adapter. Browser writes stay on the narrow Holocene proxies; Candybar owns execution.
 const CANDYBAR_API_URL = (process.env.CANDYBAR_API_URL ?? "https://candybar.delo.sh").replace(/\/$/, "");
 const SOURCE_TIMEOUT_MS = 4_000;
 const SCHEDULE_TIMEOUT_MS = 10_000;
@@ -1034,7 +1031,7 @@ export function problemMessage(text: string, status: number): string {
   return snippet ? `HTTP ${status}: ${snippet}` : `HTTP ${status}`;
 }
 
-async function sendJson(fetchImpl: Fetch, baseUrl: string, method: "GET" | "POST" | "PUT" | "DELETE", path: string, payload?: unknown): Promise<Sent> {
+async function sendJson(fetchImpl: Fetch, baseUrl: string, method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", path: string, payload?: unknown): Promise<Sent> {
   try {
     const response = await fetchImpl(`${baseUrl}${path}`, {
       method,
@@ -1176,6 +1173,56 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
       return handler(id, bodyOf(request), reply);
     });
   };
+
+  // Definitions writes intentionally exclude lifecycle fields. A malformed runner read is a refusal, never a blank draft.
+  app.get("/api/modules/candybar/:id/runner", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const id = idOf(request);
+    if (!id) return bad(reply, "the candybar id must be a UUID");
+    const r = await sendJson(fetchImpl, baseUrl, "GET", `/candybars/${id}/runner`);
+    if (!r.ok) return refused(reply, r);
+    const execution = parseRunnerRead(r.body);
+    if (!execution) return bad(reply, "Candybar returned an unreadable runner; nothing was changed", 502);
+    return execution;
+  });
+
+  app.get("/api/modules/candybar/:id/definition", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const id = idOf(request);
+    if (!id) return bad(reply, "the candybar id must be a UUID");
+    const r = await sendJson(fetchImpl, baseUrl, "GET", `/candybars/${id}`);
+    if (!r.ok) return refused(reply, r);
+    const def = projectDefinition(r.body);
+    if (!def || def.id.toLowerCase() !== id) return bad(reply, "Candybar returned an unreadable definition; nothing was changed", 502);
+    return def;
+  });
+
+  app.post("/api/modules/candybar/definitions", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const parsed = parseDefinitionBody(request.body, "register");
+    if ("error" in parsed) return bad(reply, parsed.error, 422);
+    const r = await sendJson(fetchImpl, baseUrl, "POST", "/candybars", parsed.value);
+    if (!r.ok) return refused(reply, r);
+    invalidateAfterWrite({ schedule: true });
+    const def = projectDefinition(r.body);
+    if (!def || def.enabled) return bad(reply, "Candybar registration was not confirmed paused; check its registry before retrying", 502);
+    return reply.status(201).send({ ok: true, candybar: def });
+  });
+
+  app.patch("/api/modules/candybar/:id/definition", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const id = idOf(request);
+    if (!id) return bad(reply, "the candybar id must be a UUID");
+    const parsed = parseDefinitionBody(request.body, "edit");
+    if ("error" in parsed) return bad(reply, parsed.error, 422);
+    const r = await sendJson(fetchImpl, baseUrl, "PATCH", `/candybars/${id}`, parsed.value);
+    if (!r.ok) return refused(reply, r);
+    invalidateAfterWrite({ schedule: true });
+    runnerCache.delete(id);
+    const def = projectDefinition(r.body);
+    if (!def || def.id.toLowerCase() !== id) return bad(reply, "Candybar edit was not confirmed; refresh before retrying", 502);
+    return { ok: true, candybar: def };
+  });
 
   write("/skip", async (id, body, reply) => {
     const fireTime = parseFireTime(body.fireTime);

@@ -14,14 +14,15 @@ import { ProfileView, TasksView } from "./profile-panel";
 import { ProjectPicker } from "./project-picker";
 import { OutcomeChip, RunStrip, TaskChip, activeTask } from "./row-parts";
 import { ScheduleView } from "./schedule-view";
+import { DefinitionEditor } from "./definition-editor";
 import { watchTaskMoves } from "./task-stream";
 import type { CandybarPayload, CandybarRow, LastRun, TabId, ViewId } from "./types";
 
 // The Candybar tab. Schedule (the default) is today's fires, live; Definitions is every
 // recurring job Candybar (the host's single clock) knows, active and inactive, with when it
 // fires next, how its last 30 runs went, and what the steward has written about it. Each row's
-// panel carries the actions (enrich, evaluate, fix, mark noise, disable, archive); Holocene
-// asks Candybar and never registers, edits or runs a candybar itself.
+// panel carries the actions (enrich, evaluate, fix, mark noise, disable, archive) and definition editor.
+// Holocene asks Candybar through narrow proxies; opening and saving never run a job.
 // Next fires come from Candybar's own /schedule, so DST and skips match the dispatcher.
 // State (tab, view, group, sort, search, noise, open row) lives in the URL.
 
@@ -213,6 +214,7 @@ function Panel({ c, now, id, onChanged, stale }: { c: CandybarRow; now: number; 
         <p className="cb-error"><span className="hub-label">Last failure</span>{run.errorMessage}</p>
       ) : null}
       <ActionBar c={c} now={now} onChanged={onChanged} stale={stale} />
+      <DefinitionEditor row={c} onChanged={onChanged} />
       <ProfileView profile={c.profile} tasks={c.tasks} />
       <TasksView tasks={c.tasks} />
       <dl className="cb-dl">
@@ -568,6 +570,7 @@ export function CandybarApp() {
               ) : null}
             </div>
 
+            <div className="cb-register"><DefinitionEditor onChanged={reload} /></div>
             <div className="cb-controls">
               <div className="cb-tabs" role="tablist" aria-label="Which candybars" onKeyDown={onTabKey}>
                 {VIEWS.map((t) => (
@@ -630,7 +633,7 @@ export function CandybarApp() {
 
         <footer className="hub-foot">
           <span>
-            Candybar is the single clock. These buttons ask it to skip, enable, disable, archive or mark noise, and queue its steward to enrich, evaluate or fix; changing a schedule or a runner stays with <code>candybar edit</code>.
+            Candybar is the single clock. Register here paused, prove the job, then explicitly enable it. Definitions can edit schedule, timezone or runner; these buttons also ask Candybar to skip, enable, disable, archive or mark noise and queue its steward.
             {state.tab === "definitions" ? ` Noise is the explicit collection plus anything firing more often than every ${NOISE_MINUTES} min.` : null}
           </span>
         </footer>

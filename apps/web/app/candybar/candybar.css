@@ -11,6 +11,24 @@
   --cb-soft-fail: #3b2231;
 }
 
+/* Definition editing keeps the existing ledger surface and visible keyboard focus. */
+.hub-root .cb-register { margin: 0 0 16px; }
+.hub-root .cb-definition-editor { margin: 12px 0; }
+.hub-root .cb-definition-trigger,
+.hub-root .cb-definition-buttons button { padding: 7px 12px; font: 600 12px var(--font-mono); color: var(--ink); background: var(--surface); border: 2px solid var(--line-strong); cursor: pointer; }
+.hub-root .cb-definition-form { display: grid; gap: 12px; max-width: 620px; margin: 12px 0; padding: 18px; background: var(--surface); border: 2px solid var(--line-strong); }
+.hub-root .cb-definition-form h3 { margin: 0; }
+.hub-root .cb-definition-form label { display: grid; gap: 5px; font: 600 12px var(--font-mono); color: var(--ink); }
+.hub-root .cb-definition-form input,
+.hub-root .cb-definition-form select,
+.hub-root .cb-definition-form textarea { min-width: 0; width: 100%; box-sizing: border-box; padding: 8px; font: 13px var(--font-mono); color: var(--ink); background: var(--ground); border: 2px solid var(--line-strong); }
+.hub-root .cb-definition-notice { margin: 6px 0; color: var(--ink-2); font: 12px/1.5 var(--font-mono); }
+.hub-root .cb-definition-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+.hub-root .cb-definition-buttons button:disabled,
+.hub-root .cb-definition-trigger:disabled { cursor: wait; opacity: .6; }
+.hub-root .cb-definition-form :focus-visible,
+.hub-root .cb-definition-trigger:focus-visible { outline: 3px solid var(--pop); outline-offset: 2px; }
+
 /* One grid for the column header and every row head, so the columns line up. */
 .hub-root .cb-columns,
 .hub-root .cb-row-head {
