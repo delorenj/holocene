@@ -69,12 +69,22 @@ Gradle output. Every export runs Gradle under a **per-export private
 `daemon/<version>/daemon-*.out.log`) can persist a raw signing password even
 when stdout is redacted, so they are scoped to the export and removed on every
 exit path; the operator's shared `~/.gradle` logs are never touched. SIGTERM,
-SIGINT and SIGHUP are caught: the handler terminates and reaps the Gradle
-child's whole process group, then unwinds the cleanup that removes the
-temporary keystore directory and the private Gradle home. SIGKILL and host
-crashes cannot be intercepted; that is a documented limit. Success, Gradle
-failure and cancellation cleanup/redaction paths are tested, including a real
-child-process SIGTERM regression and a fake-gradlew daemon-log regression. No
+SIGINT and SIGHUP are caught. The handler only ignores further signals and
+raises; the main flow then terminates and reaps the Gradle client's process
+group (never from inside the handler, which could deadlock on Popen's wait
+lock). Gradle's single-use daemon setsid()s out of that group, so cleanup also
+stops every process whose environment names the private `GRADLE_USER_HOME`
+(TERM, then KILL). Only then are the keystore directory and the private home
+removed, with signals ignored until both are gone and the previous handlers
+restored last. SIGKILL and host crashes cannot be intercepted; that is a
+documented limit. Tested: success/failure redaction and cleanup with the exact
+Gradle argv (`assembleRelease --no-daemon --console=plain`, own session); a real
+child-process SIGTERM that asserts the whole Gradle group is gone; SIGTERM while
+`communicate()` waits on a silent child (no deadlock); and a fake-gradlew
+daemon-log run whose TERM-ignoring detached daemon must be stopped. Each child
+test runs under a private `TMPDIR`. Mutants that install instead of build, skip
+termination, skip the straggler sweep, or wait inside the handler each fail the
+suite. No
 raw password or keystore bytes are included in this evidence.
 
 Verifiable local APK (intentionally **not published**):
@@ -105,8 +115,8 @@ release bump, tag, install, publication or live adb operation was performed.
 | `pnpm --filter './packages/*' build` | exit 0; required workspace type declarations built locally |
 | `pnpm --filter @holocene/api typecheck` | exit 0 (also repeated after adapter changes) |
 | `pnpm --filter @holocene/web typecheck` | exit 0 (also repeated after adapter changes) |
-| `mise run auto:hub-check` | exit 0; **17/17** hermetic hook/caller/manifest/mise/signing tests, including transition-based bump tests that read the starting values at test time (no pinned numbers), the web-tag-namespace regression, the real child-process SIGTERM cleanup regression and the fake-gradlew daemon-log Gradle-home regression |
-| `heavy mise run auto:check` | exit 0; **74** Python tests, **4 skipped**, plus Android unit/lint/debug build |
+| `mise run auto:hub-check` | exit 0; **18/18** hermetic (3 consecutive runs) hook/caller/manifest/mise/signing tests, including transition-based bump tests that read the starting values at test time (no pinned numbers), the web-tag-namespace regression, the real child-process SIGTERM group-reaping regression, the wait-lock deadlock regression and the fake-gradlew daemon-log/straggler-daemon regression |
+| `heavy mise run auto:check` | exit 0 at 64dd394; **74** Python tests, **4 skipped**, plus Android unit/lint/debug build. Not re-run after the repair commits (the Python count has since grown with the hub regressions) |
 | Gradle `testDebugUnitTest` XML | **211 tests**, 23 suites; 0 failures/errors/skips |
 | Gradle `lintDebug assembleDebug` | exit 0; initial 49-task run built, final 49-task run 48 up-to-date |
 | Hub `parseManifest` on the new file | `SCHEMA2_OK holocene-auto` |
@@ -127,8 +137,8 @@ final focused and full tooling gates above passed.
 Sanitized logs retained in the active profile scratch directory
 `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/`:
 
-- `holoc82-hub-check-final.log` — 12/12.
-- `holoc82-auto-check.log` — 74 tests / 4 skips and final Android build.
+- `holoc82-hub-check-final.log` — 12/12 at 64dd394 (superseded by the 18/18 run above).
+- `holoc82-auto-check.log` — 74 tests / 4 skips and final Android build, at 64dd394.
 - `holoc82-signed-apk.log` — final signed export/certificate/identity.
 
 Build outputs and TypeScript caches are generated/ignored and not source changes.

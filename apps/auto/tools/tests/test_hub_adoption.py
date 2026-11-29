@@ -22,6 +22,67 @@ def snapshot(root):
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def _alive(pid):
+    """True while pid exists and is not a zombie awaiting its reaper."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _group_members(pgid):
+    members = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            except (OSError, IndexError):
+                continue
+            if int(fields[2]) == pgid and fields[0] != "Z":
+                members.append(int(entry.name))
+    return members
+
+
+def _export_fixture(root, password, gradlew_body):
+    """Private checkout copy, fake op and fake gradlew, plus a private TMPDIR so
+    leftover checks never glob the shared temp dir."""
+    import time
+    (root / "apps/auto/tools").mkdir(parents=True)
+    shutil.copyfile(ROOT / "apps/auto/tools/build_hub_apk.py", root / "apps/auto/tools/build_hub_apk.py")
+    shutil.copyfile(ROOT / "apps/auto/tools/hub-version.mjs", root / "apps/auto/tools/hub-version.mjs")
+    (root / "apps/auto/app").mkdir(parents=True)
+    (root / "apps/auto/app/build.gradle.kts").write_text((ROOT / AUTHORITY).read_text())
+    bindir = root / "bin"
+    bindir.mkdir()
+    op = bindir / "op"
+    op.write_text(
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
+        "  read)\n"
+        f"    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf '{password}'; fi;;\n"
+        "esac\n"
+    )
+    op.chmod(0o755)
+    gradlew = root / "apps/auto/gradlew"
+    gradlew.write_text("#!/bin/sh\n" + gradlew_body)
+    gradlew.chmod(0o755)
+    tmp = root / "tmp"
+    tmp.mkdir()
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "TMPDIR": str(tmp), "FIXTURE": str(root)}
+    return env, tmp
+
+
+def _wait_for(predicate, timeout=30):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
 class VersionHookTests(unittest.TestCase):
     """Transition-based tests: they read the starting values at test time, so
     they keep holding after every legitimate hub version bump. Nothing here
@@ -305,6 +366,10 @@ class AdapterTests(unittest.TestCase):
                     # matters here is that its requested env scopes GRADLE_USER_HOME
                     # to a private per-export directory. Return a real short-lived
                     # child process so communicate() and termination are exercised.
+                    # AC5/AC6: build-only, never install, never keep a daemon.
+                    self.assertEqual(["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"], argv)
+                    self.assertEqual(root, kwargs["cwd"])
+                    self.assertIs(True, kwargs.get("start_new_session"))
                     env = kwargs["env"]
                     home = Path(env["GRADLE_USER_HOME"])
                     gradle_homes.append(home)
@@ -335,103 +400,102 @@ class AdapterTests(unittest.TestCase):
     def test_export_terminates_gradle_group_and_cleans_up_on_sigterm(self):
         # Real child CLI over a private fixture: fake op hands out fake signing
         # material and a fake gradlew (a real child process group that sleeps).
-        # SIGTERM must unwind cleanup, reaping the child and removing both the
+        # SIGTERM must stop and reap the whole Gradle group and remove both the
         # keystore and the private Gradle user home.
         with tempfile.TemporaryDirectory(prefix="holoc82-sigterm-") as temp:
             root = Path(temp)
-            (root / "apps/auto/tools").mkdir(parents=True)
-            shutil.copyfile(ROOT / "apps/auto/tools/build_hub_apk.py", root / "apps/auto/tools/build_hub_apk.py")
-            shutil.copyfile(ROOT / "apps/auto/tools/hub-version.mjs", root / "apps/auto/tools/hub-version.mjs")
-            (root / "apps/auto/app").mkdir(parents=True)
-            (root / "apps/auto/app/build.gradle.kts").write_text((ROOT / AUTHORITY).read_text())
-            bindir = root / "bin"
-            bindir.mkdir()
-            op = bindir / "op"
-            op.write_text(
-                "#!/bin/sh\n"
-                "case \"$1\" in\n"
-                "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
-                "  read)\n"
-                "    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf 'fixture-sigterm-password'; fi;;\n"
-                "esac\n"
-            )
-            op.chmod(0o755)
-            gradlew = root / "apps/auto/gradlew"
-            gradlew.write_text(
-                "#!/bin/sh\n"
-                "echo fixture gradlew ready\n"
-                "sleep 600\n"
-            )
-            gradlew.chmod(0o755)
-            env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+            env, tmp = _export_fixture(root, "fixture-sigterm-password",
+                                       "echo $$ > \"$FIXTURE/gradlew.pid\"\nsleep 600 &\necho $! > \"$FIXTURE/sleep.pid\"\nwait\n")
             proc = subprocess.Popen(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
                                     cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, start_new_session=True)
-            keystores = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*") if (p / "release.jks").exists()]
-            deadline = 0
-            while not keystores and deadline < 600:
-                import time
-                time.sleep(0.05)
-                deadline += 1
-                keystores = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*") if (p / "release.jks").exists()]
-            self.assertTrue(keystores, "fake gradlew never saw the exported keystore")
-            gradle_homes = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-gradle-*") if p.is_dir()]
-            self.assertTrue(gradle_homes, "private Gradle user home never appeared")
-            os.killpg(proc.pid, signal.SIGTERM)
-            _, stderr = proc.communicate(timeout=30)
+            try:
+                self.assertTrue(_wait_for(lambda: (root / "sleep.pid").exists() and (root / "sleep.pid").read_text().strip()),
+                                "fake gradlew never started")
+                keystores = [p for p in tmp.glob("holocene-auto-hub-apk-*") if (p / "release.jks").exists()]
+                self.assertTrue(keystores, "fake gradlew never saw the exported keystore")
+                gradle_homes = [p for p in tmp.glob("holocene-auto-hub-gradle-*") if p.is_dir()]
+                self.assertTrue(gradle_homes, "private Gradle user home never appeared")
+                gradle_pid = int((root / "gradlew.pid").read_text())
+                sleep_pid = int((root / "sleep.pid").read_text())
+                os.killpg(proc.pid, signal.SIGTERM)
+                _, stderr = proc.communicate(timeout=30)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
             self.assertNotIn("fixture-sigterm-password", stderr)
             self.assertEqual(1, proc.returncode)
+            # The Gradle wrapper led its own group; nothing in it may survive.
+            self.assertTrue(_wait_for(lambda: not _alive(sleep_pid), timeout=5), "Gradle child left running after SIGTERM")
+            self.assertFalse(_alive(gradle_pid), "Gradle wrapper left running after SIGTERM")
+            self.assertEqual([], _group_members(gradle_pid))
             self.assertFalse(keystores[0].exists(), "keystore left behind after SIGTERM")
             self.assertFalse(gradle_homes[0].exists(), "private Gradle home left behind after SIGTERM")
+            self.assertEqual([], list(tmp.iterdir()))
+
+    def test_sigterm_while_waiting_for_a_silent_child_does_not_deadlock(self):
+        # The child closes its output and keeps running, so communicate() is in
+        # its final blocking wait holding Popen's wait lock when SIGTERM lands.
+        # A handler that waited on the child itself would hang here forever.
+        with tempfile.TemporaryDirectory(prefix="holoc82-waitlock-") as temp:
+            root = Path(temp)
+            env, tmp = _export_fixture(root, "fixture-waitlock-password",
+                                       "echo $$ > \"$FIXTURE/gradlew.pid\"\nexec >/dev/null 2>&1\nexec sleep 600\n")
+            proc = subprocess.Popen(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
+                                    cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+            try:
+                self.assertTrue(_wait_for(lambda: (root / "gradlew.pid").exists()), "fake gradlew never started")
+                import time
+                time.sleep(0.5)
+                gradle_pid = int((root / "gradlew.pid").read_text())
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.communicate(timeout=20)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.communicate()
+                    self.fail("export hung after SIGTERM during the child wait")
+            self.assertEqual(1, proc.returncode)
+            self.assertTrue(_wait_for(lambda: not _alive(gradle_pid), timeout=5))
+            self.assertEqual([], list(tmp.iterdir()))
 
     def test_export_scopes_secret_bearing_gradle_logs_to_a_private_home(self):
         # A fake gradlew writes a secret-bearing daemon log under its
         # GRADLE_USER_HOME, exactly like a real single-use daemon's
-        # daemon-<version>/daemon-*.out.log. The export must scope that home to
-        # a private per-export directory and remove it, never touching the
-        # operator's shared Gradle logs, while stdout stays redacted.
+        # daemon-<version>/daemon-*.out.log, and leaves a daemon detached in its
+        # own session (setsid, as Gradle does) that would recreate the home. The
+        # export must scope that home to a private per-export directory, stop the
+        # straggler and remove the home, never touching the operator's shared
+        # Gradle logs, while stdout stays redacted.
         with tempfile.TemporaryDirectory(prefix="holoc82-gradlehome-") as temp:
             root = Path(temp)
-            (root / "apps/auto/tools").mkdir(parents=True)
-            shutil.copyfile(ROOT / "apps/auto/tools/build_hub_apk.py", root / "apps/auto/tools/build_hub_apk.py")
-            shutil.copyfile(ROOT / "apps/auto/tools/hub-version.mjs", root / "apps/auto/tools/hub-version.mjs")
-            (root / "apps/auto/app").mkdir(parents=True)
-            (root / "apps/auto/app/build.gradle.kts").write_text((ROOT / AUTHORITY).read_text())
-            bindir = root / "bin"
-            bindir.mkdir()
-            op = bindir / "op"
-            op.write_text(
-                "#!/bin/sh\n"
-                "case \"$1\" in\n"
-                "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
-                "  read)\n"
-                "    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf 'fixture-daemon-log-password'; fi;;\n"
-                "esac\n"
-            )
-            op.chmod(0o755)
-            gradlew = root / "apps/auto/gradlew"
-            gradlew.write_text(
-                "#!/bin/sh\n"
+            env, tmp = _export_fixture(root, "fixture-daemon-log-password", (
                 "daemon_dir=\"$GRADLE_USER_HOME/daemon/8.11.1\"\n"
                 "mkdir -p \"$daemon_dir\"\n"
                 "echo \"synthetic-signing-failure-password=fixture-daemon-log-password\" > \"$daemon_dir/daemon-4242.out.log\"\n"
+                "setsid sh -c 'echo $$ > \"$FIXTURE/daemon.pid\"; trap \"\" TERM; while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
+                "while [ ! -s \"$FIXTURE/daemon.pid\" ]; do sleep 0.05; done\n"
                 "echo 'sign --ks-pass pass:fixture-daemon-log-password'\n"
-                "exit 7\n"
-            )
-            gradlew.chmod(0o755)
-            env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+                "exit 7\n"))
             shared_gradle = Path.home() / ".gradle"
             before = {p for p in shared_gradle.glob("daemon/*/daemon-*.out.log")} if shared_gradle.exists() else set()
-            result = subprocess.run(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
-                                    cwd=root, env=env, text=True, capture_output=True)
+            try:
+                result = subprocess.run(["/usr/bin/python3", "-B", "apps/auto/tools/build_hub_apk.py"],
+                                        cwd=root, env=env, text=True, capture_output=True, timeout=60)
+                daemon_pid = int((root / "daemon.pid").read_text())
+                daemon_survived = _alive(daemon_pid)
+            finally:
+                pid_file = root / "daemon.pid"
+                if pid_file.exists() and pid_file.read_text().strip() and _alive(int(pid_file.read_text())):
+                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
             self.assertEqual(1, result.returncode)
             self.assertNotIn("fixture-daemon-log-password", result.stdout)
             self.assertIn("[REDACTED]", result.stdout)
             self.assertNotIn("fixture-daemon-log-password", result.stderr)
-            leftover = [p for p in Path(tempfile.gettempdir()).glob("holocene-auto-hub-gradle-*")
-                        if any("fixture-daemon-log-password" in q.read_text(errors="replace") for q in p.rglob("*") if q.is_file())]
-            self.assertEqual([], leftover)
-            self.assertFalse(list(Path(tempfile.gettempdir()).glob("holocene-auto-hub-apk-*")))
+            # The detached daemon ignores SIGTERM; the export must still stop it.
+            self.assertFalse(daemon_survived, "detached Gradle daemon outlived the export")
+            self.assertEqual([], list(tmp.iterdir()), "private Gradle home or keystore dir left behind")
             if shared_gradle.exists():
                 after = {p for p in shared_gradle.glob("daemon/*/daemon-*.out.log")}
                 self.assertEqual(before, after)
