@@ -76,14 +76,14 @@ Use this workflow for normal Holocene changes:
    ```
 
 3. Commit and push `main`. That push is the deploy. When it touches
-   `apps/**`, `packages/**` or the workspace files, the Deploy workflow
-   (`.github/workflows/deploy.yml`, self-hosted runner) merges it into the live
+   `apps/**`, `packages/**` or the workspace files, the Deploy Web/API workflow
+   (`.github/workflows/deploy-web.yml`, self-hosted runner) merges it into the live
    checkout, rebuilds and restarts `holocene-api.service` if API code changed,
    recreates `holocene-web` if web or shared code changed, and verifies both.
    Watch it until it finishes:
 
    ```bash
-   gh run watch "$(gh run list -w deploy.yml -L1 --json databaseId -q '.[0].databaseId')" --exit-status
+   gh run watch "$(gh run list -w deploy-web.yml -L1 --json databaseId -q '.[0].databaseId')" --exit-status
    ```
 
 4. Do not restart anything by hand while that run is going. A second
@@ -114,6 +114,18 @@ Use this workflow for normal Holocene changes:
 For frontend work, use a browser check against the live route when the change
 is visual or interactive. For API-backed UI work, verify the relevant API route
 and the rendered UI.
+
+## Holocene Auto releases
+
+Mobile app versions ship only through mobile-deploy-hub: `mise run deploy` (dry
+run), then `mise run deploy --dry-run false`; never bump, tag, `gh release
+create`, upload to TestFlight or install a release build by hand.
+
+In this repo `mise run deploy` and `mise run ship` are the hub front doors for
+Holocene Auto (`apps/auto`), and `.github/workflows/deploy.yml` is the hub's
+dispatch-only caller. They never deploy the web app or API. Web/API deploys are
+the main push above (`deploy-web.yml`), with `mise run deploy:web-api`,
+`deploy:api` and `deploy:web` for the by-hand cases.
 
 ## Repo hygiene
 
