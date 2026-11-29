@@ -33,6 +33,7 @@ import { getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegi
 import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
+import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobile.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import {
   getToolingStat,
@@ -65,6 +66,8 @@ registerProjectListRoute(app);
 registerAgentVoiceRoutes(app);
 registerProductsRoutes(app, createProductsDirectory(defaultProductsDeps(getRegisteredProjects)));
 registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityDeps({ projects: getProjectActivityProjects, store: eventCollector.store, collection: () => eventCollector.status() })));
+// The registered device farm, read-only from the hub's own snapshot CLI (HOLOC-25).
+registerMobileRoutes(app, createMobileHub(defaultMobileDeps()));
 registerLiveRoutes(app, createLiveHub(defaultLiveDeps({ projects: getRegisteredProjects, tickets: () => getRecentTickets(eventCollector.store) })));
 registerAvatarRoutes(app);
 const artifactCatalog = liveArtifactCatalog();
