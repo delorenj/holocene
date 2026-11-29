@@ -1010,6 +1010,59 @@ for (const causeMode of ["null", "absent"] as const) {
   }
 }
 
+// Exact gateway invocation/command peers must not be united with an unrelated
+// native monitoring run merely because an uncaused tool shares its coarse time.
+for (const join of ["invocation-own-purpose", "invocation-inherited-purpose", "command-inherited-purpose", "known-monitoring"] as const) {
+  for (const causeMode of ["null", "absent"] as const) {
+    for (const beforeTerminal of [false, true]) {
+      for (const reverse of [false, true]) test(`real store/GET exact evidence priority: ${join}, ${causeMode}, beforeTerminal=${beforeTerminal}, reverse=${reverse}`, async () => {
+        const events = forkedNativeFacts(), native = "fork-native";
+        events.slice(3).forEach(e => { e.time = "2026-11-28T11:05:00.000Z"; });
+        events[5].causationid = events[3].id;
+        const invocation = "85a14492-29c1-50ab-9141-50f574af0545";
+        const own = {
+          producer: "hermes-agent:alpha-pm", actor: { cli: "hermes", type: "agent_api" },
+          id: "40000000-0000-4000-8000-000000000007", type: "bloodbank.agent.invocation.started", time: "2026-11-28T11:04:00.000Z",
+          correlationid: "independent-gateway-session",
+          data: { invocation_id: invocation, command_id: invocation, turn_id: "turn:0", thread_id: "gateway-thread", platform: "cron",
+            context: { repo: "alpha", reason: join === "known-monitoring" ? "monitoring" : "ticket-delegation", ticket_key: "A-77" } }
+        };
+        const tool = events[4];
+        tool.id = beforeTerminal ? "30000000-0000-4000-8000-000000000005" : "ffff0000-0000-4000-8000-000000000005";
+        if (causeMode === "null") tool.causationid = null; else delete tool.causationid;
+        tool.data.invocation_id = join === "command-inherited-purpose" ? native : invocation;
+        if (join === "command-inherited-purpose") tool.data.command_id = invocation;
+        if (join === "invocation-own-purpose") Object.assign(tool.data.payload as object, { purpose: "ticket-delegation", platform: "cron" });
+        const initial = [...events.slice(0, 3), own], appended = events.slice(3);
+        const s = new EventStore(":memory:"); let reads = 0;
+        const reader = storeEvents(s), h = realHarness(s, { events: (...args) => { reads++; return reader(...args); } });
+        const ingest = (xs: EpisodeEnvelope[]) => (reverse ? [...xs].reverse() : xs).forEach(e => seed(s, e, "2026-11-28T11:59:00Z"));
+        try {
+          ingest(initial);
+          const beforeList = await h.get(), before = await h.get("/api/modules/project-activity/alpha/timeline");
+          const positive = join !== "known-monitoring";
+          assert.deepEqual(before.work.map((f: { id: string }) => f.id).sort(), (positive ? initial : initial.slice(0, 3)).map(e => e.id).sort());
+          assert.equal(before.lastWorkAt, positive ? "2026-11-28T11:04:00.000Z" : "2026-11-28T11:00:00.000Z");
+          assert.equal(beforeList.projects[0].lastWorkAt, before.lastWorkAt);
+          ingest(appended);
+          assert.deepEqual(await h.get("/api/modules/project-activity/alpha/timeline"), before);
+          assert.equal(reads, 1);
+          h.clock.t += 6000;
+          const afterList = await h.get(), after = await h.get("/api/modules/project-activity/alpha/timeline");
+          assert.equal(reads, 2);
+          assert.deepEqual(canonicalWork(after.work.filter((f: { id: string }) => initial.some(e => e.id === f.id))), canonicalWork(before.work), "exact earlier invocation and immutable facts survive monitoring append");
+          assert.deepEqual(after.work.map((f: { id: string }) => f.id).sort(), (positive ? [...initial.map(e => e.id), tool.id] : initial.slice(0, 3).map(e => e.id)).sort());
+          assert.equal(after.lastWorkAt, positive ? "2026-11-28T11:05:00.000Z" : before.lastWorkAt);
+          assert.equal(afterList.projects[0].lastWorkAt, after.lastWorkAt);
+          assert.equal(afterList.coverage.ignoredRoutine, positive ? 2 : 4);
+          assert.equal(afterList.coverage.unknownPurpose, 0);
+          assert.ok(!JSON.stringify([afterList, after]).includes("PRIVATE"));
+        } finally { await h.app.close(); s.close(); }
+      });
+    }
+  }
+}
+
 for (const reverse of [false, true]) test(`real store/GET unrelated late cycles isolate their component, reverse=${reverse}`, async () => {
   const events = nativeEqualTimeFacts("isolated", "isolated-correlation", "repeat");
   const s = new EventStore(":memory:"), h = realHarness(s);

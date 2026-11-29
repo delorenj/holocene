@@ -470,6 +470,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     }
   }
   const activeRuns = new Map<string, string>();
+  const continuityRuns = new Set<string>();
   for (const { fact: f, ms } of ordered) {
     const scope = nativeScope(f);
     if (!scope) continue;
@@ -480,13 +481,14 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
       const active = activeRuns.get(scope), start = active ? byId.get(active.slice(2)) : undefined;
       const instant = JSON.stringify([scope, ms]);
       if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
-      else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms <= (closesAt.get(active) ?? Infinity)) runs.set(f.id, active);
-      else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: true });
+      else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms <= (closesAt.get(active) ?? Infinity)) {
+        runs.set(f.id, active); continuityRuns.add(f.id);
+      } else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: true });
     }
     if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }
-  const exactKeys = (f: WorkFact): string[] => {
-    const run = runs.get(f.id), scope = nativeScope(f);
+  const exactKeys = (f: WorkFact, includeContinuity = true): string[] => {
+    const run = includeContinuity || !continuityRuns.has(f.id) ? runs.get(f.id) : undefined, scope = nativeScope(f);
     return [
       invocationKey(f), f.commandId ? `i:${f.commandId}` : undefined,
       run && scope ? JSON.stringify(["run", scope, run]) : undefined,
@@ -506,7 +508,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   const childStarts = new Map<string, Array<{ id: string; ms: number }>>();
   for (const { fact: f, ms } of ordered) {
     const node = `e:${f.id}`;
-    for (const key of exactKeys(f)) peer(node, key);
+    for (const key of exactKeys(f, false)) peer(node, key);
     if (f.parentInvocationId) edge(`i:${f.parentInvocationId}`, node);
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
     // Native hook cause chains follow session order, not purpose. A known new
@@ -531,14 +533,38 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     edge(`e:${start.id}`, `e:${f.id}`);
     if (f.type.endsWith("turn.completed") || f.type.endsWith("session.ended")) childEnded.add(start.id);
   }
-  const purposeQueue = [...masks.entries()].filter(([, mask]) => mask !== 0);
-  for (let i = 0; i < purposeQueue.length; i++) {
-    const [key] = purposeQueue[i], mask = masks.get(key)!;
-    for (const next of graph.get(key) ?? []) {
-      const prior = masks.get(next) ?? 0, combined = prior | mask;
-      if (prior !== combined) { masks.set(next, combined); purposeQueue.push([next, combined]); }
+  const propagatePurpose = (proven?: ReadonlyMap<string, number>) => {
+    const queue = [...masks.entries()].filter(([, mask]) => mask !== 0);
+    for (let i = 0; i < queue.length; i++) {
+      const [key] = queue[i], mask = masks.get(key)!;
+      for (const next of graph.get(key) ?? []) {
+        if (proven?.get(next)) continue;
+        const prior = masks.get(next) ?? 0, combined = prior | mask;
+        if (prior !== combined) { masks.set(next, combined); queue.push([next, combined]); }
+      }
     }
+  };
+  // Resolve exact invocation/command/turn/cause evidence before compatibility
+  // continuity. Freeze that result before adding any approximate edges: traversal
+  // order must not let one inferred peer overwrite an independent exact purpose.
+  propagatePurpose();
+  const exactMasks = new Map(masks);
+  for (const { fact: f } of ordered) {
+    if (!continuityRuns.has(f.id)) continue;
+    const node = `e:${f.id}`, scope = nativeScope(f), run = runs.get(f.id);
+    // Independent exact ids without purpose stay unknown rather than borrowing
+    // another run. Explicit child starts retain their separate parent inheritance.
+    const independentKey = (invocationKey(f) || f.commandId) && !f.childSessionId;
+    if (exactMasks.get(node) || independentKey) {
+      runs.delete(f.id);
+      if (!exactMasks.get(node)) runEvidence.set(f.id, { uncertain: true });
+      continue;
+    }
+    // An unproven peer may inherit from its observed episode, never feed purpose
+    // backwards into that episode or merge it with another exact work component.
+    if (scope && run) edge(JSON.stringify(["run", scope, run]), node);
   }
+  propagatePurpose(exactMasks);
   const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
     const mask = masks.get(`e:${f.id}`) ?? 0;
     if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";

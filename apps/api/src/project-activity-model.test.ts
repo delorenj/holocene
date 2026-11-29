@@ -608,6 +608,52 @@ for (const position of ["before-terminal", "after-terminal"] as const) test(`no-
   }
 });
 
+for (const join of ["invocation", "command", "own-purpose", "unproven-invocation"] as const) {
+  test(`exact purpose before native fallback: ${join} cannot bridge independent work to monitoring`, () => {
+    const scope = { producer: "hermes-agent:director", correlationId: "native-correlation", nativeSessionId: "raw-session" };
+    const instant = "2026-11-28T11:05:00Z";
+    const own = fact({ id: "exact-start", type: "bloodbank.agent.invocation.started", invocationId: "independent", commandId: "independent", correlationId: "gateway", cwd: "/repos/alpha", workPurpose: join !== "unproven-invocation", scheduled: join !== "unproven-invocation", at: "2026-11-28T11:04:00Z" });
+    for (const toolId of ["b-tool", "z-tool"]) {
+      const tool = fact({ ...scope, id: toolId, type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", at: instant,
+        invocationId: join === "invocation" || join === "unproven-invocation" ? "independent" : "raw-session",
+        ...(join === "command" ? { commandId: "independent" } : {}), ...(join === "own-purpose" ? { workPurpose: true, scheduled: true } : {}) });
+      const append = [
+        fact({ ...scope, id: "a-monitor", type: "bloodbank.conversation.turn.started", turnId: "monitor", routine: true, cwd: "/repos/alpha", at: instant }),
+        tool,
+        fact({ ...scope, id: "m-terminal", turnId: "monitor", causationId: "a-monitor", noReply: true, cwd: "/repos/alpha", at: instant }),
+        fact({ ...scope, id: "c-monitor-tool", type: "bloodbank.agent.tool.completed", invocationId: "raw-session", cwd: "/repos/alpha", at: instant })
+      ];
+      const before = attributeWorkFacts([own], [project("alpha", "/repos/alpha")], NOW);
+      for (const reverse of [false, true]) {
+        const facts = [own, ...append];
+        const result = attributeWorkFacts(reverse ? [...facts].reverse() : facts, [project("alpha", "/repos/alpha")], NOW);
+        const work = result.byProject.get("alpha")!.facts;
+        assert.deepEqual(work.filter(f => f.id === own.id), before.byProject.get("alpha")!.facts, "approximate monitoring cannot erase exact earlier invocation");
+        assert.deepEqual(work.map(f => f.id).sort(), (join === "unproven-invocation" ? [own.id] : [own.id, toolId]).sort());
+        assert.equal(result.ignoredRoutine, 3);
+        assert.equal(result.unknownPurpose, join === "unproven-invocation" ? 1 : 0);
+      }
+    }
+  });
+}
+
+test("exact routine invocation is not overridden by approximate work continuity or propagated back into it", () => {
+  const scope = { producer: "hermes-agent:director", correlationId: "parallel-work", nativeSessionId: "native" };
+  const root = fact({ id: "check-root", type: "bloodbank.agent.invocation.started", invocationId: "exact-check", routine: true, cwd: "/repos/alpha", at: "2026-11-28T11:04:00Z" });
+  for (const toolId of ["b-check-tool", "z-check-tool"]) {
+    const facts = [root,
+      fact({ ...scope, id: "a-work", type: "bloodbank.conversation.turn.started", turnId: "work", workPurpose: true, cwd: "/repos/alpha", at: "2026-11-28T11:05:00Z" }),
+      fact({ ...scope, id: toolId, type: "bloodbank.agent.tool.completed", invocationId: "exact-check", cwd: "/repos/alpha", at: "2026-11-28T11:05:00Z" }),
+      fact({ ...scope, id: "m-work-end", turnId: "work", causationId: "a-work", cwd: "/repos/alpha", at: "2026-11-28T11:05:00Z" })
+    ];
+    for (const reverse of [false, true]) {
+      const result = attributeWorkFacts(reverse ? [...facts].reverse() : facts, [project("alpha", "/repos/alpha")], NOW);
+      assert.deepEqual(result.byProject.get("alpha")!.facts.map(f => f.id).sort(), ["a-work", "m-work-end"]);
+      assert.equal(result.ignoredRoutine, 2); assert.equal(result.unknownPurpose, 0);
+    }
+  }
+});
+
 test("unknown repeated native tool ids remain non-unique even with a native turn scalar but no start", () => {
   const result = attributeWorkFacts([
     fact({ id: "work", correlationId: "same", turnId: "repeatable", toolId: "same", cwd: "/repos/alpha" }),
