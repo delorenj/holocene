@@ -158,7 +158,7 @@ test("View day on a search result opens its project/day; Back closes the navigat
   assert.deepEqual([params.get("project"), params.get("day"), params.get("artifact")], ["demo", "2026-11-25", day25[0].id]);
   await page.goBack();
   await page.getByRole("dialog").waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "By day" }).waitFor();
+  await page.getByRole("button", { name: "Project days" }).waitFor();
 }));
 
 test("hostile HTML and Markdown render isolated from Holocene's DOM, cookies, storage, API and top navigation", async () => withPage(async (page) => {
@@ -202,3 +202,39 @@ test("phone width keeps the navigator inside the viewport", async () => {
     assert.deepEqual(widths, [390, 390, 390]);
   } finally { await browser.close(); }
 });
+
+test("project filter lists catalog facets and sends project; group-by renders sections and jumps across pages", async () => withPage(async (page) => {
+  const seen = [];
+  const mk = (id, collection, category, day) => ({ ...item, id, title: `title ${id}`, collection, project: collection, category, day, dayKind: "published", layout: "dated" });
+  const all = [mk("a1", "alpha", "images", "2026-11-25"), mk("a2", "alpha", "videos", "2026-11-24"), mk("b1", "beta", "pdfs", "2026-11-25")];
+  await page.route("**/api/artifacts/catalog?**", async (route) => {
+    const url = new URL(route.request().url());
+    seen.push(url.searchParams);
+    const project = url.searchParams.get("project");
+    const groupBy = url.searchParams.get("groupBy");
+    const items = all.filter((i) => !project || i.collection === project);
+    const pageNo = Number(url.searchParams.get("page"));
+    const limit = 2;
+    const sections = groupBy === "project" ? [...new Set(items.map((i) => i.collection))].map((key) => ({ key, count: items.filter((i) => i.collection === key).length })) : undefined;
+    await route.fulfill({ json: { items: items.slice((pageNo - 1) * limit, pageNo * limit), total: items.length, page: pageNo, limit, sections, facets: { projects: [{ collection: "alpha", count: 2 }, { collection: "beta", count: 1 }, { collection: "share", count: 4 }] }, retryAfterMs: 0, excludedUnknownDates: 0, complete: true, sources: { projects: { ok: true, stale: false } } } });
+  });
+  await page.goto(`${base}/artifacts`);
+  await page.getByRole("heading", { name: "title a1" }).waitFor();
+  const projectSelect = page.getByRole("combobox", { name: "Project" });
+  assert.deepEqual(await projectSelect.locator("option").allTextContents(), ["All projects", "alpha (2)", "beta (1)", "share links (4)"]);
+  await page.getByRole("combobox", { name: "Group by" }).selectOption("project");
+  await page.getByRole("heading", { name: "alpha", level: 3 }).waitFor();
+  await page.getByRole("heading", { name: "title a1", level: 4 }).waitFor();
+  assert.equal(seen.at(-1).get("groupBy"), "project");
+  await page.getByRole("navigation", { name: "Jump to section" }).getByRole("button", { name: /beta/ }).click();
+  await page.getByRole("heading", { name: "title b1", level: 4 }).waitFor();
+  assert.equal(seen.at(-1).get("page"), "2");
+  await projectSelect.selectOption("beta");
+  await page.getByRole("heading", { name: "title b1" }).waitFor();
+  assert.deepEqual([seen.at(-1).get("project"), seen.at(-1).get("page")], ["beta", "1"]);
+  await page.reload();
+  await page.getByRole("heading", { name: "alpha", level: 3 }).waitFor();
+  assert.equal(await page.getByRole("combobox", { name: "Group by" }).inputValue(), "project", "grouping is remembered");
+  await page.getByRole("button", { name: "Project days" }).click();
+  assert.equal(await page.getByRole("combobox", { name: "Group by" }).isDisabled(), true);
+}));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import Fastify from "fastify";
-import { authorizeArtifacts, boundaries, createArtifactCatalog, decodeHtmlEntities, extractHtmlMetadata, listMinio, normalizeMinio, normalizeR2, queryArtifacts, queryDayGroups, registerArtifactRoutes, resolveTarget, safePublishedUrl } from "./artifacts.js";
+import { authorizeArtifacts, boundaries, catalogFacets, createArtifactCatalog, decodeHtmlEntities, extractHtmlMetadata, listMinio, normalizeMinio, normalizeR2, queryArtifacts, queryDayGroups, registerArtifactRoutes, resolveTarget, safePublishedUrl } from "./artifacts.js";
 import type { Artifact } from "./artifacts.js";
 
 const row = (key: string, modified = "2026-11-20T12:00:00Z") => ({ key, modified });
@@ -343,4 +343,27 @@ test("resolveTarget keeps downloads on the published hosts and R2 downloads take
   assert.equal(resolveTarget(video, "vid.mp4")?.url, "https://v.delo.sh/ccccccccdddddddd/vid.mp4");
   assert.equal(resolveTarget(video, "other.mp4"), undefined);
   assert.equal(resolveTarget({ ...video, originalUrl: "https://evil.test/x" }), undefined);
+});
+
+test("project filter and group-by sections: whole sections in order, paged as one list; facets list every collection", () => {
+  const items = [
+    ...normalizeMinio("projects", [row("beta/2026-11-12/deck/index.html", "2026-11-12T15:00:00Z"), row("beta/2026-11-12/deck/shot.png", "2026-11-12T15:00:00Z"),
+      row("alpha/2026-11-10/clip/take.mp4", "2026-11-10T15:00:00Z"), row("alpha/2026-11-12/memo/voice.mp3", "2026-11-12T18:00:00Z"), { key: "alpha/s9/undated.pdf" }]),
+    ...normalizeMinio("share", [row("abcdef0123456789abcdef01/notes/index.html", "2026-11-11T15:00:00Z")])];
+  assert.deepEqual(catalogFacets(items).projects, [{ collection: "alpha", count: 3 }, { collection: "beta", count: 2 }, { collection: "share", count: 1 }]);
+  assert.deepEqual(queryArtifacts(items, { project: "alpha" }).items.map((i) => i.collection), ["alpha", "alpha", "alpha"], "a project alone filters, no day needed");
+  assert.equal(queryArtifacts(items, { project: "alpha" }).sections, undefined, "no sections unless grouped");
+  const byDay = queryArtifacts(items, { groupBy: "day" });
+  assert.deepEqual(byDay.sections, [{ key: "2026-11-12", count: 3 }, { key: "2026-11-11", count: 1 }, { key: "2026-11-10", count: 1 }, { key: "undated", count: 1 }]);
+  assert.deepEqual(byDay.items.slice(0, 3).map((i) => [i.day, i.title]), [["2026-11-12", "memo"], ["2026-11-12", "deck"], ["2026-11-12", "shot.png"]], "newest first inside a section");
+  const byProject = queryArtifacts(items, { groupBy: "project" });
+  assert.deepEqual(byProject.sections?.map((s) => s.key), ["alpha", "beta", "share"]);
+  assert.deepEqual(byProject.items.map((i) => i.collection), ["alpha", "alpha", "alpha", "beta", "beta", "share"]);
+  const byType = queryArtifacts(items, { groupBy: "type" });
+  assert.deepEqual(byType.sections, [{ key: "images", count: 1 }, { key: "videos", count: 1 }, { key: "audio", count: 1 }, { key: "pdfs", count: 1 }, { key: "other", count: 2 }]);
+  const paged = queryArtifacts(items, { groupBy: "project", limit: "2", page: "2" });
+  assert.deepEqual([paged.items.map((i) => i.collection), paged.sections?.length, paged.total], [["alpha", "beta"], 3, 6], "sections describe the whole result, pages slice it");
+  assert.deepEqual(queryArtifacts(items, { groupBy: "type", project: "beta" }).sections?.map((s) => s.key), ["images", "other"]);
+  assert.equal(queryArtifacts(items, { groupBy: "" }).sections, undefined);
+  for (const groupBy of ["week", "constructor", "__proto__"]) assert.throws(() => queryArtifacts(items, { groupBy }), /Invalid groupBy/);
 });

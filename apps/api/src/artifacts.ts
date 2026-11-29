@@ -263,7 +263,27 @@ export function dayNavigation(items: Artifact[], collection: string, day: string
   return { collection, day, dayKinds: entry ? [...entry.kinds].sort() : [], count: entry?.count ?? 0, hubUrl: entry?.hubUrl, previous: pick(older), next: pick(newer) };
 }
 
-export type CatalogQuery = { search?: string; type?: string; from?: string; to?: string; zone?: string; page?: string; limit?: string; project?: string; day?: string; group?: string };
+export type CatalogQuery = { search?: string; type?: string; from?: string; to?: string; zone?: string; page?: string; limit?: string; project?: string; day?: string; group?: string; groupBy?: string };
+
+// Gallery sections: any flat result list can be grouped by one placement dimension. Each key
+// reads a field the item already carries, so a client derives the same key with no extra data.
+export type GroupBy = "day" | "project" | "type";
+const TYPE_ORDER: Category[] = ["images", "videos", "audio", "pdfs", "other"];
+const SECTIONS: Record<GroupBy, { key: (item: Artifact) => string; order: (a: string, b: string) => number }> = {
+  day: { key: dayOf, order: byDayDesc },
+  project: { key: collectionOf, order: (a, b) => a.localeCompare(b) },
+  type: { key: (item) => item.category, order: (a, b) => TYPE_ORDER.indexOf(a as Category) - TYPE_ORDER.indexOf(b as Category) }
+};
+const isGroupBy = (value: string): value is GroupBy => Object.hasOwn(SECTIONS, value);
+export type Section = { key: string; count: number };
+export type CatalogFacets = { projects: Array<{ collection: string; count: number }> };
+
+/** Every collection in the catalog with its size: the project filter's options, unaffected by other filters. */
+export function catalogFacets(items: Artifact[]): CatalogFacets {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(collectionOf(item), (counts.get(collectionOf(item)) ?? 0) + 1);
+  return { projects: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([collection, count]) => ({ collection, count })) };
+}
 function filterArtifacts(items: Artifact[], q: CatalogQuery) {
   if (q.type && !["all", "images", "videos", "audio", "pdfs", "other"].includes(q.type)) throw Error("Invalid type");
   if (q.zone) {
@@ -272,6 +292,7 @@ function filterArtifacts(items: Artifact[], q: CatalogQuery) {
     catch { throw Error("Invalid timezone"); }
   }
   if (q.group && q.group !== "days") throw Error("Invalid group");
+  if (q.groupBy !== undefined && q.groupBy !== "" && !isGroupBy(q.groupBy)) throw Error("Invalid groupBy");
   if (q.project !== undefined && (!q.project || q.project.length > 200)) throw Error("Invalid project");
   if (q.day !== undefined && q.day !== "undated" && !isDay(q.day)) throw Error("Invalid day");
   if (q.day !== undefined && q.project === undefined) throw Error("A day needs its project");
@@ -322,8 +343,20 @@ export function queryArtifacts(items: Artifact[], q: CatalogQuery) {
     return { items: ordered.slice((page - 1) * limit, page * limit), total: ordered.length, page, limit, excludedUnknownDates,
       navigation: dayNavigation(items, q.project!, q.day!) as DayNavigation | undefined };
   }
-  matches.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || a.id.localeCompare(b.id));
-  return { items: matches.slice((page - 1) * limit, page * limit), total: matches.length, page, limit, excludedUnknownDates, navigation: undefined as DayNavigation | undefined };
+  const newest = (a: Artifact, b: Artifact) => (b.date ?? "").localeCompare(a.date ?? "") || a.id.localeCompare(b.id);
+  const section = q.groupBy ? SECTIONS[q.groupBy as GroupBy] : undefined;
+  // Grouped: whole sections in section order, newest first inside each, paged as one list.
+  matches.sort(section ? (a, b) => section.order(section.key(a), section.key(b)) || newest(a, b) : newest);
+  let sections: Section[] | undefined;
+  if (section) {
+    sections = [];
+    for (const item of matches) {
+      const key = section.key(item);
+      if (sections.at(-1)?.key === key) sections.at(-1)!.count++;
+      else sections.push({ key, count: 1 });
+    }
+  }
+  return { items: matches.slice((page - 1) * limit, page * limit), total: matches.length, page, limit, excludedUnknownDates, sections, navigation: undefined as DayNavigation | undefined };
 }
 
 export function authorizeArtifacts(signature: string | undefined, timestamp: string | undefined, secret: string | undefined, now = Date.now()) {
@@ -490,7 +523,7 @@ export function registerArtifactRoutes(app: FastifyInstance, catalog = liveArtif
       const snapshot = await catalog(req.query.refresh === "1");
       const result = req.query.group ? queryDayGroups(snapshot.items, req.query) : queryArtifacts(snapshot.items, req.query);
       const sources = Object.fromEntries(Object.entries(snapshot.sources).map(([name, state]) => [name, { ok: state.ok, stale: state.stale, fetchedAt: state.fetchedAt }]));
-      return { ...result, sources, complete: Object.values(snapshot.sources).every((s) => s.ok), retryAfterMs: snapshot.retryAfterMs, zone: CATALOG_ZONE };
+      return { ...result, facets: catalogFacets(snapshot.items), sources, complete: Object.values(snapshot.sources).every((s) => s.ok), retryAfterMs: snapshot.retryAfterMs, zone: CATALOG_ZONE };
     } catch { return reply.code(400).send({ error: "Invalid catalog query" }); }
   });
   app.get<{ Querystring: Record<string, string> }>("/api/modules/artifacts/document", async (req, reply) => {

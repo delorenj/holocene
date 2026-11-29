@@ -9,7 +9,10 @@
 .artifacts-shell .artifact-modes button,.artifacts-shell .artifact-pagination button,.artifacts-shell .artifact-status button,.artifacts-shell .artifact-alert button,.artifacts-shell .artifact-filters button{border:1px solid var(--line-strong);padding:9px 14px;min-height:44px}
 .artifacts-shell button[aria-pressed="true"]{background:var(--ink);color:var(--ground)}
 .artifacts-shell button:disabled{opacity:.5;cursor:not-allowed}
-.artifacts-shell .artifact-filters{display:grid;grid-template-columns:minmax(180px,2fr) repeat(3,minmax(120px,1fr)) auto;gap:12px;align-items:end}
+/* Wide: one row. Medium: search + project + type, then grouping and dates. Narrow rules below. */
+.artifacts-shell .artifact-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:end}
+.artifacts-shell .artifact-filters label:first-child{grid-column:span 2}
+@media(min-width:1320px){.artifacts-shell .artifact-filters{grid-template-columns:minmax(180px,2fr) repeat(5,minmax(110px,1fr)) auto}.artifacts-shell .artifact-filters label:first-child{grid-column:auto}}
 .artifacts-shell .artifact-filters label{display:grid;gap:5px;color:var(--ink-2);font:600 12px/18px var(--font-mono)}
 .artifacts-shell input,.artifacts-shell select{width:100%;min-width:0;min-height:44px;padding:8px;border:1px solid var(--line-strong);border-radius:0;background:var(--ground);color:var(--ink);font:400 14px var(--font-sans)}
 .artifacts-shell .artifact-timezone{font-size:12px;color:var(--ink-2);line-height:1.5}
@@ -26,7 +29,7 @@
 .artifacts-shell .artifact-preview audio{max-width:90%}
 .artifacts-shell .artifact-fallback{max-width:30ch;text-align:center;color:var(--ink-2);padding:20px}
 .artifacts-shell .artifact-card-body{padding:16px;display:grid;gap:8px;align-content:start;flex:1;overflow-wrap:anywhere}
-.artifacts-shell .artifact-card-body h3{font:500 24px/1.2 var(--font-display)}
+.artifacts-shell .artifact-card-body h3,.artifacts-shell .artifact-card-body h4{font:500 24px/1.2 var(--font-display)}
 .artifacts-shell .artifact-card-body p{color:var(--ink-2)}
 .artifacts-shell .artifact-meta .hub-tag{margin-right:4px}
 .artifacts-shell .artifact-meta,.artifacts-shell .artifact-date,.artifacts-shell .artifact-gallery-label{font:12px/1.4 var(--font-mono)}
@@ -34,7 +37,7 @@
 .artifacts-shell .artifact-links a{color:var(--pop);font-weight:700;text-underline-offset:3px}
 .artifacts-shell .artifact-pagination{display:flex;align-items:center;justify-content:center;gap:16px}
 @media(max-width:850px){.artifacts-shell .artifact-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.artifacts-shell .artifact-filters label:first-child{grid-column:1/-1}}
-@media(max-width:480px){.artifacts-shell .artifact-content{padding:16px}.artifacts-shell .artifact-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.artifacts-shell .artifact-filters label:nth-child(2),.artifacts-shell .artifact-filters button{grid-column:1/-1}.artifacts-shell .artifact-modes button{flex:1}}
+@media(max-width:480px){.artifacts-shell .artifact-content{padding:16px}.artifacts-shell .artifact-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.artifacts-shell .artifact-filters button{grid-column:1/-1}.artifacts-shell .artifact-modes button{flex:1}}
 .artifacts-shell .artifact-featured-list{display:grid;gap:16px}
 .artifacts-shell .artifact-featured{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
 .artifacts-shell .artifact-featured.is-placeholder{display:block;padding:12px 14px;border:2px dashed var(--line-strong);color:var(--ink-2)}
@@ -110,3 +113,13 @@
   .artifacts-shell .artifact-nav-stage,.artifacts-shell .artifact-nav-frame{min-height:65vh}
 }
 @media(max-width:480px){.artifacts-shell .artifact-nav-actions>*{flex:1 1 calc(50% - 6px);justify-content:center}}
+/* Project filter and group-by sections */
+.artifacts-shell .artifact-section-index{display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;padding:2px}
+.artifacts-shell .artifact-section-index button{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);padding:5px 10px;min-height:36px;font:600 12px/1.2 var(--font-mono)}
+.artifacts-shell .artifact-section-index button:hover{background:var(--sunken)}
+.artifacts-shell .artifact-section-index button span{color:var(--ink-2);margin-left:4px}
+.artifacts-shell .artifact-sections{display:grid;gap:28px}
+.artifacts-shell .artifact-section{display:grid;gap:14px;scroll-margin-top:16px}
+.artifacts-shell .artifact-section-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;border-bottom:2px solid var(--line-strong);padding-bottom:8px}
+.artifacts-shell .artifact-section-head h3{outline-offset:4px;margin:0;font:500 clamp(20px,2vw,26px)/1.2 var(--font-display);overflow-wrap:anywhere}
+.artifacts-shell .artifact-section-note{font:12px/1.4 var(--font-mono);color:var(--ink-2)}

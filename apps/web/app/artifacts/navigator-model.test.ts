@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collectionLabel, dayKindLabel, dayLabel, deepLink, documentHref, downloadHref, fileUrl, mediaSource, neighbours, parseDeepLink, placeOf, publications, sandboxFor, sameView, thumbOf, viewerKind, type Item } from "./navigator-model";
+import { GROUP_BY, isGroupBy, sectionKey, sectionLabel, sectionRuns, collectionLabel, dayKindLabel, dayLabel, deepLink, documentHref, downloadHref, fileUrl, mediaSource, neighbours, parseDeepLink, placeOf, publications, sandboxFor, sameView, thumbOf, viewerKind, type Item } from "./navigator-model";
 
 const item = (over: Partial<Item> = {}): Item => ({ id: "projects:tolt/2026-11-25/report/index.html", source: "projects", project: "tolt", title: "report", filenames: ["chart.png", "fonts/Ünïcode font.woff2", "index.html"], category: "other",
   originalUrl: "https://s3.delo.sh/projects/tolt/2026-11-25/report/index.html", dateKind: "modified", collection: "tolt", day: "2026-11-25", dayKind: "published",
@@ -67,4 +67,17 @@ test("labels say where a day came from and never call a modified time published"
   assert.equal(collectionLabel("video"), "video (R2)");
   assert.deepEqual(thumbOf(item()), { glyph: "HTML" });
   assert.deepEqual(thumbOf(item({ category: "images", mediaUrl: "https://s3.delo.sh/x.png" })), { src: "https://s3.delo.sh/x.png", glyph: "IMG" });
+});
+
+test("group-by sections: keys match the API's, runs split a page, totals come from the whole result", () => {
+  const a = item({ id: "a", day: "2026-11-25", collection: "tolt", category: "images" });
+  const b = item({ id: "b", day: "2026-11-25", collection: "share", category: "other" });
+  const c = item({ id: "c", day: undefined, collection: "video", category: "videos" });
+  assert.deepEqual([sectionKey(a, "day"), sectionKey(c, "day"), sectionKey(b, "project"), sectionKey(c, "type")], ["2026-11-25", "undated", "share", "videos"]);
+  assert.deepEqual([sectionLabel("share", "project"), sectionLabel("video", "project"), sectionLabel("pdfs", "type"), sectionLabel("undated", "day")], ["share links", "video (R2)", "PDFs", "Undated"]);
+  const runs = sectionRuns([a, b, c], "day", [{ key: "2026-11-25", count: 7 }]);
+  assert.deepEqual(runs.map((r) => [r.key, r.items.map((i) => i.id), r.total]), [["2026-11-25", ["a", "b"], 7], ["undated", ["c"], 1]]);
+  assert.deepEqual(sectionRuns([a, b], "project").map((r) => r.label), ["tolt", "share links"]);
+  assert.ok(GROUP_BY.every(([id]) => isGroupBy(id)));
+  assert.equal(isGroupBy("week"), false);
 });

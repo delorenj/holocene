@@ -121,3 +121,33 @@ export function thumbOf(item: Item): { src?: string; glyph: string } {
   const e = ext(nameOf(item.originalUrl));
   return { glyph: e === "html" || e === "htm" ? "HTML" : e === "md" || e === "markdown" ? "MD" : (e || "FILE").slice(0, 4).toUpperCase() };
 }
+
+// Gallery sections. The API orders a grouped result by these same keys (apps/api artifacts.ts
+// SECTIONS), so one page is a run of whole or partial sections and headers derive client-side.
+export type GroupBy = "none" | "day" | "project" | "type";
+export type Section = { key: string; count: number };
+export type ProjectFacet = { collection: string; count: number };
+export const GROUP_BY: Array<[GroupBy, string]> = [["none", "No grouping"], ["day", "Day"], ["project", "Project"], ["type", "File type"]];
+const TYPE_LABEL: Record<string, string> = { images: "Images", videos: "Videos", audio: "Audio", pdfs: "PDFs", other: "Other files" };
+export const isGroupBy = (value: unknown): value is GroupBy => typeof value === "string" && GROUP_BY.some(([id]) => id === value);
+
+export function sectionKey(item: Item, groupBy: Exclude<GroupBy, "none">): string {
+  return groupBy === "day" ? dayOf(item) : groupBy === "project" ? collectionOf(item) : item.category;
+}
+export function sectionLabel(key: string, groupBy: Exclude<GroupBy, "none">): string {
+  return groupBy === "day" ? dayLabel(key) : groupBy === "project" ? collectionLabel(key) : TYPE_LABEL[key] ?? key;
+}
+
+/** Consecutive runs of one section on this page, with the whole result's section size when known. */
+export function sectionRuns(items: Item[], groupBy: Exclude<GroupBy, "none">, sections: Section[] = []): Array<{ key: string; label: string; items: Item[]; total: number }> {
+  const totals = new Map(sections.map((s) => [s.key, s.count]));
+  const out: Array<{ key: string; label: string; items: Item[]; total: number }> = [];
+  for (const item of items) {
+    const key = sectionKey(item, groupBy);
+    const last = out.at(-1);
+    if (last && last.key === key) last.items.push(item);
+    else out.push({ key, label: sectionLabel(key, groupBy), items: [item], total: 0 });
+  }
+  for (const run of out) run.total = totals.get(run.key) ?? run.items.length;
+  return out;
+}
