@@ -32,7 +32,7 @@ New regressions: holes and appends (no rebuild), a row committed between the cur
 
 ## Kept from round 2
 
-AC1 (three-day window, old projects kept), AC2 (exact timelines; the randomized differential test is unchanged and green), AC4 (attribution under late arrivals, replay, restart) and AC6 are untouched in behavior.
+AC1 (three-day window, old projects kept), AC2 (exact timelines; the 600-trial randomized differential was a round-2 review probe, not a committed test; the reviewer's 60-seed prune/differential probe passes 60/60 on 640ad4e), AC4 (attribution under late arrivals, replay, restart) and AC6 are untouched in behavior.
 
 ## Next gate
 
