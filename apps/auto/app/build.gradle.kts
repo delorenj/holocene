@@ -15,6 +15,23 @@ val releaseSigningInputs = listOf(
 )
 val releaseSigningConfigured = releaseSigningInputs.all { it.isPresent && it.get().isNotBlank() }
 
+// HOLOC-73: the per-device credential for native-host consumers of private Holocene endpoints
+// (the agent-session digest read first, the Wingman session-focus routes next). It is injected at
+// build time from the environment (the hub adapter reads it through op-router), never committed,
+// and reaches only native Kotlin through BuildConfig. Unset means empty, so CI and plain debug
+// builds still build and the live reads simply stay off.
+val deviceId = providers.environmentVariable("HOLOCENE_AUTO_DEVICE_ID").orElse("holocene-auto").get().trim()
+val deviceSecret = providers.environmentVariable("HOLOCENE_AUTO_DEVICE_SECRET").orElse("").get().trim()
+if (deviceSecret.isNotEmpty()) {
+    // Fail without echoing the value: it must never reach a Gradle log.
+    if (!Regex("[A-Za-z0-9._~+/=-]{32,256}").matches(deviceSecret)) {
+        throw GradleException("HOLOCENE_AUTO_DEVICE_SECRET is set but is not a 32-256 character token")
+    }
+    if (!Regex("[a-z0-9][a-z0-9-]{0,62}").matches(deviceId)) {
+        throw GradleException("HOLOCENE_AUTO_DEVICE_ID must be a lowercase device id such as holocene-auto")
+    }
+}
+
 android {
     namespace = "sh.delo.holocene.auto"
     compileSdk = 35
@@ -28,6 +45,11 @@ android {
         // HOLOC-82 adoption normalizes the suffix explicitly; no numeric version/code bump.
         versionName = "0.2.11"
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
+        buildConfigField("String", "DEVICE_ID", "\"${if (deviceSecret.isEmpty()) "" else deviceId}\"")
+        buildConfigField("String", "DEVICE_SECRET", "\"$deviceSecret\"")
+    }
+    buildFeatures {
+        buildConfig = true
     }
     signingConfigs {
         create("release") {

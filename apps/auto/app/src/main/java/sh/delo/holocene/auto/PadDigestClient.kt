@@ -4,8 +4,26 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Native-only transport; production deliberately has no token/endpoint until HOLOC-73. */
+/**
+ * Native-only transport. Production gets its endpoint and bearer from [production] (HOLOC-73): the one
+ * Agent Pad origin plus this device's [DeviceCredential]; with no credential it is the inert null client.
+ */
 class PadDigestClient(private val endpoint: String?, private val secret: String?) {
+    /** True when a read could leave the device: an endpoint and a secret of the minimum length are both present. */
+    internal val configured: Boolean get() = !endpoint.isNullOrBlank() && (secret?.length ?: 0) >= DeviceCredential.MIN_SECRET_LENGTH
+    internal val origin: String? get() = if (configured) endpoint else null
+
+    companion object {
+        /**
+         * The host default. A credential present gives a client for [origin] (the existing Agent Pad origin);
+         * absent or short gives the null client, so reads stay off and nothing throws.
+         */
+        fun production(credentials: DeviceCredentials = DeviceCredentials.fromBuild(), origin: String = AgentPadPolicy.URL): PadDigestClient {
+            val credential = credentials[DeviceCredential.AUTO_DEVICE_ID] ?: return PadDigestClient(null, null)
+            return PadDigestClient(origin, credential.secret)
+        }
+    }
+
     fun get(path: String): JSONObject? {
         val deadline = System.nanoTime() + budgetMs(path) * 1_000_000L
         return try {

@@ -15,6 +15,12 @@ AUTO = ROOT / "apps/auto"
 ARTIFACT = "apps/auto/app/build/outputs/apk/release/app-release.apk"
 ITEM = "Holocene Android Auto release signing"
 REF = f"op://DeLoSecrets/{ITEM}"
+# HOLOC-73: the generic per-device credential of the native host (device id -> secret).
+# Read through op-router, handed to Gradle by environment only, and turned into BuildConfig
+# fields that only native Kotlin sees. Never written to a file, argv or a log.
+DEVICE_ID = "holocene-auto"
+DEVICE_REF = "op://DeLoSecrets/Holocene Auto digest device/secret"
+DEVICE_SECRET_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")
 
 
 def vault(*args):
@@ -67,7 +73,7 @@ def _home_processes(home):
 def _stop_home_processes(home, grace=5.0):
     """Stop everything still running against the private home: the detached
     single-use daemon, and any child forked before a signal bound `proc`.
-    They hold the signing password in their environment and would recreate the
+    They hold the signing password and device secret in their environment and would recreate the
     home after it is removed."""
     import time
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
@@ -98,6 +104,9 @@ def build():
     password = vault("read", "--no-newline", f"{REF}/password").decode()
     if not password:
         raise RuntimeError("release signing password is empty")
+    device_secret = vault("read", "--no-newline", DEVICE_REF).decode()
+    if not DEVICE_SECRET_PATTERN.fullmatch(device_secret):
+        raise RuntimeError("the Holocene Auto device secret must resolve to a 32-256 character token")
     env = os.environ.copy()
     sdk = Path(env.get("ANDROID_HOME", str(Path.home() / "Android/Sdk")))
     env["ANDROID_HOME"] = str(sdk)
@@ -130,7 +139,9 @@ def build():
         env.update(HOLOCENE_AUTO_RELEASE_KEYSTORE=str(keystore),
                    HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD=password,
                    HOLOCENE_AUTO_RELEASE_KEY_ALIAS=aliases[0],
-                   HOLOCENE_AUTO_RELEASE_KEY_PASSWORD=password)
+                   HOLOCENE_AUTO_RELEASE_KEY_PASSWORD=password,
+                   HOLOCENE_AUTO_DEVICE_ID=DEVICE_ID,
+                   HOLOCENE_AUTO_DEVICE_SECRET=device_secret)
         # Never persist a raw log: Android failures can echo signing passwords.
         proc = subprocess.Popen(["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"],
                                 cwd=AUTO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -143,7 +154,7 @@ def build():
             if proc.poll() is None:
                 _terminate_child(proc)
             raise
-        output = output.decode(errors="replace").replace(password, "[REDACTED]")
+        output = output.decode(errors="replace").replace(password, "[REDACTED]").replace(device_secret, "[REDACTED]")
         sys.stdout.write(output)
         if proc.returncode:
             raise RuntimeError(f"Gradle release APK export failed (exit {proc.returncode})")

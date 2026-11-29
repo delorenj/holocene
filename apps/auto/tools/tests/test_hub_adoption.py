@@ -18,6 +18,9 @@ HOOK = "apps/auto/tools/hub-version.mjs"
 EXPORT = "apps/auto/tools/build_hub_apk.py"
 
 
+DEVICE_SECRET = "fixture-device-secret-" + "d" * 30  # hermetic fake; never a real credential
+
+
 def snapshot(root):
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
@@ -60,7 +63,9 @@ def _export_fixture(root, password, gradlew_body):
         "case \"$1\" in\n"
         "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
         "  read)\n"
-        f"    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\"; else printf '{password}'; fi;;\n"
+        f"    if [ \"$2\" = \"--out-file\" ]; then printf 'fixture keystore bytes' > \"$3\";\n"
+        f"    elif [ \"$3\" = \"op://DeLoSecrets/Holocene Auto digest device/secret\" ]; then printf '{DEVICE_SECRET}';\n"
+        f"    else printf '{password}'; fi;;\n"
         "esac\n"
     )
     op.chmod(0o755)
@@ -359,6 +364,8 @@ class AdapterTests(unittest.TestCase):
                     if "--out-file" in args:
                         p = Path(args[args.index("--out-file") + 1]); p.write_bytes(b"fixture keystore"); keystores.append(p)
                         return b""
+                    if args[-1] == module.DEVICE_REF:
+                        return DEVICE_SECRET.encode()
                     return b"fixture-password-for-redaction"
                 real_popen = subprocess.Popen
                 def fake_popen(argv, **kwargs):
@@ -377,7 +384,12 @@ class AdapterTests(unittest.TestCase):
                     self.assertNotEqual(Path.home() / ".gradle", home)
                     self.assertEqual(0o600, keystores[0].stat().st_mode & 0o777)
                     self.assertNotIn("fixture-password-for-redaction", " ".join(argv))
-                    return real_popen(["sh", "-c", "printf 'sign --ks-pass pass:fixture-password-for-redaction\\n'; exit %d" % code],
+                    self.assertNotIn(DEVICE_SECRET, " ".join(argv))
+                    # HOLOC-73: the device credential reaches Gradle by environment only.
+                    self.assertEqual("holocene-auto", env["HOLOCENE_AUTO_DEVICE_ID"])
+                    self.assertEqual(DEVICE_SECRET, env["HOLOCENE_AUTO_DEVICE_SECRET"])
+                    script = f"printf 'sign --ks-pass pass:fixture-password-for-redaction device=%s\\n' '{DEVICE_SECRET}'; exit {code}"
+                    return real_popen(["sh", "-c", script],
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
                 def check_output(argv, **kwargs):
                     if argv[0] == "node": return b'{"version":"0.2.11","android_code":13}'
@@ -392,10 +404,41 @@ class AdapterTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError): module.build()
                     else: module.build()
                 self.assertNotIn("fixture-password-for-redaction", output.getvalue())
+                self.assertNotIn(DEVICE_SECRET, output.getvalue())
                 self.assertIn("[REDACTED]", output.getvalue())
                 self.assertFalse(keystores[0].exists())
                 self.assertFalse(keystores[0].parent.exists())
                 self.assertFalse(gradle_homes[0].exists())
+
+    def test_export_refuses_a_missing_or_malformed_device_secret_before_gradle(self):
+        spec = importlib.util.spec_from_file_location("hub_apk_device", ROOT / EXPORT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual("holocene-auto", module.DEVICE_ID)
+        self.assertEqual("op://DeLoSecrets/Holocene Auto digest device/secret", module.DEVICE_REF)
+        for bad in [b"", b"short", b"has space " + b"x" * 40, b'quote"' + b"x" * 40]:
+            with self.subTest(bad=bad[:6]):
+                def vault(*args, bad=bad):
+                    if args[0] == "item":
+                        return json.dumps({"fields": [{"label": "key_alias", "value": "a"}], "files": [{"name": "keystore"}]}).encode()
+                    return bad if args[-1] == module.DEVICE_REF else b"fixture-password"
+                with patch.object(module, "vault", side_effect=vault), \
+                        patch.object(module.subprocess, "check_output", return_value=b'{"version":"0.2.11","android_code":13}'), \
+                        patch.object(module.subprocess, "Popen") as popen, patch.object(module.sys, "argv", [EXPORT]):
+                    with self.assertRaises(RuntimeError) as raised:
+                        module.build()
+                    popen.assert_not_called()
+                    if bad:
+                        self.assertNotIn(bad.decode(), str(raised.exception))
+
+    def test_gradle_turns_the_device_env_into_empty_safe_buildconfig_fields(self):
+        text = (ROOT / AUTHORITY).read_text()
+        self.assertIn('environmentVariable("HOLOCENE_AUTO_DEVICE_SECRET")', text)
+        self.assertIn('environmentVariable("HOLOCENE_AUTO_DEVICE_ID")', text)
+        self.assertIn('orElse("")', text)  # unset secret -> empty field, so CI/debug builds still build
+        self.assertIn("buildConfig = true", text)
+        self.assertEqual(1, text.count('buildConfigField("String", "DEVICE_SECRET"'))
 
     def test_export_terminates_gradle_group_and_cleans_up_on_sigterm(self):
         # Real child CLI over a private fixture: fake op hands out fake signing
@@ -477,6 +520,7 @@ class AdapterTests(unittest.TestCase):
                 "setsid sh -c 'echo $$ > \"$FIXTURE/daemon.pid\"; trap \"\" TERM; while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
                 "while [ ! -s \"$FIXTURE/daemon.pid\" ]; do sleep 0.05; done\n"
                 "echo 'sign --ks-pass pass:fixture-daemon-log-password'\n"
+                "echo \"device secret seen=$HOLOCENE_AUTO_DEVICE_SECRET id=$HOLOCENE_AUTO_DEVICE_ID\"\n"
                 "exit 7\n"))
             shared_gradle = Path.home() / ".gradle"
             before = {p for p in shared_gradle.glob("daemon/*/daemon-*.out.log")} if shared_gradle.exists() else set()
@@ -493,6 +537,9 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn("fixture-daemon-log-password", result.stdout)
             self.assertIn("[REDACTED]", result.stdout)
             self.assertNotIn("fixture-daemon-log-password", result.stderr)
+            # HOLOC-73: the device secret reached Gradle's environment and is redacted like the password.
+            self.assertIn("id=holocene-auto", result.stdout)
+            self.assertNotIn(DEVICE_SECRET, result.stdout + result.stderr)
             # The detached daemon ignores SIGTERM; the export must still stop it.
             self.assertFalse(daemon_survived, "detached Gradle daemon outlived the export")
             self.assertEqual([], list(tmp.iterdir()), "private Gradle home or keystore dir left behind")
