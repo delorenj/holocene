@@ -28,6 +28,11 @@ The index holds every work-type row of the source with `low <= cursor <= high`.
 1. Roll the window forward. Rows and anchor keys below the window start are
    deleted from the index. This is what the hourly retention prune of telemetry
    older than three days looks like from the reader, and it is not a rebuild.
+   The window start is the cursor of the first retained row at or after the window
+   start time (`EventStore.windowStartCursor`), not the binary-search result, which
+   can land on a hole left by a pruned row. Expiring up to a hole would keep
+   pruned rows just above it in the index but not in the count, and the mismatch
+   would read as an in-window deletion and force a rebuild.
 2. Compare the retained set with the held set. One statement counts the source's
    work-type rows in `[low, high]` (a covering-index range scan, one snapshot) and
    compares it with the index's row count for the same range. Appends land above

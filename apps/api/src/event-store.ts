@@ -253,6 +253,17 @@ export class EventStore {
     return lo;
   }
 
+  /**
+   * Cursor of the first retained row at or after `iso`. `cursorAtOrAfter` can land on a hole (a
+   * pruned or redelivered cursor with no row); a reader that expires "below the window start" must
+   * start at a cursor that holds a row, or rows pruned just above the hole look like in-window deletions.
+   * Returns the `cursorAtOrAfter` value when no row exists at or above it.
+   */
+  windowStartCursor(iso: string): number {
+    const at = this.cursorAtOrAfter(iso);
+    return Number(this.db.prepare("SELECT COALESCE(MIN(cursor),?) AS n FROM events WHERE cursor>=?").get(at, at)!.n);
+  }
+
   /** The newest agent activity facts after `after`, oldest first, reduced to the scalar fields the hub joins on. */
   /** Project history opts into additional scalars; legacy agent/pad callers keep exactly their existing row shape. */
   /** `before` bounds the cursor range from above (exclusive), for chunked reads that must not skip rows. */

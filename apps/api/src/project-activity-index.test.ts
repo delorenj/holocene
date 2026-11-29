@@ -213,6 +213,29 @@ test("HOLOC-81 sync: the hourly prune of telemetry older than the window expires
   } finally { index.close(); s.close(); }
 });
 
+test("HOLOC-81 sync: a prune that leaves a hole at the window start does not rebuild", async () => {
+  const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
+  try {
+    // Durable (non-telemetry) history below the window survives the prune, so the oldest row is
+    // not the pruned one. The telemetry row just inside the window start is deleted once it ages out.
+    const durable = "bloodbank.conversation.turn.completed", MIN = 60_000;
+    const typed = (id: string, type: string, at: number) => s.db.prepare("INSERT INTO events(event_id,stream,sequence,subject,type,source,collected_at,envelope) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id, "PRIVATE_REPAIR", ++sequence, type, type, null, iso(at), JSON.stringify({ id, type, time: iso(at), producer: "hermes-agent:director", data: { working_directory: "/repos/beta" } }));
+    typed("turn-older", durable, NOW - 3 * DAY - 60 * MIN);
+    row(s, null, "tool-edge", NOW - 3 * DAY + 10 * MIN); row(s, null, "tool-mid", NOW - 2 * DAY); row(s, null, "tool-recent", NOW - 60 * MIN);
+    assert.equal(factsOf(index.answer(REQUEST(NOW)).summary, "beta"), 3);
+    const pruned = await pruneEvents(s, DEFAULT_RETENTION, { now: NOW + 20 * MIN, yieldBetweenBatches: false });
+    assert.equal(pruned.telemetry, 1, "the edge tool row is deleted");
+    assert.ok(s.cursorAtOrAfter(iso(NOW + 25 * MIN - 3 * DAY)) < s.windowStartCursor(iso(NOW + 25 * MIN - 3 * DAY)), "the window start lands on a hole before the first retained row");
+    const later = NOW + 25 * MIN, answer = index.answer(REQUEST(later));
+    assert.equal(index.rebuilds, 0, "pruning rows older than the window never rebuilds");
+    assert.equal(answer.complete, true);
+    assert.equal(factsOf(answer.summary, "beta"), factsOf(reference(s, later), "beta"));
+    assert.equal(factsOf(answer.summary, "beta"), 2, "tool-mid and tool-recent");
+    assert.deepEqual(answer.summary.byProject.get("beta")!.windows, reference(s, later).byProject.get("beta")!.windows);
+  } finally { index.close(); s.close(); }
+});
+
 test("HOLOC-81 sync: a real in-window deletion still rebuilds and does not resurrect its anchor", () => {
   const s = new EventStore(":memory:"), index = cachedWork(s, { untilComplete: true });
   try {

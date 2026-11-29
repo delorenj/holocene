@@ -93,7 +93,7 @@ export class WorkIndex {
       const lost = Number(this.db.prepare("SELECT COUNT(*) AS n FROM facts WHERE cursor>?").get(head)!.n);
       if (lost) { this.rebuilds++; this.reset(head); } else this.high = head;
     }
-    const target = this.store.cursorAtOrAfter(fromIso);
+    const target = this.store.windowStartCursor(fromIso);
     // The window start moving forward is how retention normally looks: rows (and the anchors
     // that only they supplied) fall out of the window. Expire them before judging deletions.
     if (target > this.low) {

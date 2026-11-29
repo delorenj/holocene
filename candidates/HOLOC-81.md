@@ -1,4 +1,4 @@
-# HOLOC-81 round 3: candidate ready for independent review
+# HOLOC-81 round 3 (fix pass 2): candidate ready for independent review
 
 **Base:** `363809b67eb3b0d7157b5ee422e7bbc5696df64c`
 **Branch/worktree:** `holoc81-full-window-repair`, `.worktrees/holoc81-full-window-repair`
