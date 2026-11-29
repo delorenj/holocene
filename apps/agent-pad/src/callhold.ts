@@ -39,9 +39,12 @@ export type CallInfo = { onCall: boolean; call: string | null; since: number | n
 export function carDeadline(e: Record<string, unknown>): number | undefined {
   if (e.in_car !== true || typeof e.car_device !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(e.car_device)
     || typeof e.car_since !== 'string'
-    || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(e.car_since) || !Number.isFinite(Date.parse(e.car_since))
-    || typeof e.car_expires_at !== 'number' || !Number.isFinite(e.car_expires_at)
-    || e.car_expires_at <= Date.parse(e.car_since) / 1000) return undefined
+    || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(e.car_since)
+    || typeof e.car_expires_at !== 'number' || !Number.isFinite(e.car_expires_at)) return undefined
+  const since = Date.parse(e.car_since)
+  // Date.parse normalizes impossible dates (Feb 30, 24:00). Require every UTC component to round-trip unchanged.
+  if (!Number.isFinite(since) || new Date(since).toISOString().replace('.000Z', 'Z') !== e.car_since
+    || e.car_expires_at <= since / 1000) return undefined
   return e.car_expires_at * 1000
 }
 

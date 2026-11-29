@@ -1038,7 +1038,12 @@ function App() {
       setLastReply(key)
       const np = nativeReply()
       if (np) {
-        np.playReply(key, await blobToBase64(blob), replyExt(key)) // the host answers through __hnPlayback
+        const b64 = await blobToBase64(blob)
+        // Encoding can outlive the car-presence deadline or a call/record interruption. A superseded callback
+        // must never resurrect playback; a held reply stays queued for the usual resume, without a strike or release.
+        if (playingKey.current !== key) return
+        if (recordingRef.current || arming.current || onCallNow()) { playingKey.current = ''; return }
+        np.playReply(key, b64, replyExt(key)) // the host answers through __hnPlayback
         return
       }
       el.src = URL.createObjectURL(blob)

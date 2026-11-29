@@ -325,6 +325,63 @@ test('real progress and chunk handoff permit live car audio on a call, then stop
 })
 
 
+test('full-reply encoding cannot outlive car presence and resurrect a call-stopped reply', async () => {
+  for (const transition of ['expiry', 'expiry-evaluated', 'new-call'] as const) {
+    const s = sandbox()
+    const car = { on_call: transition !== 'new-call', call: transition !== 'new-call' ? 'in_call' : null, since: 1, gate: true, in_car: true,
+      car_device: 'car-device-0078', car_since: '2020-01-01T00:00:00Z', car_expires_at: s.now / 1000 + 5 }
+    s.proxy.operator = () => car
+    await s.api.askOperator()
+    s.r<string[]>('queue').current = [A, B]
+    let finishEncoding: (b64: string) => void = () => {}
+    let encoding = false
+    s.ctx.blobToBase64 = () => new Promise<string>((resolve) => { encoding = true; finishEncoding = resolve })
+    const running = s.realPump()
+    await s.flush()
+    assert.equal(encoding, true, 'full reply reached its asynchronous encode')
+    assert.deepEqual(s.native.plays, [])
+    s.advance(5_001)
+    if (transition === 'new-call') s.call(true)
+    if (transition === 'expiry-evaluated') s.api.evalCall()
+    assert.equal(s.api.onCallNow(), true, 'the active call holds once presence expires')
+    const stopsBeforeCompletion = s.native.stops
+    finishEncoding('encoded-after-expiry')
+    await running
+    assert.deepEqual(s.native.plays, [], 'expired callback never hands audio to the host')
+    assert.equal(s.native.stops, stopsBeforeCompletion, 'no late generic stop from an obsolete callback')
+    assert.equal(s.r<string>('playingKey').current, '')
+    assert.deepEqual(s.r<string[]>('queue').current, [A, B], 'reply stays at the head for retry')
+    assert.equal(s.r<Record<string, number>>('loadFails').current[A], undefined)
+    assert.equal(s.r<Set<string>>('startedKeys').current.has(A), false)
+    assert.ok(s.sent.every((b) => b.action === 'hold'), 'no start or release to the phone')
+    assert.ok(!s.log.some((l) => l.startsWith('finish:') || l.startsWith('report:')))
+    s.advance(1)
+    s.call(false)
+    s.ctx.blobToBase64 = async () => 'fresh-encoding-after-hangup'
+    await s.realPump()
+    assert.deepEqual(s.native.plays, [A], 'hang-up retry still plays the owed reply exactly once')
+  }
+})
+
+test('an impossible calendar date from an operator read never enables page cue or chunk playback', async () => {
+  for (const since of ['2026-02-30T00:00:00Z', '2025-02-29T00:00:00Z', '2026-04-31T00:00:00Z', '2026-01-01T24:00:00Z']) {
+    const s = sandbox()
+    s.advance(Date.parse('2026-11-29T00:00:00Z') - s.now)
+    s.proxy.operator = () => ({ on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,
+      car_device: 'car-device-0078', car_since: since, car_expires_at: s.now / 1000 + 60 })
+    await s.api.askOperator()
+    assert.equal(s.api.onCallNow(), true, since)
+    const handed: string[] = []
+    s.ctx.nativeSpeech = () => ({ speechProgress: () => handed.push('cue') })
+    s.ctx.nativeChunks = () => ({ playReplyChunk: () => handed.push('chunk') })
+    await s.api.sayProgress({ memoId: 'calendar', progressSeq: 0, finalAt: 0 }, { key: 'progress/calendar.ogg', seq: 1, hold: true })
+    s.r<Map<string, unknown>>('units').current.set(A, { chunks: { 1: 'calendar-chunk' }, n: 1 })
+    s.r<unknown>('streaming').current = { unit: A, offered: new Set<number>(), gate: null, busy: false, again: false, fails: 0 }
+    await s.api.feedStream()
+    assert.deepEqual(handed, [], since)
+  }
+})
+
 test('a proxy refusal overrides previously valid car presence and browser never gets the car exception', async () => {
   const s = sandbox()
   const car = { on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,

@@ -57,6 +57,21 @@ test('missing, malformed, and expired car evidence never exempts a known call', 
 })
 
 
+test('car presence timestamp components must round-trip without calendar normalization', () => {
+  const T = Date.parse('2026-11-29T00:00:00Z')
+  const car = { on_call: true, call: 'in_call', since: 1, gate: true, in_car: true,
+    car_device: 'car-device-0078', car_expires_at: T / 1000 + 60 }
+  for (const since of ['2026-02-30T00:00:00Z', '2025-02-29T00:00:00Z', '2026-04-31T00:00:00Z',
+    '2026-01-01T24:00:00Z', '2026-00-01T00:00:00Z', '2026-13-01T00:00:00Z', '2026-01-01T00:60:00Z']) {
+    const info = parseCall({ ...car, car_since: since })!
+    assert.equal(info.carUntil, undefined, since)
+    assert.equal(holding(noteCall(CALL_UNKNOWN, info, T), T, true), true, since)
+  }
+  for (const since of ['2024-02-29T00:00:00Z', '2026-02-28T23:59:59Z', '2026-04-30T00:00:00Z']) {
+    assert.equal(carDeadline({ ...car, car_since: since }), T + 60_000, since)
+  }
+})
+
 test('the call event never reads as a memo fact (the memo parser is untouched)', () => {
   assert.equal(parsePush('{"on_call":true,"call":"in_call","since":1}'), null)
 })

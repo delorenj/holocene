@@ -123,20 +123,23 @@ class CarCues(HoldHarness, unittest.TestCase):
 
 
 class CarPhoneRetry(fixtures.MemoHarness, unittest.TestCase):
+    memo_name = "holoc78-phone"
     reply_ready = fixtures.PhoneRetryOnCall.reply_ready
     deferred = fixtures.PhoneRetryOnCall.deferred
     settle = fixtures.PhoneRetryOnCall.settle
     ekey = fixtures.PhoneRetryOnCall.ekey
 
     def tearDown(self):
-        for p in getattr(self, "patches", []):
+        # Own only the patches created by deferred(); nested per-test overrides must exit first.
+        for p in reversed(getattr(self, "patches", [])):
             p.stop()
+        self.patches = []
         super().tearDown()
 
     def test_phone_retry_waits_without_take_or_budget_spend_even_when_car_is_live(self):
         world = {}
-        with mock.patch.object(iw, "call_state", side_effect=lambda cached=False: car_info(on_call=world.get("call", True))):
-            key, m = self.deferred("holoc78-phone", world)
+        key, m = self.deferred(self.memo_name, world)
+        with mock.patch.object(iw, "call_state", side_effect=lambda cached=False: car_info(on_call=world["call"])):
             r = m["phone_retry"]
             before = r["deadline_ts"]
             self.ticks(3)
@@ -148,3 +151,24 @@ class CarPhoneRetry(fixtures.MemoHarness, unittest.TestCase):
             self.settle(m, key)
             self.assertEqual(r["outcome"], "phone_dropped")
             self.keys.append(m["earshot_key"])
+
+
+class CarRetryLifecycle(unittest.TestCase):
+    def test_car_retry_restores_call_helpers_before_the_original_cache_tests(self):
+        names = ("call_state", "claim_call", "on_call")
+        originals = {name: getattr(iw, name) for name in names}
+        for name, original in originals.items():
+            self.assertNotIsInstance(original, mock.Mock, f"{name} was already patched before the lifecycle check")
+        retry = CarPhoneRetry("test_phone_retry_waits_without_take_or_budget_spend_even_when_car_is_live")
+        retry.memo_name = "holoc78-phone-lifecycle"
+        suite = unittest.TestSuite([
+            retry,
+            fixtures.OperatorCallState("test_a_call_is_read_cached_and_a_lock_held_read_never_fetches"),
+            fixtures.OperatorCallState("test_a_proxy_that_cannot_be_asked_is_not_a_call_and_is_asked_once_per_cache_window"),
+        ])
+        result = unittest.TestResult()
+        suite.run(result)
+        for name, original in originals.items():
+            self.assertIs(getattr(iw, name), original, f"{name} leaked out of the car retry fixture")
+        self.assertEqual(result.testsRun, 3)
+        self.assertEqual(result.failures + result.errors, [])
