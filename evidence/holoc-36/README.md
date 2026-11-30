@@ -1,12 +1,13 @@
 # HOLOC-36 — Wingman session-focus repair evidence
 
-Candidate: branch `holoc-36-wingman`; current repair = the commit last changing
-this file. Initial candidate `021c273886c3754ebab5a0a5eadd6753c4197a7a` was
-**fixes-required** on independent review (see round 2 below). Main was merged in
-commit `30f0040`, with main ancestor `bdea502b64c068f361c9ed76e4de4293a7d938c1`;
+Candidate: `e3f3a3ea472fb5b2f7d4b5ce3c5db922718f38c1` (formerly branch
+`holoc-36-wingman`, now on `main`). Initial candidate
+`021c273886c3754ebab5a0a5eadd6753c4197a7a` was **fixes-required** on
+independent review (see round 2 below). Main was merged in commit `30f0040`,
+with main ancestor `bdea502b64c068f361c9ed76e4de4293a7d938c1`;
 pre-repair head `d74184c`. No further main merge was performed in round 2.
-Scope: implement/test/commit/push only. No main landing, no live deployment,
-no service restarts, no credential changes, no Plane writes.
+The candidate-testing sections below describe the pre-publication scope; the
+actual landing and deployment outcome are recorded at the end of this document.
 
 ## What the candidate is
 
@@ -160,12 +161,44 @@ Pad dist/Android output stays ignored/uncommitted. Shared main's dirty
 `_bmad-output/implementation-artifacts/bloodbank-events.jsonl` was preserved.
 No new runtime/service configuration was applied and no secrets were emitted.
 
-## Remaining work (explicitly NOT done here)
+## Publication and independent final review (2026-11-30)
 
-Deployment and acceptance belong to the parent after independent review:
-landing to main, API env wiring (`services/session-focus/holocene-focus.env.op`
-template), Wingman `focus-serve` process supervision, narrow ingress
-publication, pad build/publish, and Auto release via mobile-deploy-hub dry-run
-then approved invocation. Step-by-step handoff:
-`services/session-focus/README.md`. Live UI/API and hub-installed native
-acceptance are open gates, not established by these local fixtures.
+Independent final reviewer `sa-0-d458ab3a` **approved exact source SHA**
+`e3f3a3ea472fb5b2f7d4b5ce3c5db922718f38c1` against
+`021c273886c3754ebab5a0a5eadd6753c4197a7a`, with no source-review
+blockers. This approval covered source and local fixtures, **not** deployment
+acceptance. Independently reproduced encoded GET/POST/PUT/OPTIONS refusal
+(404, no CORS, no-store, zero upstream calls) and all 18 real-socket cases
+across both hook orders; verified browser outage/historical-monitoring and
+recovery transitions, including cold start with native-only prefs retaining a
+>2048-character verbatim draft and ordered projects; and ran eight focus API,
+139 Pad unit and 21 focused native JVM tests, plus API/web/Pad typechecks and
+a fresh Pad build. The worker's full API (618 tests, 2 skipped) and Android
+(236 tests) suites were green. These are source/local-fixture checks, not
+proof of live authenticated UI or device behavior.
+
+The exact reviewed SHA was fast-forwarded to `main` and read back from
+`origin/main`. The [Deploy Web/API run](https://github.com/delorenj/holocene/actions/runs/46418638623)
+for that SHA succeeded (including API build/restart, web recreation, and hub
+served check); CI succeeded too. Live API health returned 200. Public web
+returned the expected Google sign-in 307, **not** an authenticated rendering
+check. The live anonymous `/api/session-focus/projects` returned 401 with
+`Cache-Control: no-store` and no `Access-Control-Allow-Origin`; tested encoded
+GET/POST/PUT/OPTIONS focus aliases returned 404 with the same cache/CORS
+boundary. This documentation-only closeout performed no app-code, ingress,
+service, credential, or Plane changes.
+
+The [mobile-deploy-hub dry run](https://github.com/delorenj/holocene/actions/runs/46419109596)
+failed at its **preflight policy gate**, before build/version/artifacts:
+released hub `v1.2.65` policy does not list `delorenj/holocene`. The exact
+sanitized gate receipt is [mobile-hub-dry-run.json](mobile-hub-dry-run.json).
+`MOBI-54` (In Progress, `agent:failed`) owns this hub-policy blocker and is
+recorded as blocking HOLOC-36. Do not treat this failed dry run as release
+approval or bypass the hub. No native release, install, or version bump occurred.
+
+**Status: not complete; AC7 blocked.** Pad production build/publication,
+narrow ingress, API environment wiring, focus-process installation, and live
+authenticated UI are not done. Installed native behavior and real
+microphone/playback overlap and device cancellation are also unverified.
+The service/ingress handoff remains in `services/session-focus/README.md`;
+its instructions have not been executed by this closeout.
