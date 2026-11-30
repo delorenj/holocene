@@ -178,7 +178,7 @@ export const causationCases: CausationCase[] = [
     if (split === "native") terminal.data = { ...terminal.data, thread_id: "other-native", payload: { session_id: "other-native" } };
     if (split === "turn") terminal.data.turn_id = "other-turn";
     return { name: `positive partial-terminal scope isolation: ${split}`,
-      initial: [tool("first", at(10), "external-invocation", split === "no-tool-turn" ? {} : { turn_id: "same-turn" }), terminal],
+      initial: [tool("first", at(10), "external-invocation", { turn_id: "same-turn" }), terminal],
       snapshots: [{ ids: ["first"], routine: 0, unknown: 1 }] };
   }),
   ...([-1, 1] as const).flatMap((direction) => [0, 1].map((beyond): CausationCase => ({
