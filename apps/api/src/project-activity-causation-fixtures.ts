@@ -29,6 +29,42 @@ const end = (id: string, time: string, turnId: string, cause: string, silent = f
 }, cause);
 const genuine = () => [turn("work-start", at(0), "work", "ticket-delegation"), tool("work-tool", at(0), "work-start"), end("work-end", at(0), "work", "work-tool")];
 
+// Production Hermes key layout (values synthetic): a tool keeps its turn id only
+// in payload.extra (EventStore deliberately does not decode it), tool
+// invocation_id and turn thread_id alias payload.session_id, and cron runs mark
+// payload.extra.platform on turn.started/turn.completed. Monitoring purpose is
+// placed in payload.extra too; the decoder reads it there.
+type Marker = { platform?: "cron"; purpose?: string; silent?: boolean };
+type ProdScope = { session?: string; correlation?: string; producer?: string; cwd?: string };
+const prodTool = (id: string, time: string, cause: string, o: ProdScope & { kind?: "requested" | "completed"; turn?: string; call?: string } = {}): Envelope => ({
+  id, type: `bloodbank.agent.tool.${o.kind ?? "requested"}`, time, producer: o.producer ?? "hermes-agent:alpha-pm", correlationid: o.correlation ?? "prod-correlation",
+  causationid: cause, actor: { cli: "hermes" },
+  data: { invocation_id: o.session ?? "prod-session", tool_call_id: o.call ?? `call-${id}`, tool_name: "terminal", working_directory: o.cwd ?? "/repos/alpha",
+    payload: { session_id: o.session ?? "prod-session", cwd: o.cwd ?? "/repos/alpha", extra: o.turn ? { turn_id: o.turn } : {} } }
+});
+const prodTurn = (kind: "started" | "completed", id: string, time: string, cause: string, turnId: string, m: Marker = {}, o: ProdScope = {}): Envelope => ({
+  id, type: `bloodbank.conversation.turn.${kind}`, time, producer: o.producer ?? "hermes-agent:alpha-pm", correlationid: o.correlation ?? "prod-correlation",
+  causationid: cause, actor: { cli: "hermes" },
+  data: { thread_id: o.session ?? "prod-session", turn_id: turnId, working_directory: o.cwd ?? "/repos/alpha",
+    ...(kind === "completed" ? { reply_text: m.silent ? "NO_REPLY" : "Checked; nothing to do." } : {}),
+    payload: { session_id: o.session ?? "prod-session", cwd: o.cwd ?? "/repos/alpha",
+      extra: { turn_id: turnId, ...(m.platform ? { platform: m.platform } : {}), ...(m.purpose ? { purpose: m.purpose } : {}) } } }
+});
+const prodMarkers: Array<[string, Marker, { routine: number; unknown: number }]> = [
+  // Counts cover the lost-start chain: requested, completed (missing-cause descendant) and the terminal.
+  ["cron", { platform: "cron" }, { routine: 0, unknown: 3 }],
+  ["cron+NO_REPLY", { platform: "cron", silent: true }, { routine: 1, unknown: 2 }],
+  ["monitoring+NO_REPLY", { purpose: "monitoring", silent: true }, { routine: 1, unknown: 2 }],
+  ["NO_REPLY", { silent: true }, { routine: 0, unknown: 3 }]
+];
+const actualWork = (): Envelope => ({ id: "actual-work", type: "bloodbank.repo.task.updated", time: at(0), producer: "n8n-plane-webhook", data: { context: { repo: "alpha" } } });
+/** requested -> completed -> terminal, with the episode's turn.started lost. */
+const lostStartChain = (marker: Marker, toolTurn: string | undefined, terminalAt = at(10), o: ProdScope = {}) => [
+  prodTool("orphan-req", at(10), "lost-start", { ...o, turn: toolTurn, call: "call-1" }),
+  prodTool("orphan-done", at(10), "orphan-req", { ...o, kind: "completed", turn: toolTurn, call: "call-1" }),
+  prodTurn("completed", "terminal", terminalAt, "orphan-done", "turn-7", marker, o)
+];
+
 export const causationCases: CausationCase[] = [
   ...(["monitoring", "silent", "scheduled-silent"] as const).flatMap((variant) => [-1, 0, 1].flatMap((offset) => ["aaa-tool", "zzz-tool"].map((id): CausationCase => ({
     name: `R2-Q1 partial terminal ${variant}, offset=${offset}, id=${id}`,
@@ -45,7 +81,97 @@ export const causationCases: CausationCase[] = [
       thread_id: native, turn_id: "same-turn", payload: { session_id: native }, ...(variant === "monitoring" ? { purpose: "monitoring" } : { platform: "cron" })
     }, "absent-start")], snapshots: [{ ids: [], routine: variant === "monitoring" ? 1 : 0, unknown: variant === "monitoring" ? 1 : 2 }]
   })),
-  ...(["producer", "correlation", "native", "turn", "no-tool-turn"] as const).map((split): CausationCase => {
+  // R3 recorded this as a positive, but it is the DQ3-1 production shape: a tool
+  // with no decoded turn id and an explicitly silent terminal in the same native
+  // session, with no newer observed start between them. That terminal closes the
+  // only turn the orphan can belong to, so promotion is withheld (unknown).
+  // Justified positives for the same shape follow under "R4 positive".
+  {
+    name: "R4 DQ3-1 no-tool-turn orphan beside same-scope silent terminal (R3 positive reversed)",
+    initial: [tool("first", at(10), "external-invocation"), end("terminal", at(10), "same-turn", "absent-start", true)],
+    snapshots: [{ ids: [], routine: 0, unknown: 2 }]
+  },
+  ...prodMarkers.flatMap(([label, marker, counts]) => [["extra", "turn-7"], ["omitted", undefined]].flatMap(([shape, toolTurn]) => [0, 4].map((delay): CausationCase => ({
+    name: `R4 DQ3-1 production lost-start ${label} episode, tool turn ${shape}, terminal +${delay}m`,
+    initial: [actualWork()], beforeIds: ["actual-work"], append: lostStartChain(marker, toolTurn, at(10 + delay)),
+    snapshots: [{ ids: ["actual-work"], ...counts }]
+  })))),
+  {
+    name: "R4 DQ3-1 terminal sharing an instant with the next observed start stays uncertain context",
+    initial: [...lostStartChain({ silent: true }, undefined, at(12)), prodTurn("started", "next-start", at(12), "terminal", "turn-8", { platform: "cron" })],
+    snapshots: [{ ids: [], routine: 0, unknown: 4 }]
+  },
+  {
+    name: "R4 positive production lost-start episode with a neutral terminal keeps its requested tool",
+    initial: [actualWork()], beforeIds: ["actual-work"], append: lostStartChain({}, "turn-7"),
+    snapshots: [{ ids: ["actual-work", "orphan-req"], routine: 0, unknown: 2 }]
+  },
+  {
+    name: "R4 positive newer observed cron start cuts a later routine terminal from the orphan",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("orphan-req", at(10), "lost-start", { turn: "turn-u", call: "call-u" }), prodTool("orphan-done", at(10), "orphan-req", { kind: "completed", turn: "turn-u", call: "call-u" }),
+      prodTurn("started", "cron-start", at(20), "scheduler-tick", "turn-c", { platform: "cron" }), prodTool("cron-tool", at(20), "cron-start", { turn: "turn-c", call: "call-c" }),
+      prodTurn("completed", "cron-end", at(21), "cron-tool", "turn-c", { platform: "cron", silent: true })],
+    snapshots: [{ ids: ["actual-work", "orphan-req"], routine: 3, unknown: 1 }]
+  },
+  {
+    name: "R4 positive silent terminal of an older observed turn does not veto an orphan after a newer work start",
+    initial: [prodTurn("started", "monitor-start", at(5), "tick", "turn-m"), prodTurn("started", "work-start", at(6), "telegram-msg", "turn-w", { purpose: "ticket-delegation" }),
+      prodTool("orphan-req", at(7), "external-invocation"), prodTurn("completed", "monitor-end", at(7), "external-end", "turn-m", { silent: true })],
+    snapshots: [{ ids: ["work-start", "orphan-req"], routine: 0, unknown: 2 }]
+  },
+  {
+    name: "R4 silent terminal resolved to the orphan's newest observed start still vetoes",
+    initial: [prodTurn("started", "check-start", at(5), "tick", "turn-m"), prodTool("orphan-req", at(7), "external-invocation"),
+      prodTurn("completed", "check-end", at(8), "external-end", "turn-m", { silent: true })],
+    snapshots: [{ ids: [], routine: 0, unknown: 3 }]
+  },
+  {
+    name: "R4 positive earlier closed routine terminal does not taint a later orphan",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTurn("completed", "cron-end", at(5), "lost-cron-start", "turn-c", { platform: "cron", silent: true }), ...lostStartChain({}, "turn-u").slice(0, 2)],
+    snapshots: [{ ids: ["actual-work", "orphan-req"], routine: 1, unknown: 1 }]
+  },
+  ...[0, 1].map((beyond): CausationCase => ({
+    name: `R4 no-tool-turn closing terminal two-hour bound, beyond=${beyond}ms`,
+    initial: [prodTool("orphan-req", "2026-11-28T09:00:00.000Z", "lost-start"),
+      prodTurn("completed", "terminal", new Date(Date.parse("2026-11-28T11:00:00.000Z") + beyond).toISOString(), "absent-start", "turn-7", { platform: "cron", silent: true })],
+    snapshots: [{ ids: beyond ? ["orphan-req"] : [], routine: 1, unknown: beyond ? 0 : 1 }]
+  })),
+  ...(["producer", "correlation", "session"] as const).map((split): CausationCase => ({
+    name: `R4 positive no-tool-turn orphan isolated from a routine terminal in another ${split}`,
+    initial: [prodTool("orphan-req", at(10), "external-invocation"),
+      prodTurn("completed", "terminal", at(10), "absent-start", "turn-7", { platform: "cron", silent: true },
+        split === "producer" ? { producer: "hermes-agent:other" } : split === "correlation" ? { correlation: "other-correlation" } : { session: "other-session" })],
+    snapshots: [{ ids: ["orphan-req"], routine: 1, unknown: 0 }]
+  })),
+  {
+    name: "R4 positive B3 first Claude tool beside a Hermes cron terminal in the same cwd",
+    initial: [prodTurn("completed", "terminal", at(10), "lost", "turn-7", { platform: "cron" }),
+      { id: "claude-first", type: "bloodbank.agent.tool.requested", time: at(10), actor: { cli: "claude" }, correlationid: "claude-native", causationid: "external-invocation",
+        data: { working_directory: "/repos/alpha", session_id: "claude-native", tool_use_id: "toolu_1", tool_name: "Bash" } }],
+    snapshots: [{ ids: ["claude-first"], routine: 0, unknown: 1 }]
+  },
+  {
+    name: "R4 positive B1 first Hermes tool of a telegram turn 30 min after a closed cron check (same session)",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTurn("started", "cron-start", at(20), "tick", "turn-c", { platform: "cron" }), prodTool("cron-tool", at(20), "cron-start", { turn: "turn-c", call: "call-c" }),
+      prodTurn("completed", "cron-end", at(21), "cron-tool", "turn-c", { platform: "cron" }),
+      prodTurn("started", "user-start", at(50), "telegram-msg-1", "turn-u"), prodTool("user-tool", at(51), "external-invocation", { turn: "turn-u", call: "call-u" })],
+    snapshots: [{ ids: ["actual-work", "user-start", "user-tool"], routine: 0, unknown: 3 }]
+  },
+  ...(["producer", "correlation", "session"] as const).map((split): CausationCase => ({
+    name: `R4 positive C1 routine start in another ${split} does not veto a first production tool`,
+    initial: [prodTurn("started", "other-start", at(9), "tick", "turn-o", { platform: "cron" },
+      split === "producer" ? { producer: "hermes-agent:other" } : split === "correlation" ? { correlation: "other-correlation" } : { session: "other-session" }),
+    prodTool("first", at(10), "external-invocation", { turn: "turn-u" })],
+    snapshots: [{ ids: ["first"], routine: 0, unknown: 1 }]
+  })),
+  {
+    name: "R4 positive first Hermes tool in production shape with an absent invocation cause",
+    initial: [prodTool("first", at(55), "external-invocation", { turn: "turn-u" })], snapshots: [{ ids: ["first"], routine: 0, unknown: 0 }]
+  },
+  ...(["producer", "correlation", "native", "turn"] as const).map((split): CausationCase => {
     const terminal = end("terminal", at(10), "same-turn", "absent-start", true);
     if (split === "producer") terminal.producer = "hermes-agent:other";
     if (split === "correlation") terminal.correlationid = "other-conversation";
@@ -141,13 +267,17 @@ export const causationCases: CausationCase[] = [
 export function causationModelFacts(c: CausationCase): WorkFact[] {
   return [...c.initial, ...(c.append ?? [])].map((e) => {
     const d = e.data, payload = d.payload as Record<string, unknown> | undefined, context = d.context as Record<string, unknown> | undefined;
+    const extra = payload?.extra as Record<string, unknown> | undefined;
     const text = (v: unknown) => typeof v === "string" ? v : undefined;
-    const purpose = d.purpose ?? payload?.purpose;
+    // Same precedence as the store decoder; the tool turn id in payload.extra is
+    // deliberately NOT read, exactly like production.
+    const purpose = d.purpose ?? context?.reason ?? payload?.purpose ?? extra?.purpose;
     return { id: e.id, type: e.type, at: e.time, producer: e.producer, correlationId: e.correlationid, cli: e.actor?.cli,
       causationId: e.causationid ?? undefined, cwd: text(d.working_directory), projectId: text(context?.repo),
-      invocationId: text(d.invocation_id), nativeSessionId: text(d.session_id ?? payload?.session_id),
+      invocationId: text(d.invocation_id), nativeSessionId: text(d.session_id ?? payload?.session_id ?? extra?.session_id),
       threadId: text(d.thread_id), turnId: text(d.turn_id), toolId: text(d.tool_use_id ?? d.tool_call_id),
-      routine: purpose === "monitoring", workPurpose: purpose === "ticket-delegation", scheduled: d.platform === "cron", noReply: d.reply_text === "NO_REPLY" };
+      routine: purpose === "monitoring", workPurpose: purpose === "ticket-delegation",
+      scheduled: (d.platform ?? payload?.platform ?? extra?.platform) === "cron", noReply: d.reply_text === "NO_REPLY" };
   });
 }
 
@@ -215,6 +345,87 @@ export async function verifyCausationGetCases(runtime: typeof import("./project-
         assert.deepEqual(t.work.map((f: { id: string }) => f.id).sort(), ids, `${c.name}: replay ${window}`);
         assert.equal(t.buckets.reduce((n: number, b: { facts: number }) => n + b.facts, 0), ids.length);
         assert.equal(t.lastWorkAt, replay.projects.find((p: { id: string }) => p.id === "alpha")?.lastWorkAt ?? null);
+      }
+    } finally { await app.close(); store.close(); await rm(dir, { recursive: true, force: true }); }
+  }
+}
+
+/**
+ * DQ3-1 trigger 2 as a permanent regression: one store and one warm HOLOC-81
+ * reader slide the clock across the three-day window start while a
+ * production-shaped cron-only Hermes session (own session, chained causes,
+ * payload.extra platform and tool turn id) crosses it. Its start is retained in
+ * the store but leaves the window first. Nothing in that session is work at any
+ * step. A scheduled ticket-delegation session inside the window keeps its
+ * inherited work throughout, and a cache-expiring incremental append of a first
+ * production tool counts from the step it arrives. Steps are clock-only expiry
+ * except the append. `reverse` reverses ingestion inside each collection batch
+ * (collection time stays monotonic with the cursor, as the store requires).
+ */
+export async function verifyCausationWindowSlide(runtime: typeof import("./project-activity.js"), Store: typeof import("./event-store.js").EventStore, threaded: boolean) {
+  const T0 = Date.parse("2026-11-25T12:00:00Z"), WINDOW = 259_200_000, iso = (ms: number) => new Date(ms).toISOString();
+  const cron = { session: "cron-session", correlation: "cron-correlation" }, sched = { session: "sched-session", correlation: "sched-correlation" };
+  type Batch = { collected: number; events: Envelope[] };
+  const batches: Batch[] = [{ collected: T0 + 1000, events: [prodTurn("started", "cron-start", iso(T0), "scheduler-tick", "cron-turn", { platform: "cron" }, cron)] }];
+  let prev = "cron-start";
+  for (let i = 1; i <= 4; i++) {
+    const ms = T0 + i * 40_000, events = [prodTool(`cron-tool-${i}`, iso(ms), prev, { ...cron, turn: "cron-turn", call: `call-${i}` }),
+      prodTool(`cron-done-${i}`, iso(ms + 5000), `cron-tool-${i}`, { ...cron, kind: "completed", turn: "cron-turn", call: `call-${i}` })];
+    prev = `cron-done-${i}`;
+    if (i === 4) events.push(prodTurn("completed", "cron-end", iso(T0 + 200_000), prev, "cron-turn", { platform: "cron" }, cron));
+    batches.push({ collected: (i === 4 ? T0 + 200_000 : ms + 5000) + 1000, events });
+  }
+  // Legitimate scheduled work: an explicit ticket-delegation cron start, its tool and terminal.
+  const S1 = T0 + 3_600_000, delegated = prodTurn("started", "sched-start", iso(S1), "scheduler-tick", "sched-turn", { platform: "cron", purpose: "ticket-delegation" }, sched);
+  batches.push({ collected: S1 + 60_000, events: [delegated, prodTool("sched-tool", iso(S1 + 10_000), "sched-start", { ...sched, turn: "sched-turn" }),
+    prodTurn("completed", "sched-end", iso(S1 + 20_000), "sched-tool", "sched-turn", { platform: "cron" }, sched)] });
+  const scheduledWork = ["sched-start", "sched-tool", "sched-end"];
+  for (const reverse of [false, true]) {
+    const dir = await mkdtemp(join(tmpdir(), "holoc84-slide-"));
+    const store = new Store(threaded ? join(dir, "events.sqlite3") : ":memory:");
+    const work = runtime.storeWork(store, { thread: threaded, scratchBase: dir });
+    const clock = { t: T0 + WINDOW - 60_000 };
+    const app = Fastify();
+    runtime.registerProjectActivityRoutes(app, runtime.createProjectActivity({
+      projects: async () => ({ projects }), crank: async () => "[]", declaration: async () => ({ commit: "a".repeat(40) }),
+      events: runtime.storeEvents(store), work, close: async () => { await work.close?.(); }, now: () => clock.t
+    }));
+    let sequence = 0;
+    const ingest = ({ collected, events }: Batch) => (reverse ? [...events].reverse() : events).forEach((e) => {
+      store.ingest({ stream: "PRIVATE_CAUSATION_SLIDE", sequence: ++sequence, subject: e.type, data: Buffer.from(JSON.stringify(e)) });
+      store.db.prepare("UPDATE events SET collected_at=? WHERE event_id=?").run(iso(collected), e.id);
+    });
+    const get = async (url = "/api/modules/project-activity") => {
+      const response = await app.inject({ method: "GET", url });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json();
+    };
+    try {
+      batches.forEach(ingest);
+      const times = new Map(batches.flatMap((b) => b.events).map((e) => [e.id, Date.parse(e.time)]));
+      const collected = batches.flatMap((b) => b.events.map(() => b.collected));
+      let expected = [...scheduledWork];
+      for (let offset = -60; offset <= 300; offset += 20) {
+        clock.t = T0 + WINDOW + offset * 1000; // window start = T0 + offset; clock-only expiry
+        if (offset === 100) {
+          const first = prodTool("first-tool", iso(clock.t - 30_000), "external-invocation", { session: "user-session", correlation: "user-correlation", turn: "user-turn" });
+          ingest({ collected: clock.t - 29_000, events: [first] }); times.set(first.id, Date.parse(first.time)); expected = [...expected, first.id]; collected.push(clock.t - 29_000);
+        }
+        const label = `slide offset=${offset}s, reverse=${reverse}, thread=${threaded}`;
+        const list = await get(), alpha = list.projects.find((p: { id: string }) => p.id === "alpha");
+        const latest = new Date(Math.max(...expected.map((id) => times.get(id)!))).toISOString();
+        assert.equal(list.coverage.capped, false, label);
+        assert.equal(alpha?.lastWorkAt, latest, label);
+        assert.equal(alpha?.work.facts, expected.length, `${label}: a cron-only session never becomes work`);
+        // Rows (the cron start first) leave the warm index as collection crosses the window start.
+        assert.equal(list.coverage.reader.heldRows, collected.filter((ms) => ms >= clock.t - WINDOW).length, label);
+        for (const [window, span] of [["1h", 3_600_000], ["24h", 86_400_000], ["3d", WINDOW]] as const) {
+          const t = await get(`/api/modules/project-activity/alpha/timeline?window=${window}`);
+          const ids = expected.filter((id) => times.get(id)! >= clock.t - span).sort();
+          assert.deepEqual(t.work.map((f: { id: string }) => f.id).sort(), ids, `${label}, ${window}`);
+          assert.equal(t.buckets.reduce((n: number, b: { facts: number }) => n + b.facts, 0), ids.length, `${label}, ${window}`);
+          assert.equal(t.lastWorkAt, latest, `${label}, ${window}`);
+        }
       }
     } finally { await app.close(); store.close(); await rm(dir, { recursive: true, force: true }); }
   }

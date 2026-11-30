@@ -12,7 +12,7 @@ import { pruneEvents, DEFAULT_RETENTION } from "./event-retention.js";
 import { getProjectActivityProjects, getRegisteredProjects } from "./hub.js";
 import { cachedWork, workerWork } from "./project-activity-work.js";
 import * as causationRuntime from "./project-activity.js";
-import { verifyCausationGetCases } from "./project-activity-causation-fixtures.js";
+import { verifyCausationGetCases, verifyCausationWindowSlide } from "./project-activity-causation-fixtures.js";
 import {
   createProjectActivity,
   defaultCrankReader,
@@ -25,6 +25,9 @@ import {
 
 for (const thread of [false, true]) test(`HOLOC-84 repair actual EventStore/GET: all review findings and external positives, thread=${thread}`, async () => {
   await verifyCausationGetCases(causationRuntime, EventStore, thread);
+});
+for (const thread of [false, true]) test(`HOLOC-84 R4 actual EventStore/GET: cron-only session crossing the 3d window start never becomes work (warm reader slide), thread=${thread}`, async () => {
+  await verifyCausationWindowSlide(causationRuntime, EventStore, thread);
 });
 
 // Adapter and actual-GET coverage for HOLOC-77 phase A. IO is replaced by

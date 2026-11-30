@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { verifyCausationGetCases } from "./project-activity-causation-fixtures.js";
+import { verifyCausationGetCases, verifyCausationWindowSlide } from "./project-activity-causation-fixtures.js";
 
 const api = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,5 +48,7 @@ test("HOLOC-81 compiled worker: dist reader answers through the thread, then shu
     const runtime = await import(pathToFileURL(join(out, "project-activity.js")).href);
     await verifyCausationGetCases(runtime, EventStore, false);
     await verifyCausationGetCases(runtime, EventStore, true);
+    await verifyCausationWindowSlide(runtime, EventStore, false);
+    await verifyCausationWindowSlide(runtime, EventStore, true);
   } finally { rmSync(build, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); }
 });

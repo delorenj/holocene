@@ -432,7 +432,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   const runs = new Map<string, string>();
   const runEvidence = new Map<string, Run>();
   const resolvingRun = new Set<string>();
-  const upperBound = (items: typeof ordered, ms: number) => {
+  const upperBound = (items: ReadonlyArray<{ ms: number }>, ms: number) => {
     let lo = 0, hi = items.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (items[mid].ms <= ms) lo = mid + 1; else hi = mid; }
     return lo;
@@ -608,6 +608,52 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const lo = upperBound(context.items, from - 1), hi = upperBound(context.items, to);
     return context.negative[hi] > context.negative[lo];
   };
+  // Production tools carry no decoded turn id (Hermes keeps it only in
+  // payload.extra), so the turn-keyed veto above cannot see a real partial
+  // episode, and a lost or pre-window start leaves the start veto nothing to
+  // read. A native session runs its turns in sequence: the first same-scope
+  // terminal at or after an orphan, within the run bound and not after a newer
+  // observed start, closes the only turn that orphan can still belong to. Its
+  // exact negative evidence is the context the lost start would have supplied.
+  // Like the start veto this only withholds promotion (unknown, never routine)
+  // and adds no run, ownership or purpose edge. Later terminals are not read:
+  // an unrelated later routine episode cannot rewrite earlier work. Per scope
+  // and terminal instant, the index keeps whether a negative terminal there has
+  // no resolved run, and the runs of the resolved negative ones.
+  const closingByScope = new Map<string, Array<{ ms: number; unresolved: boolean; runs: string[] }>>();
+  for (const { fact, ms } of ordered) {
+    const scope = scopeOf(fact);
+    if (!scope || !fact.type.endsWith("turn.completed")) continue;
+    const closing = closingByScope.get(scope) ?? [];
+    let last = closing.at(-1);
+    // Equal-instant terminals cannot be ordered against each other: keep them as one instant.
+    if (!last || last.ms !== ms) { last = { ms, unresolved: false, runs: [] }; closing.push(last); }
+    if (negativeContext(exactMasks.get(`e:${fact.id}`) ?? 0)) {
+      const run = runs.get(fact.id);
+      if (run) last.runs.push(run); else last.unresolved = true;
+    }
+    closingByScope.set(scope, closing);
+  }
+  const closingTerminalVeto = (f: WorkFact, ms: number) => {
+    // An explicit turn id is stronger identity: the turn-keyed veto owns that case.
+    const scope = scopeOf(f);
+    if (!scope || f.turnId || f.type.endsWith("turn.started")) return false;
+    const closing = closingByScope.get(scope);
+    if (!closing) return false;
+    const terminal = closing[upperBound(closing, ms - 1)];
+    if (!terminal || terminal.ms - ms > 2 * 60 * 60 * 1000) return false;
+    // A start observed after the orphan opens a newer turn; a terminal after it
+    // closes that turn, not the orphan's. A terminal at the same instant as that
+    // start cannot be ordered against it, so it stays uncertain context.
+    const starts = startsByScope.get(scope) ?? [], split = upperBound(starts, ms), next = starts[split];
+    if (next && terminal.ms > next.ms) return false;
+    if (terminal.unresolved) return true;
+    // A terminal resolved to an observed run closes that run. It is the orphan's
+    // turn only when that run is the newest start the orphan follows; an older
+    // run was already superseded by a newer observed start.
+    const latest = starts[split - 1];
+    return !!latest && terminal.runs.includes(`e:${latest.fact.id}`);
+  };
   const purposes = new Map<string, "routine" | "unknown" | "work">();
   const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
     const known = purposes.get(f.id); if (known) return known;
@@ -626,7 +672,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
       // rejected future/invalid facts as well. Identity proves where, not why.
       const d = direct.get(f.id);
       if (!externalCause || uncertainty === "membership" || !d?.id || d.error) return "unknown";
-      if (partialTurnVeto(f, Date.parse(f.at!))) return "unknown";
+      if (partialTurnVeto(f, Date.parse(f.at!)) || closingTerminalVeto(f, Date.parse(f.at!))) return "unknown";
       // An orphan cannot prove independence from a nearby same-scope episode.
       // Use its bounded context only as a veto, never as a run/ownership edge
       // or as purpose propagated back into an independently proven invocation.
