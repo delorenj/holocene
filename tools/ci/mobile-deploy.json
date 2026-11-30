@@ -12,6 +12,8 @@
     "package": "io.automaticai.holocene",
     "export": "mise run auto:hub-apk",
     "artifact": "apps/auto/app/build/outputs/apk/release/app-release.apk",
-    "signer_sha256": "90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17"
+    "signer_sha256": "90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17",
+    "bundle": "mise run auto:hub-aab",
+    "bundle_artifact": "apps/auto/app/build/outputs/bundle/release/app-release.aab"
   }
 }

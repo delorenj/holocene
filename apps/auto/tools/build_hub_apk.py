@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Build-only APK adapter; mobile-deploy-hub owns bumps, publication and installs."""
+"""Build-only APK adapter; mobile-deploy-hub owns bumps, publication and installs.
+
+Its vault-signed Gradle path (signed_gradle) is shared with the Play AAB adapter, build_hub_aab.py."""
 import json
 import os
 import re
@@ -13,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 AUTO = ROOT / "apps/auto"
 ARTIFACT = "apps/auto/app/build/outputs/apk/release/app-release.apk"
+# The one Holocene Auto application id (Gradle applicationId, the manifest's android.package).
+PACKAGE = "io.automaticai.holocene"
 ITEM = "Holocene Android Auto release signing"
 REF = f"op://DeLoSecrets/{ITEM}"
 # HOLOC-73: the generic per-device credential of the native host (device id -> secret).
@@ -93,21 +97,48 @@ def _stop_home_processes(home, grace=5.0):
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
-def build():
-    if len(sys.argv) != 1:
-        raise RuntimeError("build-only export accepts no release/install/bump arguments")
-    expected = json.loads(subprocess.check_output(["node", "apps/auto/tools/hub-version.mjs"], cwd=ROOT))
-    item = json.loads(vault("item", "get", ITEM, "--vault", "DeLoSecrets", "--format", "json"))
-    aliases = [field.get("value") for field in item.get("fields", []) if field.get("label") == "key_alias"]
-    if len(aliases) != 1 or not aliases[0] or not any(f.get("name") == "keystore" for f in item.get("files", [])):
-        raise RuntimeError("release signing item needs one key_alias and its existing keystore attachment")
-    password = vault("read", "--no-newline", f"{REF}/password").decode()
+def authority():
+    """The Auto version authority as {"version", "android_code"} (hub-version.mjs, read-only)."""
+    return json.loads(subprocess.check_output(["node", "apps/auto/tools/hub-version.mjs"], cwd=ROOT))
+
+
+def release_signing(refs=None):
+    """(keystore reference, alias, password) of a release signing key, read through op-router.
+
+    Default: the existing "Holocene Android Auto release signing" item (its keystore
+    attachment, its one key_alias field and its password). `refs` ({"key", "alias",
+    "password"} op:// references) is only ever what mobile-deploy-hub handed a bundle
+    hook (HUB_PLAY_SIGNING_*_REF); nothing here invents one."""
+    if refs is None:
+        item = json.loads(vault("item", "get", ITEM, "--vault", "DeLoSecrets", "--format", "json"))
+        aliases = [field.get("value") for field in item.get("fields", []) if field.get("label") == "key_alias"]
+        if len(aliases) != 1 or not aliases[0] or not any(f.get("name") == "keystore" for f in item.get("files", [])):
+            raise RuntimeError("release signing item needs one key_alias and its existing keystore attachment")
+        password = vault("read", "--no-newline", f"{REF}/password").decode()
+        if not password:
+            raise RuntimeError("release signing password is empty")
+        return f"{REF}/keystore", aliases[0], password
+    alias = vault("read", "--no-newline", refs["alias"]).decode()
+    if not alias or "\n" in alias or "\r" in alias:
+        raise RuntimeError("the signing alias reference must resolve to one non-empty line")
+    password = vault("read", "--no-newline", refs["password"]).decode()
     if not password:
-        raise RuntimeError("release signing password is empty")
-    device_secret = vault("read", "--no-newline", DEVICE_REF).decode()
-    if not DEVICE_SECRET_PATTERN.fullmatch(device_secret):
-        raise RuntimeError("the Holocene Auto device secret must resolve to a 32-256 character token")
+        raise RuntimeError("the signing password reference resolved to an empty value")
+    return refs["key"], alias, password
+
+
+def signed_gradle(task, what, signing, device_secret, verify, name, redact=()):
+    """Run one vault-signed release Gradle task, build-only, then `verify(sdk)` its output.
+
+    The one secret-handling path for every Holocene Auto release artifact (APK and AAB).
+    `device_secret` None keeps the per-device credential out of the build entirely,
+    including one inherited from the caller's shell. `redact` names further values that
+    must never reach the printed Gradle output."""
+    keystore_ref, alias, password = signing
     env = os.environ.copy()
+    if device_secret is None:
+        env.pop("HOLOCENE_AUTO_DEVICE_SECRET", None)
+        env.pop("HOLOCENE_AUTO_DEVICE_ID", None)
     sdk = Path(env.get("ANDROID_HOME", str(Path.home() / "Android/Sdk")))
     env["ANDROID_HOME"] = str(sdk)
     # Per-export private Gradle user home: daemon logs can persist a raw signing
@@ -125,7 +156,7 @@ def build():
         # SIGKILL and host crashes cannot be intercepted; that is a documented limit.
         for sig in SIGNALS:
             signal.signal(sig, signal.SIG_IGN)
-        raise RuntimeError(f"auto:hub-apk terminated by signal {signum}; cleaned up the export")
+        raise RuntimeError(f"{name} terminated by signal {signum}; cleaned up the export")
 
     handlers = {sig: signal.signal(sig, interrupted) for sig in SIGNALS}
     keystore_dir = None
@@ -134,16 +165,16 @@ def build():
         # whose own cleanup a signal could interrupt.
         keystore_dir = Path(tempfile.mkdtemp(prefix="holocene-auto-hub-apk-"))
         keystore = keystore_dir / "release.jks"
-        vault("read", "--out-file", str(keystore), f"{REF}/keystore")
+        vault("read", "--out-file", str(keystore), keystore_ref)
         keystore.chmod(0o600)
         env.update(HOLOCENE_AUTO_RELEASE_KEYSTORE=str(keystore),
                    HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD=password,
-                   HOLOCENE_AUTO_RELEASE_KEY_ALIAS=aliases[0],
-                   HOLOCENE_AUTO_RELEASE_KEY_PASSWORD=password,
-                   HOLOCENE_AUTO_DEVICE_ID=DEVICE_ID,
-                   HOLOCENE_AUTO_DEVICE_SECRET=device_secret)
+                   HOLOCENE_AUTO_RELEASE_KEY_ALIAS=alias,
+                   HOLOCENE_AUTO_RELEASE_KEY_PASSWORD=password)
+        if device_secret is not None:
+            env.update(HOLOCENE_AUTO_DEVICE_ID=DEVICE_ID, HOLOCENE_AUTO_DEVICE_SECRET=device_secret)
         # Never persist a raw log: Android failures can echo signing passwords.
-        proc = subprocess.Popen(["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"],
+        proc = subprocess.Popen(["./gradlew", task, "--no-daemon", "--console=plain"],
                                 cwd=AUTO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         try:
@@ -154,19 +185,15 @@ def build():
             if proc.poll() is None:
                 _terminate_child(proc)
             raise
-        output = output.decode(errors="replace").replace(password, "[REDACTED]").replace(device_secret, "[REDACTED]")
+        output = output.decode(errors="replace")
+        for value in (password, device_secret, *redact):
+            if value:
+                output = output.replace(value, "[REDACTED]")
         sys.stdout.write(output)
         if proc.returncode:
-            raise RuntimeError(f"Gradle release APK export failed (exit {proc.returncode})")
+            raise RuntimeError(f"Gradle {what} export failed (exit {proc.returncode})")
         shutil.rmtree(keystore_dir, ignore_errors=True)
-        artifact = ROOT / ARTIFACT
-        tools = sdk / "build-tools/35.0.0"
-        subprocess.run([str(tools / "apksigner"), "verify", "--print-certs", str(artifact)], check=True)
-        badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(artifact)], text=True)
-        identity = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
-        if not identity or identity.groups() != ("io.automaticai.holocene", str(expected["android_code"]), expected["version"]):
-            raise RuntimeError("built APK package/version/code does not match the Auto authority")
-        print(json.dumps({"artifact": ARTIFACT, "package": identity[1], **expected}))
+        verify(sdk)
     finally:
         # Ignore signals through cleanup, then restore the previous handlers last.
         for sig in SIGNALS:
@@ -181,6 +208,28 @@ def build():
             shutil.rmtree(gradle_home, ignore_errors=True)
             for sig, previous in handlers.items():
                 signal.signal(sig, previous)
+
+
+def build():
+    if len(sys.argv) != 1:
+        raise RuntimeError("build-only export accepts no release/install/bump arguments")
+    expected = authority()
+    signing = release_signing()
+    device_secret = vault("read", "--no-newline", DEVICE_REF).decode()
+    if not DEVICE_SECRET_PATTERN.fullmatch(device_secret):
+        raise RuntimeError("the Holocene Auto device secret must resolve to a 32-256 character token")
+
+    def verify(sdk):
+        artifact = ROOT / ARTIFACT
+        tools = sdk / "build-tools/35.0.0"
+        subprocess.run([str(tools / "apksigner"), "verify", "--print-certs", str(artifact)], check=True)
+        badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(artifact)], text=True)
+        identity = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
+        if not identity or identity.groups() != (PACKAGE, str(expected["android_code"]), expected["version"]):
+            raise RuntimeError("built APK package/version/code does not match the Auto authority")
+        print(json.dumps({"artifact": ARTIFACT, "package": identity[1], **expected}))
+
+    signed_gradle("assembleRelease", "release APK", signing, device_secret, verify, "auto:hub-apk")
 
 
 if __name__ == "__main__":

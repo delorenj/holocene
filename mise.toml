@@ -125,8 +125,12 @@ run = ["/usr/bin/python3 -B -m unittest discover -s tools/tests -v", "./gradlew 
 description = "Build and verify a vault-signed release APK only; no bump, tag, publish or install"
 run = "/usr/bin/python3 -B '{{config_root}}/apps/auto/tools/build_hub_apk.py'"
 
+[tasks."auto:hub-aab"]
+description = "Build and verify a vault-signed Play AAB only (the hub's android.bundle hook); no bump, tag, upload, publish or install"
+run = "/usr/bin/python3 -B '{{config_root}}/apps/auto/tools/build_hub_aab.py'"
+
 [tasks."auto:hub-check"]
-description = "Test Auto hub version, caller, routing and signing adapter without secrets or live devices"
+description = "Test Auto hub version, caller, routing and APK/AAB signing adapters without secrets or live devices"
 run = "/usr/bin/python3 -B -m unittest discover -s apps/auto/tools/tests -p test_hub_adoption.py -v"
 
 [tasks."auto:release-bundle"]

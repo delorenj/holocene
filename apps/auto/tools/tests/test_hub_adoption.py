@@ -316,17 +316,21 @@ class AdapterTests(unittest.TestCase):
                                     '            $deps && api=true && web=true')
         self.assertEqual(expected, (ROOT / ".github/workflows/deploy-web.yml").read_text())
 
-    def test_manifest_has_only_repo_root_apk_contract(self):
+    def test_manifest_has_only_repo_root_apk_and_build_only_aab_contract(self):
         manifest = json.loads((ROOT / "tools/ci/mobile-deploy.json").read_text())
         self.assertEqual({"schema", "project", "version", "android"}, set(manifest))
         self.assertEqual(2, manifest["schema"])
         self.assertEqual({"slug": "holocene-auto", "name": "Holocene Auto"}, manifest["project"])
         self.assertEqual({"read": "node " + HOOK, "bump": "node " + HOOK + " bump"}, manifest["version"])
-        self.assertEqual({"package", "export", "artifact", "signer_sha256"}, set(manifest["android"]))
+        # HOLOC-86: the Play AAB hook rides beside the APK lane. No bundle_signing, no store
+        # package or upload pin: MOBI56 owns the Play app, its upload certificate and publisher.
+        self.assertEqual({"package", "export", "artifact", "signer_sha256", "bundle", "bundle_artifact"}, set(manifest["android"]))
         self.assertEqual("io.automaticai.holocene", manifest["android"]["package"])
         self.assertEqual("mise run auto:hub-apk", manifest["android"]["export"])
         self.assertEqual("apps/auto/app/build/outputs/apk/release/app-release.apk", manifest["android"]["artifact"])
         self.assertRegex(manifest["android"]["signer_sha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual("mise run auto:hub-aab", manifest["android"]["bundle"])
+        self.assertEqual("apps/auto/app/build/outputs/bundle/release/app-release.aab", manifest["android"]["bundle_artifact"])
         import hashlib
         self.assertEqual("85454ab91739185c03893265ea18db8a10c0d8a8a95b98bd4cc0b73de58f9bd0",
                          hashlib.sha256((ROOT / ".github/workflows/deploy.yml").read_bytes()).hexdigest())
@@ -635,6 +639,396 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(before, after)
                 for p in after:
                     self.assertNotIn("fixture-daemon-log-password", p.read_text(errors="replace"))
+
+
+
+AAB_EXPORT = "apps/auto/tools/build_hub_aab.py"
+AAB_ARTIFACT = "apps/auto/app/build/outputs/bundle/release/app-release.aab"
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+AAB_PASSWORD = "fixture-aab-store-password-" + "p" * 12  # hermetic fake; never a real credential
+HUB_PLAY_ENV = ["HUB_PLAY_PACKAGE", "HUB_PLAY_UPLOAD_SHA256", "HUB_PLAY_SIGNING_KEY_REF",
+                "HUB_PLAY_SIGNING_ALIAS_REF", "HUB_PLAY_SIGNING_PASSWORD_REF"]
+_JDK_HOME = os.environ.get("JAVA_HOME") or str(Path.home() / ".local/share/jdk")
+_JDK_BIN = Path(_JDK_HOME) / "bin"
+
+
+def _jdk(name):
+    candidate = _JDK_BIN / name
+    return str(candidate) if candidate.is_file() else shutil.which(name)
+
+
+HAVE_JDK = all(_jdk(tool) for tool in ["keytool", "jarsigner"])
+
+
+def _varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def _field(number, payload):
+    if isinstance(payload, int):
+        return _varint(number << 3) + _varint(payload)
+    return _varint(number << 3 | 2) + _varint(len(payload)) + payload
+
+
+def _attribute(name, value, namespace="", number=None):
+    body = (_field(1, namespace.encode()) if namespace else b"") + _field(2, name.encode()) + _field(3, value.encode())
+    if number is not None:
+        body += _field(6, _field(7, _field(6, number)))
+    return _field(4, body)
+
+
+def _proto_manifest(package, code, name):
+    """An aapt2 proto XmlNode <manifest> like the one bundleRelease writes into base/manifest."""
+    element = (_field(3, b"manifest") + _attribute("package", package)
+               + _attribute("versionCode", str(code), ANDROID_NS, code) + _attribute("versionName", name, ANDROID_NS))
+    return _field(1, element)
+
+
+def _write_aab(path, package, code, name, extra=None):
+    with zipfile_module().ZipFile(path, "w") as archive:
+        archive.writestr("BundleConfig.pb", b"\x0a\x00")
+        archive.writestr("base/manifest/AndroidManifest.xml", _proto_manifest(package, code, name))
+        archive.writestr("base/dex/classes.dex", b"dex\n035\x00fixture")
+        for entry, data in (extra or {}).items():
+            archive.writestr(entry, data)
+
+
+def zipfile_module():
+    import zipfile
+    return zipfile
+
+
+def _keystore(path, alias, password, dname):
+    subprocess.run([_jdk("keytool"), "-J-Duser.language=en", "-genkeypair", "-keystore", str(path), "-storetype", "PKCS12",
+                    "-storepass", password, "-keypass", password, "-alias", alias, "-keyalg", "RSA", "-keysize", "2048",
+                    "-validity", "2", "-dname", dname], check=True, capture_output=True)
+    printed = subprocess.run([_jdk("keytool"), "-J-Duser.language=en", "-list", "-v", "-keystore", str(path),
+                              "-storepass", password, "-alias", alias], check=True, capture_output=True, text=True).stdout
+    return re.search(r"SHA256:\s*([0-9A-F:]{95})", printed).group(1).replace(":", "").lower()
+
+
+def _sign(aab, keystore, alias, password, out=None):
+    subprocess.run([_jdk("jarsigner"), "-J-Duser.language=en", "-keystore", str(keystore), "-storepass", password,
+                    "-digestalg", "SHA-256", *(["-signedjar", str(out)] if out else []), str(aab), alias],
+                   check=True, capture_output=True)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@unittest.skipUnless(HAVE_JDK, "keytool/jarsigner (a JDK) are needed to sign fixture bundles")
+class BundleAdapterTests(unittest.TestCase):
+    """HOLOC-86: the build-only Play AAB hook (auto:hub-aab). Fixture keystores are minted
+    here with keytool and never come from the vault: these are NOT AAB, Play or device proof."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = tempfile.TemporaryDirectory(prefix="holoc86-aab-keys-")
+        base = Path(cls.keys.name)
+        cls.release_jks, cls.other_jks = base / "release.p12", base / "other.p12"
+        cls.release_sha = _keystore(cls.release_jks, "fixture-alias", AAB_PASSWORD, "CN=Holocene Fixture Release")
+        cls.other_sha = _keystore(cls.other_jks, "other-alias", AAB_PASSWORD, "CN=Holocene Fixture Other")
+        cls.start = json.loads(subprocess.check_output(["node", HOOK], cwd=ROOT, text=True).splitlines()[-1])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.keys.cleanup()
+
+    def fixture(self, *, gradle="good", package="io.automaticai.holocene", code=None, name=None, sign_with="release",
+                extra=None):
+        """A private checkout copy with this branch's manifest, the release key pinned in it,
+        a fake op that serves the fixture keystore, and a fake gradlew that writes a bundle."""
+        temp = tempfile.TemporaryDirectory(prefix="holoc86-aab-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        for rel in [EXPORT, AAB_EXPORT, HOOK, AUTHORITY, "tools/ci/mobile-deploy.json"]:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, root / rel)
+        manifest = json.loads((root / "tools/ci/mobile-deploy.json").read_text())
+        manifest["android"]["signer_sha256"] = self.release_sha
+        (root / "tools/ci/mobile-deploy.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        aab = root / AAB_ARTIFACT
+        aab.parent.mkdir(parents=True)
+        aab.write_bytes(b"a stale bundle from an older build")
+        unsigned = root / "fixture-unsigned.aab"
+        _write_aab(unsigned, package, self.start["android_code"] if code is None else code,
+                   self.start["version"] if name is None else name, extra)
+        if sign_with:
+            jks, alias = (self.release_jks, "fixture-alias") if sign_with == "release" else (self.other_jks, "other-alias")
+            _sign(unsigned, jks, alias, AAB_PASSWORD)
+            if sign_with == "both":
+                _sign(unsigned, self.release_jks, "fixture-alias", AAB_PASSWORD)
+        bindir = root / "bin"
+        bindir.mkdir()
+        calls = root / "calls"
+        (bindir / "op").write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$FIXTURE_CALLS/op\"\n"
+            "case \"$1\" in\n"
+            "  item) printf '%s' '{\"fields\":[{\"label\":\"key_alias\",\"value\":\"fixture-alias\"}],\"files\":[{\"name\":\"keystore\"}]}';;\n"
+            "  read)\n"
+            "    if [ \"$2\" = \"--out-file\" ]; then cp \"$FIXTURE_KEYSTORE\" \"$3\";\n"
+            "    elif [ \"$3\" = \"op://DeLoSecrets/Holocene Auto digest device/secret\" ]; then printf '%s' \"$FIXTURE_DEVICE\";\n"
+            "    elif [ \"$3\" = \"op://Fixture/hub-key/alias\" ]; then printf 'fixture-alias';\n"
+            "    else printf '%s' \"$FIXTURE_PASSWORD\"; fi;;\n"
+            "  *) exit 64;;\n"
+            "esac\n")
+        bodies = {
+            "good": "cp \"$FIXTURE/fixture-unsigned.aab\" \"$FIXTURE/apps/auto/app/build/outputs/bundle/release/app-release.aab\"\n",
+            "fail": "echo 'FAILURE: storePassword=$HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD'\nexit 3\n",
+            "none": "true\n",
+            # Writes a well-formed signed bundle, then fails: the unverified bytes must not stay behind.
+            "partial": "cp \"$FIXTURE/fixture-unsigned.aab\" \"$FIXTURE/apps/auto/app/build/outputs/bundle/release/app-release.aab\"\n"
+                       "echo 'FAILURE: storePassword=$HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD'\nexit 3\n",
+        }
+        (root / "apps/auto/gradlew").write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" > \"$FIXTURE_CALLS/gradle-args\"\n"
+            # Only the adapter's own variables are recorded: never dump a whole environment to disk.
+            "env | grep '^HOLOCENE_AUTO_' | cut -d= -f1 | sort > \"$FIXTURE_CALLS/gradle-env\"\n"
+            "echo \"signing with $HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD alias $HOLOCENE_AUTO_RELEASE_KEY_ALIAS\"\n"
+            "echo \"device=${HOLOCENE_AUTO_DEVICE_SECRET:-absent}\"\n"
+            + bodies[gradle].replace("$HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD", "${HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD}"))
+        for tool in [bindir / "op", root / "apps/auto/gradlew"]:
+            tool.chmod(0o755)
+        for tool in ["git", "gh", "adb", "curl"]:
+            trap = bindir / tool
+            trap.write_text("#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$FIXTURE_CALLS/forbidden\"\nexit 99\n")
+            trap.chmod(0o755)
+        calls.mkdir()
+        tmp = root / "tmp"
+        tmp.mkdir()
+        # Hermetic: no hub variables and no real vault session reach the fixture (its op is fake).
+        env = {key: value for key, value in os.environ.items()
+               if key not in HUB_PLAY_ENV and not key.startswith(("OP_", "BWS_", "BW_"))}
+        env.update(PATH=f"{bindir}:{_JDK_BIN}:{os.environ['PATH']}", TMPDIR=str(tmp), FIXTURE=str(root),
+                   FIXTURE_CALLS=str(calls), FIXTURE_KEYSTORE=str(self.release_jks), FIXTURE_PASSWORD=AAB_PASSWORD,
+                   FIXTURE_DEVICE=DEVICE_SECRET, JAVA_HOME=_JDK_HOME,
+                   # A device secret in the caller's shell must still never reach the Play bundle.
+                   HOLOCENE_AUTO_DEVICE_SECRET=DEVICE_SECRET, HOLOCENE_AUTO_DEVICE_ID="holocene-auto")
+        return root, env, tmp
+
+    def run_export(self, root, env, *args):
+        return subprocess.run(["/usr/bin/python3", "-B", AAB_EXPORT, *args], cwd=root, env=env, text=True,
+                              capture_output=True, timeout=120)
+
+    def assert_clean(self, root, tmp, result):
+        self.assertEqual([], list(tmp.iterdir()), "keystore or private Gradle home left behind")
+        self.assertNotIn(AAB_PASSWORD, result.stdout + result.stderr)
+        self.assertNotIn(DEVICE_SECRET, result.stdout + result.stderr)
+        self.assertFalse((root / "calls/forbidden").exists(), "the bundle hook ran git/gh/adb/curl")
+        self.assertEqual(snapshot_authority(ROOT), snapshot_authority(root))
+
+    def test_builds_exact_authority_bundle_signed_by_the_release_pin_with_no_play_claim(self):
+        root, env, tmp = self.fixture()
+        result = self.run_export(root, env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_clean(root, tmp, result)
+        self.assertEqual("bundleRelease --no-daemon --console=plain", (root / "calls/gradle-args").read_text().strip())
+        # The Play bundle never carries the private per-device credential, even one from the caller's shell.
+        self.assertEqual(["HOLOCENE_AUTO_RELEASE_KEYSTORE", "HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD",
+                          "HOLOCENE_AUTO_RELEASE_KEY_ALIAS", "HOLOCENE_AUTO_RELEASE_KEY_PASSWORD"],
+                         (root / "calls/gradle-env").read_text().split())
+        self.assertIn("device=absent", result.stdout)
+        self.assertIn("[REDACTED]", result.stdout)
+        # Read once, only to prove the built bundle does not carry it.
+        self.assertIn("read --no-newline op://DeLoSecrets/Holocene Auto digest device/secret",
+                      (root / "calls/op").read_text().splitlines())
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual({"artifact": AAB_ARTIFACT, "package": "io.automaticai.holocene", "version": self.start["version"],
+                          "android_code": self.start["android_code"], "signer_sha256": self.release_sha,
+                          "play_upload_pin": "absent", "play_acceptance": "unverified"},
+                         {k: v for k, v in report.items() if k not in ("sha256", "bytes")})
+        import hashlib
+        self.assertEqual(hashlib.sha256((root / AAB_ARTIFACT).read_bytes()).hexdigest(), report["sha256"])
+        self.assertIn(f"HOLOCENE_AAB_SIGNER_VERIFIED sha256={self.release_sha}", result.stdout)
+        self.assertIn("Play acceptance of this signer is unverified (MOBI56", result.stdout)
+
+    def test_hub_package_and_matching_upload_pin_are_accepted(self):
+        root, env, tmp = self.fixture()
+        colons = ":".join(self.release_sha[i:i + 2] for i in range(0, 64, 2)).upper()
+        result = self.run_export(root, {**env, "HUB_PLAY_PACKAGE": "io.automaticai.holocene", "HUB_PLAY_UPLOAD_SHA256": colons})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_clean(root, tmp, result)
+        self.assertIn(f"HOLOCENE_AAB_PLAY_UPLOAD_PIN matched {self.release_sha}", result.stdout)
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(("matched", "unverified"), (report["play_upload_pin"], report["play_acceptance"]))
+
+    def test_wrong_play_package_or_malformed_request_refuses_before_any_secret_or_build(self):
+        for extra, needle in [({"HUB_PLAY_PACKAGE": "io.automaticai.holocene.play"}, "REFUSED package"),
+                              ({"HUB_PLAY_UPLOAD_SHA256": "not-a-digest"}, "REFUSED upload-pin"),
+                              ({"HUB_PLAY_SIGNING_KEY_REF": "op://Fixture/hub-key/keystore"}, "REFUSED signing"),
+                              ({"HUB_PLAY_SIGNING_KEY_REF": "/tmp/raw.jks", "HUB_PLAY_SIGNING_ALIAS_REF": "op://Fixture/hub-key/alias",
+                                "HUB_PLAY_SIGNING_PASSWORD_REF": "op://Fixture/hub-key/password"}, "REFUSED signing")]:
+            with self.subTest(env=sorted(extra)):
+                root, env, tmp = self.fixture()
+                result = self.run_export(root, {**env, **extra})
+                self.assertEqual(1, result.returncode)
+                self.assertIn(needle, result.stderr)
+                self.assertFalse((root / "calls/op").exists(), "a secret was read before the request was checked")
+                self.assertFalse((root / "calls/gradle-args").exists())
+                self.assertTrue((root / AAB_ARTIFACT).exists(), "refused before touching any artifact")
+                self.assert_clean(root, tmp, result)
+
+    def test_wrong_identity_or_signer_refuses_and_removes_the_bundle(self):
+        start = None
+        cases = [
+            ({"package": "io.automaticai.holocene.other"}, {}, "REFUSED package"),
+            ({"code": "next"}, {}, "REFUSED versionCode"),
+            ({"name": "0.0.0-wrong"}, {}, "REFUSED versionName"),
+            ({"sign_with": None}, {}, "REFUSED signature"),
+            ({"sign_with": "other"}, {}, "REFUSED signer"),
+            ({"sign_with": "both"}, {}, "REFUSED signer"),
+            ({}, {"HUB_PLAY_UPLOAD_SHA256": "ab" * 32}, "REFUSED signer"),
+            # A stale constant-inlined class from the APK export would carry it; signed, so only this check stops it.
+            ({"extra": {"base/root/stale/BuildConfig.txt": DEVICE_SECRET}}, {}, "REFUSED device-credential"),
+        ]
+        for kwargs, extra, needle in cases:
+            with self.subTest(case=needle, kwargs=kwargs, pinned=bool(extra)):
+                if kwargs.get("code") == "next":
+                    kwargs = {"code": self.start["android_code"] + 1}
+                root, env, tmp = self.fixture(**kwargs)
+                result = self.run_export(root, {**env, **extra})
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(needle, result.stderr)
+                self.assertFalse((root / AAB_ARTIFACT).exists(), "a refused bundle was left where the hub looks")
+                self.assert_clean(root, tmp, result)
+
+    def test_unsigned_payload_entries_are_refused(self):
+        root, env, tmp = self.fixture()
+        import zipfile
+        with zipfile.ZipFile(root / "fixture-unsigned.aab", "a") as archive:
+            archive.writestr("base/root/smuggled.txt", "not covered by the signature")
+        result = self.run_export(root, env)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("REFUSED signature", result.stderr)
+        self.assertFalse((root / AAB_ARTIFACT).exists())
+        self.assert_clean(root, tmp, result)
+
+    def test_each_signature_layer_refuses_uncovered_entries_on_its_own(self):
+        # Two independent layers: the zip's own MANIFEST.MF digest coverage (pure Python) and the
+        # JDK's jarsigner verdict. Each must refuse a smuggled entry without the other's help.
+        module = _load("hub_aab_layers", ROOT / AAB_EXPORT)
+        with tempfile.TemporaryDirectory(prefix="holoc86-aab-layers-") as temp:
+            aab = Path(temp) / "signed.aab"
+            _write_aab(aab, "io.automaticai.holocene", self.start["android_code"], self.start["version"])
+            _sign(aab, self.release_jks, "fixture-alias", AAB_PASSWORD)
+            import zipfile
+            with zipfile.ZipFile(aab) as archive:
+                names, mf = archive.namelist(), archive.read("META-INF/MANIFEST.MF")
+            module.check_signature_coverage(names, mf)
+            self.assertEqual([self.release_sha], module.jar_signers(aab))
+            with self.assertRaisesRegex(RuntimeError, "REFUSED signature: 1 bundle entries are not covered"):
+                module.check_signature_coverage([*names, "base/root/smuggled.txt"], mf)
+            with self.assertRaisesRegex(RuntimeError, "REFUSED signer: the bundle must carry exactly one signer"):
+                module.check_signature_coverage([*names, "META-INF/SECOND.SF", "META-INF/SECOND.RSA"], mf)
+            with self.assertRaisesRegex(RuntimeError, "REFUSED signature: the bundle has no META-INF/MANIFEST.MF"):
+                module.check_signature_coverage([n for n in names if not n.startswith("META-INF/")], None)
+            tampered = Path(temp) / "tampered.aab"
+            with zipfile.ZipFile(aab) as source, zipfile.ZipFile(tampered, "w") as target:
+                for info in source.infolist():
+                    data = source.read(info.filename)
+                    target.writestr(info, data + b"!" if info.filename == "base/dex/classes.dex" else data)
+            with zipfile.ZipFile(tampered) as archive:
+                module.check_signature_coverage(archive.namelist(), archive.read("META-INF/MANIFEST.MF"))
+            with self.assertRaisesRegex(RuntimeError, "REFUSED signature: jarsigner did not verify the bundle"):
+                module.jar_signers(tampered)
+            with zipfile.ZipFile(aab, "a") as archive:
+                archive.writestr("base/root/smuggled.txt", "not covered by the signature")
+            with self.assertRaisesRegex(RuntimeError, "REFUSED signature: the bundle holds entries the signature does not cover"):
+                module.jar_signers(aab)
+            # End to end, the adapter consults the coverage layer itself: with jarsigner's verdict
+            # faked to a clean pass, a smuggled entry is still refused.
+            with patch.object(module, "jar_signers", return_value=[self.release_sha]):
+                with self.assertRaisesRegex(RuntimeError, "REFUSED signature: 1 bundle entries are not covered"):
+                    module.inspect_bundle(aab, self.start, None, self.release_sha)
+
+    def test_hub_signing_references_are_read_as_given_and_held_to_a_pin(self):
+        refs = {"HUB_PLAY_SIGNING_KEY_REF": "op://Fixture/hub-key/keystore",
+                "HUB_PLAY_SIGNING_ALIAS_REF": "op://Fixture/hub-key/alias",
+                "HUB_PLAY_SIGNING_PASSWORD_REF": "op://Fixture/hub-key/password"}
+        root, env, tmp = self.fixture()
+        result = self.run_export(root, {**env, **refs, "HUB_PLAY_UPLOAD_SHA256": self.release_sha})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_clean(root, tmp, result)
+        reads = (root / "calls/op").read_text().splitlines()
+        self.assertTrue(any(line.endswith("op://Fixture/hub-key/keystore") for line in reads))
+        self.assertIn("read --no-newline op://Fixture/hub-key/alias", reads)
+        self.assertIn("read --no-newline op://Fixture/hub-key/password", reads)
+        self.assertFalse(any(line.startswith("item ") for line in reads), "fell back to the default signing item")
+        self.assertIn("key=hub bundle_signing references", result.stdout)
+        # Hub references without a pin are held to the existing release key: a different key refuses.
+        root, env, tmp = self.fixture(sign_with="other")
+        result = self.run_export(root, {**env, **refs})
+        self.assertEqual(1, result.returncode)
+        self.assertIn("not the existing release key", result.stderr)
+        self.assertFalse((root / AAB_ARTIFACT).exists())
+        self.assert_clean(root, tmp, result)
+
+    def test_gradle_failure_and_missing_output_redact_clean_and_leave_no_bundle(self):
+        for gradle in ["fail", "none", "partial"]:
+            with self.subTest(gradle=gradle):
+                root, env, tmp = self.fixture(gradle=gradle)
+                result = self.run_export(root, env)
+                self.assertEqual(1, result.returncode)
+                self.assertIn("[REDACTED]", result.stdout)
+                self.assertFalse((root / AAB_ARTIFACT).exists(), "the stale bundle survived a failed build")
+                self.assert_clean(root, tmp, result)
+
+    def test_a_missing_or_malformed_device_secret_refuses_before_gradle(self):
+        for bad in ["", "short"]:
+            with self.subTest(bad=bad):
+                root, env, tmp = self.fixture()
+                result = self.run_export(root, {**env, "FIXTURE_DEVICE": bad})
+                self.assertEqual(1, result.returncode)
+                self.assertIn("device secret must resolve to a 32-256 character token", result.stderr)
+                self.assertFalse((root / "calls/gradle-args").exists())
+                self.assertFalse((root / AAB_ARTIFACT).exists())
+                self.assert_clean(root, tmp, result)
+
+    def test_unbound_manifest_and_extra_arguments_refuse_before_secrets(self):
+        root, env, tmp = self.fixture()
+        manifest = json.loads((root / "tools/ci/mobile-deploy.json").read_text())
+        manifest["android"]["bundle_artifact"] = "apps/auto/elsewhere.aab"
+        (root / "tools/ci/mobile-deploy.json").write_text(json.dumps(manifest))
+        result = self.run_export(root, env)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("REFUSED manifest", result.stderr)
+        root, env, tmp = self.fixture()
+        for args in [("--upload",), ("release",), ("bump", "patch")]:
+            result = self.run_export(root, env, *args)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("accepts no release/upload/install/bump arguments", result.stderr)
+        self.assertFalse((root / "calls/op").exists())
+        self.assert_clean(root, tmp, result)
+
+    def test_mise_task_and_manifest_bind_the_same_build_only_hook(self):
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        self.assertEqual("/usr/bin/python3 -B '{{config_root}}/apps/auto/tools/build_hub_aab.py'", tasks["auto:hub-aab"]["run"])
+        self.assertIsNone(OUT_OF_HUB_TASK_TEXT.search(json.dumps(tasks["auto:hub-aab"])))
+        module = _load("hub_aab_binding", ROOT / AAB_EXPORT)
+        self.assertEqual(AAB_ARTIFACT, module.BUNDLE_ARTIFACT)
+        self.assertEqual(json.loads((ROOT / "tools/ci/mobile-deploy.json").read_text())["android"]["signer_sha256"],
+                         module.manifest_binding())
+        source = (ROOT / AAB_EXPORT).read_text()
+        for forbidden in ["androidpublisher", "gh release", "upload-artifact", "adb install", "git tag", "store_package",
+                          "bundletool"]:
+            self.assertNotIn(forbidden, source)
+
+
+def snapshot_authority(root):
+    return (root / AUTHORITY).read_bytes()
 
 
 if __name__ == "__main__":
