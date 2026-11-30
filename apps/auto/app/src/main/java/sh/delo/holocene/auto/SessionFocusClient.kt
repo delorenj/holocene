@@ -1,0 +1,81 @@
+package sh.delo.holocene.auto
+
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
+import java.util.concurrent.TimeUnit
+
+/** Device bearer stays native. No redirects, query strings, arbitrary URLs or action endpoints. */
+class SessionFocusClient internal constructor(private val endpoint: String?, private val credential: DeviceCredential?,
+    private val fixtureLoopback: Boolean = false) {
+    companion object {
+        fun production(credentials: DeviceCredentials = DeviceCredentials.fromBuild()) =
+            SessionFocusClient(AgentPadPolicy.URL, credentials[DeviceCredential.AUTO_DEVICE_ID])
+        private val ITEM = Regex("/api/session-focus/sessions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        fun allowed(method: String, path: String): Boolean = when {
+            path == "/api/session-focus/projects" -> method == "GET"
+            path == "/api/session-focus/sessions" -> method in setOf("GET", "POST")
+            ITEM.matches(path) -> method in setOf("GET", "PATCH", "PUT", "DELETE")
+            else -> false
+        }
+    }
+    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(12, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).build()
+    private val active = mutableSetOf<Call>()
+    fun cancel() { synchronized(active) { active.forEach { it.cancel() }; active.clear() } }
+    fun request(method: String, path: String, body: String?, etag: String?, current: () -> Boolean = { true }): FocusAnswer? {
+        if (!allowed(method, path) || credential == null || (body?.toByteArray()?.size ?: 0) > 65536) return null
+        if (method in setOf("PATCH", "PUT", "DELETE") && (etag == null || !Regex("\"[1-9][0-9]*\"").matches(etag))) return null
+        val root = try { java.net.URI(endpoint ?: return null) } catch (_: Exception) { return null }
+        if ((root.scheme != "https" && !(fixtureLoopback && root.scheme == "http" && root.host == "127.0.0.1")) ||
+            root.rawUserInfo != null || root.rawQuery != null || root.rawFragment != null) return null
+        val url = root.resolve(path).toString()
+        val payload = if (method in setOf("POST", "PUT", "PATCH")) (body ?: "{}").toRequestBody("application/json".toMediaType()) else null
+        return try {
+            val builder = Request.Builder().url(url).header("Authorization", "Bearer ${credential.secret}")
+                .header("Cache-Control", "no-store").method(method, payload)
+            if (etag != null) builder.header("If-Match", etag)
+            val call = http.newCall(builder.build())
+            synchronized(active) { if (!current()) return null; active.add(call) }
+            try { call.execute().use { response ->
+                if (response.code in 300..399) return null
+                val stream = response.body ?: return null
+                if (stream.contentLength() > 1_048_576) return null
+                val bytes = stream.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (out.size() <= 1_048_576) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        out.write(chunk, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                if (bytes.size > 1_048_576) return null
+                FocusAnswer(response.code, String(bytes, Charsets.UTF_8), response.header("ETag"))
+            } } finally { synchronized(active) { active.remove(call) } }
+        } catch (_: Exception) { null }
+    }
+}
+
+data class FocusAnswer(val status: Int, val body: String, val etag: String?)
+
+/** Both admission AND worker execution/completion recheck the same trusted page generation. */
+class SessionFocusBridge(private val fetch: (String, String, String?, String?, () -> Boolean) -> FocusAnswer?,
+    private val cancel: () -> Unit, private val trusted: (String) -> Boolean,
+    private val worker: (() -> Unit) -> Unit, private val ui: (() -> Unit) -> Unit,
+    private val show: (String, FocusAnswer?) -> Unit) {
+    @Volatile private var generation = 0L
+    fun interrupt() { generation++; cancel() }
+    fun request(id: String, method: String, path: String, body: String?, etag: String?, nonce: String) {
+        if (!trusted(nonce) || !Regex("[a-zA-Z0-9-]{1,80}").matches(id) || !SessionFocusClient.allowed(method, path)) return
+        val mine = generation
+        worker {
+            if (mine != generation) return@worker
+            val answer = fetch(method, path, body, etag) { mine == generation }
+            ui { if (mine == generation && trusted(nonce)) show(id, answer) }
+        }
+    }
+}

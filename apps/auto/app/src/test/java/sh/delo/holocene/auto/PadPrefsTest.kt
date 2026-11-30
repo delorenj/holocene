@@ -23,6 +23,13 @@ class PadPrefsTest {
         assertEquals("replies/2026/10/16/204554Z-holocene-pm-de7e0540.ogg", PadPrefs(s).get(key))
     }
 
+    @Test fun wingmanSessionSurvivesColdStart() {
+        val store = MemStore()
+        val id = "11111111-1111-4111-8111-111111111111"
+        assertTrue(PadPrefs(store).set("wingman.session_id", id))
+        assertEquals(id, PadPrefs(store).get("wingman.session_id"))
+    }
+
     @Test fun otherKeysAreRefusedBothWays() {
         val s = MemStore()
         val p = PadPrefs(s)

@@ -12,12 +12,14 @@
 //   PUT    /api/session-focus/sessions/:id      (If-Match forwarded)
 //   DELETE /api/session-focus/sessions/:id      (If-Match forwarded)
 //
-// Truthful proxying: upstream 4xx semantics (400/401/403/404/409/412/413/415/422/428) pass
-// through with their body so the client can behave correctly; an unreachable or 5xx upstream is
-// a generic 503 with no internals. Nothing is cached (Cache-Control: no-store on every answer).
+// Truthful proxying: upstream validation/precondition errors pass through; upstream authentication
+// and infrastructure failures become generic 503. The native device authenticates separately.
+// Nothing is cached (Cache-Control: no-store on every answer).
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { authorizedDevice, deviceCredentialsProvider } from "./focus-device-auth.js";
+import { isFocusPath } from "./http-policy.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,7 +31,7 @@ const UPSTREAM_TIMEOUT_MS = 10_000;
 export const UNAVAILABLE = { error: "focus_unavailable" } as const;
 
 export type FocusCredentials = { clientId: string; clientSecret: string };
-export type FocusCredentialsProvider = () => Promise<FocusCredentials | undefined>;
+export type FocusCredentialsProvider = (() => Promise<FocusCredentials | undefined>) & { invalidate?: () => void };
 
 export type FocusDeps = {
   /** Base of the loopback Wingman focus scope, e.g. http://127.0.0.1:8791/v1/session-focus. */
@@ -54,7 +56,7 @@ export function opCredentialsProvider(item: string = WINGMAN_FOCUS_ITEM): FocusC
       return undefined;
     }
   };
-  return () => {
+  const provider: FocusCredentialsProvider = () => {
     if (cached) return Promise.resolve(cached);
     inflight ??= Promise.all([read("client_id"), read("credential")])
       .then(([clientId, clientSecret]) => {
@@ -68,6 +70,8 @@ export function opCredentialsProvider(item: string = WINGMAN_FOCUS_ITEM): FocusC
       });
     return inflight;
   };
+  provider.invalidate = () => { cached = undefined; };
+  return provider;
 }
 
 export function defaultFocusDeps(env: NodeJS.ProcessEnv = process.env): FocusDeps {
@@ -91,6 +95,10 @@ async function callUpstream(
   path: string,
   opts: { ifMatch?: string; body?: unknown } = {}
 ): Promise<UpstreamAnswer | undefined> {
+  // Only the loopback focus process may receive the server-held sidecar pair.
+  let base: URL;
+  try { base = new URL(deps.baseUrl); } catch { return undefined; }
+  if (base.protocol !== "http:" || base.hostname !== "127.0.0.1" || base.pathname !== "/v1/session-focus" || base.username || base.password || base.search || base.hash) return undefined;
   const creds = await deps.credentials();
   if (!creds) return undefined;
   const headers: Record<string, string> = {
@@ -104,6 +112,7 @@ async function callUpstream(
   try {
     res = await deps.fetchImpl(`${deps.baseUrl}${path}`, {
       method,
+      redirect: "error",
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
@@ -111,6 +120,8 @@ async function callUpstream(
   } catch {
     return undefined;
   }
+  if (res.status === 401) deps.credentials.invalidate?.();
+  if (res.status === 401 || res.status === 403 || res.status >= 500 || (res.status >= 300 && res.status < 400)) return undefined;
   const text = await res.text().catch(() => "");
   let body: unknown;
   try {
@@ -134,7 +145,15 @@ function ifMatchOf(req: FastifyRequest): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-export function registerSessionFocusRoutes(app: FastifyInstance, deps: FocusDeps = defaultFocusDeps()) {
+export function registerSessionFocusRoutes(app: FastifyInstance, deps: FocusDeps = defaultFocusDeps(), devices = deviceCredentialsProvider()) {
+  app.addHook("onRequest", async (req, reply) => {
+    if (!isFocusPath(req.url)) return;
+    reply.header("Cache-Control", "no-store");
+    if (!await authorizedDevice(req.headers.authorization, devices)) return reply.code(401).send({ error: "unauthorized" });
+    const resource = req.url.split("?")[0];
+    if (!/^\/api\/session-focus\/(?:projects|sessions(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/iu.test(resource))
+      return reply.code(404).send({ error: "not_found" });
+  });
   app.get("/api/session-focus/projects", { exposeHeadRoute: false }, async (_req, reply) =>
     sendUpstream(reply, await callUpstream(deps, "GET", "/projects")));
 

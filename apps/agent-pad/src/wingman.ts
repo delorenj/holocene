@@ -23,6 +23,9 @@ export type Observation = {
   age_seconds: number | null
   freshness: 'fresh' | 'stale' | 'unavailable'
   evidence: Evidence
+  state_since?: string | null
+  last_progress_at?: string | null
+  unchanged_since?: string | null
 }
 export type ProjectRow = SessionMention & { status: WatchStatus; observations: Observation[] }
 export type Monitoring = { status: WatchStatus; on_duty: boolean | null; as_of: string; projects: ProjectRow[] }
@@ -84,15 +87,18 @@ function normObservation(raw: unknown): Observation | null {
     age_seconds: age,
     freshness: oneOf(o.freshness, ['fresh', 'stale', 'unavailable'] as const, 'unavailable'),
     evidence: oneOf(o.evidence, EVIDENCE, 'unavailable'),
+    state_since: str(o.state_since, 60) || null,
+    last_progress_at: str(o.last_progress_at, 60) || null,
+    unchanged_since: str(o.unchanged_since, 60) || null,
   }
 }
 
-/** A session document we can trust, or null. Unknown fields are ignored; intent is forced truthful. */
+/** A monitoring-only session document, or null on an intent/authorization contradiction. */
 export function normSession(raw: unknown): FocusSession | null {
   const o = rec(raw)
   const session_id = str(o?.session_id, 80)
   const revision = typeof o?.revision === 'number' && Number.isInteger(o.revision) && o.revision > 0 ? o.revision : 0
-  if (!o || !session_id || !revision) return null
+  if (!o || !session_id || !revision || o.intent !== 'monitoring_only' || o.action_authorized !== false) return null
   return {
     session_id,
     revision,
@@ -214,7 +220,7 @@ export function readSessionView(reply: FocusReply): SessionView | null {
   const body = rec(reply.body)
   const session = normSession(body?.session)
   const monitoring = normMonitoring(body?.monitoring)
-  return session && monitoring ? { session, monitoring, etag: reply.etag } : null
+  return session && monitoring && reply.etag === `"${session.revision}"` ? { session, monitoring, etag: reply.etag } : null
 }
 
 export const isUnavailable = (reply: FocusReply) => reply.status === 0 || reply.status >= 500
@@ -271,8 +277,39 @@ export function projectLine(project: ProjectRow): string {
     case 'off_duty': return 'off duty — saved observations are historical'
     case 'unavailable': return 'no usable observation'
     case 'stale': return 'stale observation'
-    case 'fresh': return evidenceLine(project.observations.find((o) => o.freshness === 'fresh')?.evidence ?? 'unavailable')
+    case 'fresh': {
+      const fresh = project.observations.filter(o => o.freshness === 'fresh')
+      return evidenceLine(['attention', 'progress', 'unchanged'].find(e => fresh.some(o => o.evidence === e)) as Evidence ?? 'unavailable')
+    }
   }
+}
+
+export type ProjectChoice = { mention: string; project_id?: string }
+export const savedChoices = (projects: SessionMention[]): ProjectChoice[] => projects.map(p =>
+  p.resolution === 'resolved' && p.project_id ? { mention: p.mention, project_id: p.project_id } : { mention: p.mention })
+export function toggleChoice(choices: ProjectChoice[], project: FocusProject): ProjectChoice[] {
+  return choices.some(p => p.project_id === project.project_id)
+    ? choices.filter(p => p.project_id !== project.project_id)
+    : [...choices, { mention: project.name, project_id: project.project_id }]
+}
+export function newSessionId(source: Pick<Crypto, 'randomUUID' | 'getRandomValues'> | undefined): string | null {
+  if (typeof source?.randomUUID === 'function') return source.randomUUID()
+  if (typeof source?.getRandomValues !== 'function') return null
+  const b = source.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6]! & 15) | 64; b[8] = (b[8]! & 63) | 128
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`
+}
+
+/** A failed remembered read must never become first-use/create. */
+export async function reconnect(f: FetchLike, saved: string): Promise<SessionView | 'empty' | 'unavailable'> {
+  if (saved) return readSessionView(await getSession(f, saved)) ?? 'unavailable'
+  const list = await listSessions(f)
+  if (list.status !== 200 || !Array.isArray(rec(list.body)?.sessions)) return 'unavailable'
+  const sessions = normSessionList(list.body)
+  if (sessions.length !== (rec(list.body)!.sessions as unknown[]).length) return 'unavailable'
+  const live = findLiveSession(sessions)
+  return live ? readSessionView(await getSession(f, live.session_id)) ?? 'unavailable' : 'empty'
 }
 
 /** The surface selector: main.tsx renders this surface only for ?surface=wingman. */

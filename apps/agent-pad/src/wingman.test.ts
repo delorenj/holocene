@@ -22,6 +22,8 @@ import {
   readSessionView,
   saveAck,
   surfaceFromSearch,
+  type ProjectChoice,
+  savedChoices, toggleChoice, reconnect, newSessionId,
   SESSION_PREF,
   FOCUS_URL,
 } from './wingman.ts'
@@ -221,4 +223,52 @@ test('the surface selector only matches ?surface=wingman, and the persistence ke
   assert.equal(surfaceFromSearch(''), null)
   assert.equal(surfaceFromSearch('?surface=pad'), null)
   assert.equal(SESSION_PREF, 'wingman.session_id')
+})
+
+test('replacement retains unresolved/ambiguous mentions in saved order without needing registry', () => {
+  const choices = savedChoices([
+    { mention: 'unclear', project_id: null, resolution: 'ambiguous' },
+    { mention: 'B', project_id: 'b', resolution: 'resolved' },
+    { mention: 'missing', project_id: null, resolution: 'unresolved' },
+    { mention: 'A', project_id: 'a', resolution: 'resolved' },
+  ])
+  assert.deepEqual(choices, [{ mention: 'unclear' }, { mention: 'B', project_id: 'b' }, { mention: 'missing' }, { mention: 'A', project_id: 'a' }])
+  let picks: ProjectChoice[] = []
+  picks = toggleChoice(picks, { project_id: 'b', name: 'B' })
+  picks = toggleChoice(picks, { project_id: 'a', name: 'A' })
+  assert.deepEqual(picks.map(p => p.project_id), ['b', 'a'])
+  picks = toggleChoice(picks, { project_id: 'b', name: 'B' })
+  picks = toggleChoice(picks, { project_id: 'b', name: 'B' })
+  assert.deepEqual(picks.map(p => p.project_id), ['a', 'b'])
+})
+
+test('remembered session outage never falls through to list/create or pretends first use', async () => {
+  const { fetcher, calls } = stubFetch('down')
+  assert.equal(await reconnect(fetcher, ID), 'unavailable')
+  assert.equal(calls.length, 1); assert.equal(calls[0].url, FOCUS_URL + '/sessions/' + ID)
+  assert.equal(await reconnect(fetcher, ''), 'unavailable')
+  const empty = stubFetch({ status: 200, body: { sessions: [] } })
+  assert.equal(await reconnect(empty.fetcher, ''), 'empty')
+})
+
+test('contradictory intent and missing/mismatched ETag are refused, never coerced', () => {
+  assert.equal(normSession({ ...SESSION, action_authorized: true }), null)
+  assert.equal(normSession({ ...SESSION, intent: 'hands' }), null)
+  for (const etag of [null, '"2"', 'unquoted']) assert.equal(readSessionView({ status: 200, body: { session: SESSION, monitoring: MONITORING }, etag }), null)
+})
+
+test('attention outranks progress across tabs; contract stall timestamps are retained', () => {
+  const m = normMonitoring({ status: 'fresh', projects: [{ mention: 'H', resolution: 'resolved', status: 'fresh', observations: [
+    { state: 'working', reason: 'screen changed', evidence: 'progress', freshness: 'fresh', state_since: 's', last_progress_at: 'p', unchanged_since: 'u' },
+    { state: 'decision', reason: 'needs choice', evidence: 'attention', freshness: 'fresh' },
+  ] }] })!
+  assert.equal(projectLine(m.projects[0]), 'wants your attention')
+  assert.equal(m.projects[0].observations[0].last_progress_at, 'p')
+  assert.equal(m.projects[0].observations[0].unchanged_since, 'u')
+  assert.equal(m.projects[0].observations[0].state_since, 's')
+})
+
+test('UUID fallback feature detects crypto rather than crashing or guessing an id', () => {
+  assert.equal(newSessionId(undefined), null)
+  assert.match(newSessionId({ getRandomValues: (b: Uint8Array) => b.fill(1) } as any)!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
 })

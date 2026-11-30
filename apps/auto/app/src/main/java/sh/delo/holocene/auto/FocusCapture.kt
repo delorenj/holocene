@@ -36,6 +36,7 @@ object FocusCapturePolicy {
 class FocusCapture(
     private val context: Context,
     private val speech: SpeechHost,
+    private val onState: (String) -> Unit = {},
     private val onText: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -50,12 +51,13 @@ class FocusCapture(
      * provider) and nothing is delivered.
      */
     fun start(): Boolean {
-        if (!FocusCapturePolicy.mayStart(speech.arbiter.mic, active)) return false
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
+        if (!FocusCapturePolicy.mayStart(speech.arbiter.mic, active)) { onState("Capture refused: microphone busy."); return false }
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) { onState("Speech recognition unavailable; type your focus."); return false }
         val engine = try {
             SpeechRecognizer.createSpeechRecognizer(context)
         } catch (e: Exception) {
             Log.w(TAG, "recognizer unavailable: ${e.javaClass.simpleName}")
+            onState("Speech recognition unavailable; type your focus.")
             return false
         }
         recognizer = engine
@@ -76,6 +78,7 @@ class FocusCapture(
         val engine = recognizer ?: return
         recognizer = null
         token++
+        onState("Capture cancelled; nothing delivered.")
         Log.i(TAG, "capture cancelled: $reason")
         try { engine.cancel() } catch (e: Exception) { Log.i(TAG, "recognizer cancel: ${e.javaClass.simpleName}") }
         engine.destroy()
@@ -93,7 +96,7 @@ class FocusCapture(
         try {
             engine.setRecognitionListener(object : RecognitionListener {
                 private fun live() = recognizer === engine && token == mine
-                override fun onReadyForSpeech(params: Bundle?) { if (live()) Log.i(TAG, "capture listening") }
+                override fun onReadyForSpeech(params: Bundle?) { if (live()) onState("Listening…") }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
@@ -132,7 +135,7 @@ class FocusCapture(
         try { engine.stopListening() } catch (e: Exception) { Log.i(TAG, "recognizer stop: ${e.javaClass.simpleName}") }
         engine.destroy()
         releaseQueue()
-        if (text != null) onText(text)
+        if (text != null) onText(text) else onState("Capture unavailable or no speech heard; type your focus or record again.")
     }
 
     private companion object {

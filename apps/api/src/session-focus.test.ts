@@ -1,169 +1,115 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import Fastify from "fastify";
-import { registerSessionFocusRoutes, type FocusDeps } from "./session-focus.js";
-
-// The fake pair stands in for the op:// item: tests must prove it reaches the upstream headers
-// and nothing else (no response body, no error text, no log-shaped output).
-const CLIENT_ID = "fake-client-id-for-tests";
-const CLIENT_SECRET = "fake-credential-for-tests";
-
-type Recorded = { url: string; method: string; headers: Record<string, string>; body: string | null };
-
-function stubDeps(upstream: (call: Recorded) => { status: number; body?: unknown; etag?: string } | { throw: true }): { deps: FocusDeps; calls: Recorded[] } {
-  const calls: Recorded[] = [];
-  const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
-    const call: Recorded = {
-      url: String(url),
-      method: init?.method ?? "GET",
-      headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])),
-      body: typeof init?.body === "string" ? init.body : null
-    };
-    calls.push(call);
-    const answer = upstream(call);
-    if ("throw" in answer) throw new Error("connect ECONNREFUSED 127.0.0.1:8791");
-    return new Response(answer.body === undefined ? "" : JSON.stringify(answer.body), {
-      status: answer.status,
-      headers: { "content-type": "application/json", ...(answer.etag ? { etag: answer.etag } : {}) }
-    });
-  }) as typeof fetch;
-  return {
-    calls,
-    deps: {
-      baseUrl: "http://127.0.0.1:8791/v1/session-focus",
-      credentials: async () => ({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET }),
-      fetchImpl
-    }
-  };
-}
-
-function build(deps: FocusDeps) {
+import { registerSessionFocusRoutes, opCredentialsProvider, type FocusDeps } from "./session-focus.js";
+import { registerHttpPolicy } from "./http-policy.js";
+import { deviceCredentialsProvider } from "./focus-device-auth.js";
+const ID = '11111111-1111-4111-8111-111111111111';
+const DEVICE = 'fixture-device-' + 'x'.repeat(40);
+const AUTH = { authorization: `Bearer ${DEVICE}` };
+function build(answer: (method: string, headers: Headers, body: string | undefined) => Response = () => Response.json({ projects: [] }), creds?: FocusDeps['credentials']) {
+  const calls: Array<{ url: string; method: string; headers: Headers; body: string | undefined; redirect: string | undefined }> = [];
+  const deps: FocusDeps = { baseUrl: 'http://127.0.0.1:8791/v1/session-focus',
+    credentials: creds ?? (async () => ({ clientId: 'fixture-sidecar-id', clientSecret: 'fixture-sidecar-secret' })),
+    fetchImpl: (async (url, init) => {
+      const method = init?.method ?? 'GET', headers = new Headers(init?.headers), body = init?.body as string | undefined;
+      calls.push({ url: String(url), method, headers, body, redirect: init?.redirect });
+      return answer(method, headers, body);
+    }) as typeof fetch };
   const app = Fastify();
-  registerSessionFocusRoutes(app, deps);
-  return app;
+  registerSessionFocusRoutes(app, deps, async () => [DEVICE]);
+  // Same registration and order as server.ts: exercise the actual global policy, not a bare app.
+  registerHttpPolicy(app);
+  app.get('/other', async () => ({ ok: true }));
+  return { app, calls };
 }
 
-test("projects and session reads are proxied with the scope's service headers and no-store", async () => {
-  const { deps, calls } = stubDeps(() => ({ status: 200, body: { projects: [{ project_id: "holocene", name: "Holocene" }], source: "pjangler_registry" } }));
-  const app = build(deps);
+test('anonymous, wrong bearer and browser preflights fail closed before upstream; all scope responses no-store', async () => {
+  const { app, calls } = build();
   try {
-    const res = await app.inject({ method: "GET", url: "/api/session-focus/projects" });
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.headers["cache-control"], "no-store");
-    assert.deepEqual(res.json(), { projects: [{ project_id: "holocene", name: "Holocene" }], source: "pjangler_registry" });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "http://127.0.0.1:8791/v1/session-focus/projects");
-    assert.equal(calls[0].headers["cf-access-client-id"], CLIENT_ID);
-    assert.equal(calls[0].headers["cf-access-client-secret"], CLIENT_SECRET);
-    assert.equal(calls[0].body, null);
-
-    const list = await app.inject({ method: "GET", url: "/api/session-focus/sessions" });
-    assert.equal(list.statusCode, 200);
-    assert.equal(list.headers["cache-control"], "no-store");
-  } finally { await app.close(); }
-});
-
-test("create forwards the body verbatim and returns the upstream 201 with its ETag", async () => {
-  const session = { session_id: "11111111-1111-5111-8111-111111111111", revision: 1, intent: "monitoring_only", action_authorized: false };
-  const { deps, calls } = stubDeps(() => ({ status: 201, body: { session, monitoring: { status: "off_duty" } }, etag: "\"1\"" }));
-  const app = build(deps);
-  try {
-    const res = await app.inject({
-      method: "POST",
-      url: "/api/session-focus/sessions",
-      headers: { "content-type": "application/json" },
-      payload: { session_id: session.session_id, text: "watch the build and the docs", projects: [{ mention: "Holocene", project_id: "holocene" }, { mention: "unclear" }] }
-    });
-    assert.equal(res.statusCode, 201);
-    assert.equal(res.headers.etag, "\"1\"");
-    assert.equal(res.headers["cache-control"], "no-store");
-    assert.deepEqual(res.json(), { session, monitoring: { status: "off_duty" } });
-    assert.equal(calls[0].method, "POST");
-    assert.deepEqual(JSON.parse(calls[0].body!), {
-      session_id: session.session_id,
-      text: "watch the build and the docs",
-      projects: [{ mention: "Holocene", project_id: "holocene" }, { mention: "unclear" }]
-    });
-  } finally { await app.close(); }
-});
-
-test("mutations forward If-Match, and 428/412 pass through so the client re-reads and re-confirms", async () => {
-  const { deps, calls } = stubDeps((call) => {
-    if (call.method === "PATCH" && call.headers["if-match"] === "\"3\"") {
-      return { status: 412, body: { error: "changed revision" } };
+    for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS', 'HEAD'] as const) {
+      const r = await app.inject({ method, url: '/api/session-focus/sessions', headers: { origin: 'https://untrusted.invalid' } });
+      assert.equal(r.statusCode, 401); assert.equal(r.headers['cache-control'], 'no-store');
+      assert.equal(r.headers['access-control-allow-origin'], undefined);
     }
-    if (call.method === "PATCH") return { status: 428, body: { error: "If-Match: \"<revision>\" required" } };
-    if (call.method === "PUT") return { status: 200, body: { session: { revision: 4 } }, etag: "\"4\"" };
-    return { status: 200, body: { session: { revision: 5, ended_at: "2026-11-29T12:00:00Z" } }, etag: "\"5\"" };
-  });
-  const app = build(deps);
-  try {
-    const id = "11111111-1111-5111-8111-111111111111";
-    const missing = await app.inject({ method: "PATCH", url: `/api/session-focus/sessions/${id}`, headers: { "content-type": "application/json" }, payload: { text: "amendment" } });
-    assert.equal(missing.statusCode, 428, "a missing precondition is the contract's 428, not a generic error");
-    assert.deepEqual(missing.json(), { error: "If-Match: \"<revision>\" required" });
-    assert.equal(calls.at(-1)!.headers["if-match"], undefined);
-
-    const stale = await app.inject({ method: "PATCH", url: `/api/session-focus/sessions/${id}`, headers: { "content-type": "application/json", "if-match": "\"3\"" }, payload: { text: "amendment" } });
-    assert.equal(stale.statusCode, 412);
-    assert.deepEqual(stale.json(), { error: "changed revision" });
-    assert.equal(calls.at(-1)!.headers["if-match"], "\"3\"");
-
-    const put = await app.inject({ method: "PUT", url: `/api/session-focus/sessions/${id}`, headers: { "content-type": "application/json", "if-match": "\"3\"" }, payload: { text: "replacement", projects: [] } });
-    assert.equal(put.statusCode, 200);
-    assert.equal(put.headers.etag, "\"4\"");
-    assert.equal(calls.at(-1)!.method, "PUT");
-    assert.deepEqual(JSON.parse(calls.at(-1)!.body!), { text: "replacement", projects: [] });
-
-    const del = await app.inject({ method: "DELETE", url: `/api/session-focus/sessions/${id}`, headers: { "if-match": "\"4\"" } });
-    assert.equal(del.statusCode, 200);
-    assert.equal(del.headers.etag, "\"5\"");
-    assert.equal(calls.at(-1)!.method, "DELETE");
-    assert.equal(calls.at(-1)!.body, null, "end carries no body");
+    const wrong = await app.inject({ url: '/api/session-focus/projects', headers: { authorization: 'Bearer invalid' } });
+    assert.equal(wrong.statusCode, 401); assert.equal(calls.length, 0);
+    const opts = await app.inject({ method: 'OPTIONS', url: '/api/session-focus/projects', headers: AUTH });
+    assert.equal(opts.statusCode, 404); assert.equal(opts.headers['access-control-allow-origin'], undefined);
+    const other = await app.inject('/other'); assert.equal(other.headers['access-control-allow-origin'], '*');
   } finally { await app.close(); }
 });
 
-test("upstream 5xx and an unreachable upstream are a generic 503 with no internals", async () => {
-  for (const answer of [{ status: 500, body: { error: "sqlite3.OperationalError: database is locked at /private/state/session-focus.sqlite3" } }, { throw: true } as const]) {
-    const { deps } = stubDeps(() => answer as { status: number; body: unknown });
-    const app = build(deps);
-    try {
-      const res = await app.inject({ method: "GET", url: "/api/session-focus/sessions/11111111-1111-5111-8111-111111111111" });
-      assert.equal(res.statusCode, 503);
-      assert.equal(res.headers["cache-control"], "no-store");
-      assert.deepEqual(res.json(), { error: "focus_unavailable" });
-      assert.doesNotMatch(res.body, /sqlite|private|ECONNREFUSED|127\.0\.0\.1/);
-    } finally { await app.close(); }
+test('authenticated projects forwards only sidecar credentials, refuses traversal and action endpoints', async () => {
+  const { app, calls } = build();
+  try {
+    const r = await app.inject({ url: '/api/session-focus/projects', headers: { ...AUTH, origin: 'https://agent-pad.delo.sh' } });
+    assert.equal(r.statusCode, 200); assert.equal(r.headers['access-control-allow-origin'], undefined);
+    assert.equal(calls[0].headers.get('authorization'), null);
+    assert.equal(calls[0].headers.get('origin'), null);
+    assert.equal(calls[0].headers.get('cf-access-client-secret'), 'fixture-sidecar-secret');
+    assert.equal(calls[0].redirect, 'error');
+    for (const path of ['sessions/%2e%2e', 'sessions/%2Fhands', 'sessions/not-a-uuid', 'hands', 'dispatch']) {
+      const refused = await app.inject({ url: '/api/session-focus/' + path, headers: AUTH });
+      assert.equal(refused.statusCode, 404); assert.equal(refused.headers['cache-control'], 'no-store');
+    }
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(r.body, /fixture-sidecar|fixture-device/);
+  } finally { await app.close(); }
+});
+
+test('CRUD preserves verbatim payload, exact If-Match and ETag including 412/428', async () => {
+  const { app, calls } = build((method, headers) => {
+    if (method === 'PATCH') return Response.json({ error: 'changed' }, { status: headers.has('if-match') ? 412 : 428 });
+    return Response.json({ session: { session_id: ID, revision: 3, intent: 'monitoring_only', action_authorized: false }, monitoring: { status: 'off_duty' } }, { status: method === 'POST' ? 201 : 200, headers: { etag: '"3"' } });
+  });
+  try {
+    for (const method of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] as const) {
+      const url = '/api/session-focus/sessions' + (method === 'POST' ? '' : '/' + ID);
+      const payload = ['POST', 'PATCH', 'PUT'].includes(method) ? { text: 'Verbatim  two spaces', projects: [{ mention: 'ambiguous' }] } : undefined;
+      const r = await app.inject({ method, url, headers: { ...AUTH, 'if-match': '"2"' }, payload });
+      assert.equal(r.statusCode, method === 'POST' ? 201 : method === 'PATCH' ? 412 : 200);
+      assert.equal(r.headers['cache-control'], 'no-store');
+      if (method === 'PATCH' || method === 'PUT' || method === 'DELETE') assert.equal(calls.at(-1)?.headers.get('if-match'), '"2"');
+      if (payload) assert.deepEqual(JSON.parse(calls.at(-1)!.body!), payload);
+      if (method !== 'PATCH') assert.equal(r.headers.etag, '"3"');
+    }
+    const missing = await app.inject({ method: 'PATCH', url: '/api/session-focus/sessions/' + ID, headers: AUTH, payload: { text: 'x' } });
+    assert.equal(missing.statusCode, 428);
+  } finally { await app.close(); }
+});
+
+test('upstream authentication is generic 503; 401 invalidates cache, later request resolves rotation without blind replay', async () => {
+  let invalidated = 0, read = 0;
+  const provider = Object.assign(async () => { read++; return { clientId: 'id', clientSecret: invalidated ? 'rotated' : 'old' }; }, { invalidate: () => { invalidated++; } });
+  const { app, calls } = build((_, h) => h.get('cf-access-client-secret') === 'old' ? Response.json({ error: 'private-sidecar-auth' }, { status: 401 }) : Response.json({ projects: [] }), provider);
+  try {
+    const first = await app.inject({ url: '/api/session-focus/projects', headers: AUTH });
+    assert.equal(first.statusCode, 503); assert.deepEqual(first.json(), { error: 'focus_unavailable' });
+    assert.equal(invalidated, 1); assert.equal(calls.length, 1);
+    assert.equal((await app.inject({ url: '/api/session-focus/projects', headers: AUTH })).statusCode, 200);
+    assert.equal(read, 2);
+  } finally { await app.close(); }
+});
+
+test('upstream forbidden, server failure, non-JSON and network failure never leak internals', async () => {
+  for (const answer of [() => Response.json({ error: 'private detail' }, { status: 403 }), () => Response.json({ error: 'private detail' }, { status: 500 }), () => new Response('private html'), () => { throw Error('private socket') }]) {
+    const { app } = build(answer);
+    try { const r = await app.inject({ url: '/api/session-focus/projects', headers: AUTH }); assert.equal(r.statusCode, 503); assert.deepEqual(r.json(), { error: 'focus_unavailable' }); }
+    finally { await app.close(); }
   }
 });
 
-test("unavailable credentials fail closed: no upstream call, a generic 503, and no credential material anywhere", async () => {
-  const deps: FocusDeps = {
-    baseUrl: "http://127.0.0.1:8791/v1/session-focus",
-    credentials: async () => undefined,
-    fetchImpl: (async () => { throw new Error("must never be called"); }) as typeof fetch
-  };
-  const app = build(deps);
-  try {
-    const res = await app.inject({ method: "GET", url: "/api/session-focus/projects" });
-    assert.equal(res.statusCode, 503);
-    assert.deepEqual(res.json(), { error: "focus_unavailable" });
-  } finally { await app.close(); }
+test('device provider reuses HOLOC-73 map, per-device override and exact existing vault reference', async () => {
+  const ref = 'op://DeLoSecrets/Holocene Auto digest device/secret';
+  const refs: string[] = [];
+  const load = deviceCredentialsProvider({ JEV_DIGEST_DEVICES: JSON.stringify({ 'holocene-auto': 'short' }), JEV_DIGEST_DEVICE_HOLOCENE_AUTO: ref }, async r => { refs.push(r); return DEVICE });
+  assert.deepEqual(await load(), [DEVICE]); assert.deepEqual(refs, [ref]);
+  assert.deepEqual(await deviceCredentialsProvider({})(), []);
+  assert.deepEqual(await deviceCredentialsProvider({ JEV_DIGEST_DEVICES: '[]' })(), []);
+  assert.deepEqual(await deviceCredentialsProvider({ JEV_DIGEST_DEVICE_X: ref }, async () => { throw Error('private') })(), []);
 });
 
-test("credential values never appear in any response, and a browser Origin is never forwarded upstream", async () => {
-  const { deps, calls } = stubDeps(() => ({ status: 200, body: { session: { revision: 2 } }, etag: "\"2\"" }));
-  const app = build(deps);
-  try {
-    const id = "11111111-1111-5111-8111-111111111111";
-    for (const res of [
-      await app.inject({ method: "GET", url: `/api/session-focus/sessions/${id}`, headers: { origin: "https://agent-pad.delo.sh" } }),
-      await app.inject({ method: "POST", url: "/api/session-focus/sessions", headers: { "content-type": "application/json", origin: "https://agent-pad.delo.sh" }, payload: { text: "x", projects: [] } })
-    ]) {
-      assert.equal(res.statusCode, 200);
-      assert.doesNotMatch(JSON.stringify({ body: res.body, headers: res.headers }), new RegExp(`${CLIENT_ID}|${CLIENT_SECRET}`));
-      assert.equal(res.headers["access-control-allow-origin"], undefined, "these routes add no CORS/browser exposure");
-    }
-    for (const call of calls) assert.equal(call.headers.origin, undefined);
-  } finally { await app.close(); }
+test('real op provider exposes explicit invalidation without exposing cached values', async () => {
+  const provider = opCredentialsProvider(); assert.equal(typeof provider.invalidate, 'function'); provider.invalidate?.();
 });

@@ -176,6 +176,19 @@ class AgentPadHost(
     private var digestFocused = false
     private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
+    private val focusClient = SessionFocusClient.production()
+    private val focusWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val focusBridge = SessionFocusBridge(
+        fetch = focusClient::request, cancel = focusClient::cancel,
+        trusted = { nonce -> nonce == digestPageNonce && surface == AgentPadPolicy.SURFACE_WINGMAN && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl) },
+        worker = { task -> focusWorker.execute(task) }, ui = { task -> activity.runOnUiThread(task) },
+        show = { id, answer ->
+            val envelope = org.json.JSONObject().put("status", answer?.status ?: 0).put("etag", answer?.etag)
+            val body = try { org.json.JSONObject(answer?.body ?: "{}") } catch (_: Exception) { org.json.JSONObject() }
+            envelope.put("body", body)
+            js("window.__hnFocusReply&&window.__hnFocusReply(${org.json.JSONObject.quote(id)},$envelope)")
+        }
+    )
     private val digestBridge = PadDigestBridge(
         fetch = { path -> digestClient.get(path)?.let { o ->
             PadDigestPayload(o.optString("agentId"), o.optString("status"), o.optString("sourceSessionId"),
@@ -232,7 +245,10 @@ class AgentPadHost(
      * overlap. Its transcript goes to window.__hnWingmanCapture as editable text; a refusal or cancel
      * delivers nothing and the surface's typed fallback serves.
      */
-    private val capture = FocusCapture(activity.applicationContext, speech) { text ->
+    private fun focusCaptureState(message: String) {
+        js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)})")
+    }
+    private val capture = FocusCapture(activity.applicationContext, speech, ::focusCaptureState) { text ->
         js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
     }
 
@@ -293,6 +309,7 @@ class AgentPadHost(
 
     fun teardown() {
         visible = false
+        focusBridge.interrupt()
         focusPending = false
         capture.cancel("teardown")
         digestPageNonce = java.util.UUID.randomUUID().toString()
@@ -335,6 +352,7 @@ class AgentPadHost(
     fun onPause() {
         val view = web ?: return
         visible = false
+        focusBridge.interrupt()
         capture.cancel("pause")
         digestBridge.interrupt()
         speech.stopSummary()
@@ -348,7 +366,7 @@ class AgentPadHost(
         view.onPause()
     }
 
-    fun destroy() { teardown(); digestWorker.shutdownNow() }
+    fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
 
     fun goBack(): Boolean {
         val view = web ?: return false
@@ -367,7 +385,8 @@ class AgentPadHost(
             // Only the capture that asked (page still on screen) may start; a stale grant is dropped.
             val wanted = focusPending
             focusPending = false
-            if (ok && wanted && web != null) capture.start()
+            if (ok && wanted && web != null && !driving && surface == AgentPadPolicy.SURFACE_WINGMAN && AgentPadPolicy.isPadUrl(web?.url, devUrl)) capture.start()
+            else if (wanted) focusCaptureState("Capture permission denied or page no longer available.")
             return
         }
         if (requestCode == REQUEST_NATIVE_MIC) {
@@ -414,6 +433,7 @@ class AgentPadHost(
 
     /** Drive the page's own selection / record controls (steering wheel, rotary). The page stays the source of truth. */
     fun control(action: DriveAction, via: String) {
+        if (surface == AgentPadPolicy.SURFACE_WINGMAN) return
         js("window.__hnControl&&window.__hnControl({action:'${action.js}',via:'$via'})")
     }
 
@@ -480,7 +500,10 @@ class AgentPadHost(
          */
         @JavascriptInterface fun captureFocus() {
             activity.runOnUiThread {
-                if (web == null || capture.active) return@runOnUiThread
+                if (web == null || !visible || surface != AgentPadPolicy.SURFACE_WINGMAN || driving || !AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                    focusCaptureState("Capture refused while hidden or host restricted."); return@runOnUiThread
+                }
+                if (capture.active) { focusCaptureState("Capture already listening."); return@runOnUiThread }
                 digestBridge.interrupt()
                 speech.stopSummary()
                 if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -556,6 +579,10 @@ class AgentPadHost(
 
         @JavascriptInterface fun setPref(key: String, value: String): Boolean = prefs.set(key, value)
 
+        @JavascriptInterface fun focusRequest(id: String, method: String, path: String, body: String, etag: String, nonce: String) {
+            activity.runOnUiThread { focusBridge.request(id, method, path, body.ifBlank { null }, etag.ifBlank { null }, nonce) }
+        }
+
         /** All private reads use the same origin/generation boundary exercised by PadDigestBridgeTest. */
         @JavascriptInterface fun selectDigest(agent: String, nonce: String) {
             activity.runOnUiThread { if (trustedPage(nonce)) { digestFocused = true; digestBridge.select(agent, nonce) } }
@@ -622,6 +649,7 @@ class AgentPadHost(
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 digestFocused = false
+                focusBridge.interrupt()
                 digestPageNonce = java.util.UUID.randomUUID().toString()
                 digestBridge.interrupt()
                 speech.stopSummary()

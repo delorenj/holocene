@@ -1,347 +1,179 @@
-// The Wingman surface's thin DOM wiring (?surface=wingman). All parsing, wording and wire
-// semantics live in wingman.ts (tested); this component only renders state and forwards explicit
-// operator clicks. Opening the surface sends nothing: the boot path is GETs only.
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { durableGet, durableSet } from './durable'
+import { focusTransport } from './focus-transport'
 import {
-  type FocusProject,
-  type SessionView,
-  type WatchStatus,
-  REFRESH_MS,
-  SESSION_PREF,
-  amendSession,
-  createBody,
-  createSession,
-  endSession,
-  findLiveSession,
-  getProjects,
-  getSession,
-  isUnavailable,
-  listSessions,
-  monitoringLine,
-  mutationOutcome,
-  nativeCapture,
-  normProjects,
-  normSessionList,
-  projectLine,
-  readSessionView,
-  replaceSession,
-  saveAck,
+  type FocusProject, type SessionView, type ProjectChoice,
+  REFRESH_MS, SESSION_PREF, amendSession, createSession, endSession, getProjects, getSession,
+  monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView,
+  replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect,
 } from './wingman'
 
 const bg: React.CSSProperties = { minHeight: '100vh', background: '#0b0f16', color: '#e6e6e6', padding: 24, fontFamily: 'system-ui, sans-serif', fontSize: 20, lineHeight: 1.4 }
 const card: React.CSSProperties = { background: '#141a24', border: '2px solid #2a3140', borderRadius: 16, padding: 20, marginBottom: 16 }
 const btn: React.CSSProperties = { minHeight: 48, padding: '10px 20px', borderRadius: 12, border: 'none', background: '#4f8cff', color: '#fff', fontSize: 20, fontWeight: 700, cursor: 'pointer', marginRight: 12, marginTop: 8 }
-const ghostBtn: React.CSSProperties = { ...btn, background: 'none', border: '2px solid #2a3140', color: '#b8c2d6' }
-const dangerBtn: React.CSSProperties = { ...btn, background: '#e74c3c' }
+const ghost: React.CSSProperties = { ...btn, background: 'none', border: '2px solid #2a3140', color: '#b8c2d6' }
 const area: React.CSSProperties = { width: '100%', minHeight: 140, boxSizing: 'border-box', background: '#0b0f16', color: '#e6e6e6', border: '2px solid #2a3140', borderRadius: 12, padding: 14, fontSize: 20, fontFamily: 'inherit' }
-const quote: React.CSSProperties = { margin: '12px 0', padding: '12px 16px', borderLeft: '4px solid #4f8cff', background: '#0b0f16', borderRadius: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
-const statusLine: React.CSSProperties = { color: '#b8c2d6', minHeight: 28, marginTop: 8 }
-
-type Phase = 'loading' | 'capture' | 'active'
-/** Which lifecycle editor is open; the mutation itself needs a second, explicit confirm click. */
-type Editor = 'amend' | 'replace' | 'end' | null
-
-function safeLs(): Storage | undefined {
-  try { return localStorage } catch { return undefined }
-}
+const quote: React.CSSProperties = { margin: '12px 0', padding: '12px 16px', borderLeft: '4px solid #4f8cff', background: '#0b0f16', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+type Editor = 'amend' | 'replace' | 'end'
+function safeLs(): Storage | undefined { try { return localStorage } catch { return undefined } }
 
 export function WingmanSurface() {
-  const [phase, setPhase] = useState<Phase>('loading')
+  const [transport] = useState(() => focusTransport(window as any, fetch))
+  const f = transport.fetcher
+  const [phase, setPhase] = useState<'loading' | 'unavailable' | 'capture' | 'active'>('loading')
   const [view, setView] = useState<SessionView | null>(null)
   const [projects, setProjects] = useState<FocusProject[]>([])
+  const [choices, setChoices] = useState<ProjectChoice[]>([])
+  const [mention, setMention] = useState('')
   const [note, setNote] = useState('')
-  const [editor, setEditor] = useState<Editor>(null)
   const [draft, setDraft] = useState('')
-  const [picks, setPicks] = useState<Set<string>>(new Set())
-  const [extraMentions, setExtraMentions] = useState<string[]>([])
-  const [mentionDraft, setMentionDraft] = useState('')
+  // Immutable editor snapshot: background reads cannot silently advance the correction's precondition.
+  const [editor, setEditor] = useState<{ kind: Editor; view: SessionView } | null>(null)
   const [busy, setBusy] = useState(false)
-  // The id minted for the create in flight, retained so a retry (and the contract's 409
-  // adopt-the-landed-create path) reuses the same identity instead of minting a second session.
   const pendingId = useRef('')
-  const viewRef = useRef(view)
-  viewRef.current = view
-
+  const viewRef = useRef(view); viewRef.current = view
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false; transport.close() }, [transport])
   const apply = useCallback((v: SessionView) => {
+    if (!alive.current) return
     setView(v)
     durableSet(SESSION_PREF, v.session.session_id, (window as any).HoloceneNative, safeLs())
   }, [])
-
+  const registry = useCallback(async () => {
+    const r = await getProjects(f)
+    if (!alive.current) return
+    setProjects(normProjects(r.body))
+    if (r.status !== 200) setNote('Project registry unavailable; saved priorities are retained. No projects will be guessed.')
+  }, [f])
+  const boot = useCallback(async () => {
+    setPhase('loading')
+    const saved = durableGet(SESSION_PREF, (window as any).HoloceneNative, safeLs())
+    const result = await reconnect(f, saved)
+    if (!alive.current) return
+    if (result === 'unavailable') { setPhase('unavailable'); setNote('Cannot read your saved focus. Retry reconnect; no new session was created.'); return }
+    if (result !== 'empty') { apply(result); setPhase('active'); return }
+    await registry()
+    setPhase('capture')
+  }, [f, apply, registry])
+  useEffect(() => { void boot() }, [boot])
   const refresh = useCallback(async () => {
     const cur = viewRef.current
     if (!cur) return
-    const reply = await getSession(fetch, cur.session.session_id)
-    const next = readSessionView(reply)
-    if (next) { apply(next); return }
-    if (reply.status === 404) setNote('Wingman no longer has this session')
-    else if (isUnavailable(reply)) setNote('Wingman is unavailable; showing the last read')
-  }, [apply])
-
-  // Boot: read-only. The retained session id (native pref) is read first; without one, the
-  // session list is scanned for a live session. Nothing is posted here.
-  useEffect(() => {
-    let cancelled = false
-    const boot = async () => {
-      const saved = durableGet(SESSION_PREF, (window as any).HoloceneNative, safeLs())
-      if (saved) {
-        const v = readSessionView(await getSession(fetch, saved))
-        if (v && !cancelled) { apply(v); setPhase('active'); return }
-      }
-      const listed = normSessionList((await listSessions(fetch)).body)
-      const live = findLiveSession(listed)
-      if (live) {
-        const v = readSessionView(await getSession(fetch, live.session_id))
-        if (v && !cancelled) { apply(v); setPhase('active'); return }
-      }
-      if (cancelled) return
-      setProjects(normProjects((await getProjects(fetch)).body))
-      setPhase('capture')
-    }
-    void boot()
-    return () => { cancelled = true }
-  }, [apply])
-
-  // The native host's spoken capture drives the surface through this hook (its transcription is
-  // readback, editable before save). Feature-detected: a plain browser uses the typed fallback.
-  useEffect(() => {
-    ;(window as any).__hnWingmanCapture = (text: unknown) => {
-      if (typeof text === 'string') setDraft(text)
-    }
-    return () => { delete (window as any).__hnWingmanCapture }
-  }, [])
-
-  // Refresh while visible; stop when the tab is hidden (visibilitychange).
+    const next = readSessionView(await getSession(f, cur.session.session_id))
+    if (next) apply(next)
+    else if (alive.current) setNote('Wingman unavailable or invalid response/ETag; showing the last read')
+  }, [f, apply])
   useEffect(() => {
     if (phase !== 'active') return
-    let t = 0
-    const tick = () => {
-      if (document.visibilityState === 'visible') void refresh()
-      t = window.setTimeout(tick, REFRESH_MS)
-    }
-    const onVis = () => { if (document.visibilityState === 'visible') void refresh() }
-    t = window.setTimeout(tick, REFRESH_MS)
-    document.addEventListener('visibilitychange', onVis)
-    return () => { window.clearTimeout(t); document.removeEventListener('visibilitychange', onVis) }
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, REFRESH_MS)
+    const visible = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', visible)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', visible) }
   }, [phase, refresh])
-
-  const save = async () => {
-    if (!draft.trim() || busy) return
-    setBusy(true)
-    setNote('')
-    try {
-      if (!pendingId.current) pendingId.current = crypto.randomUUID()
-      const id = pendingId.current
-      const picked = projects.filter((p) => picks.has(p.project_id))
-      let reply = await createSession(fetch, createBody(id, draft, picked, extraMentions))
-      if (reply.status === 409) reply = await getSession(fetch, id) // the create landed already; adopt it
-      const v = readSessionView(reply)
-      if (v) {
-        apply(v)
-        pendingId.current = ''
-        setPhase('active')
-        setNote(saveAck(v.monitoring.status))
-        return
-      }
-      setNote(isUnavailable(reply) ? 'Wingman is unavailable; nothing was saved' : `Wingman refused that save (${reply.status})`)
-    } finally {
-      setBusy(false)
+  useEffect(() => {
+    ;(window as any).__hnWingmanCapture = (text: unknown) => {
+      if (typeof text === 'string') { setDraft(text); setNote('Capture ready. Read back and correct before saving; nothing was sent.') }
     }
-  }
-
-  // Amend / replace / end, each confirmed explicitly in the open editor. A conflict (412/428)
-  // re-reads and asks the operator to confirm against the new revision; it never blind-retries.
-  const runMutation = async (kind: Exclude<Editor, null>) => {
-    const cur = viewRef.current
-    if (!cur || !cur.etag || busy) return
-    setBusy(true)
-    setNote('')
-    try {
-      const id = cur.session.session_id
-      const reply =
-        kind === 'amend' ? await amendSession(fetch, id, cur.etag, draft)
-        : kind === 'replace'
-          ? await replaceSession(fetch, id, cur.etag, {
-              text: draft,
-              projects: [...projects.filter((p) => picks.has(p.project_id)).map((p) => ({ mention: p.name, project_id: p.project_id })),
-                ...extraMentions.map((mention) => ({ mention }))],
-            })
-          : await endSession(fetch, id, cur.etag)
-      const outcome = mutationOutcome(reply)
-      if (outcome === 'done') {
-        const v = readSessionView(reply)
-        if (v) {
-          apply(v)
-          setEditor(null)
-          setNote(kind === 'end' ? 'focus ended; its history is kept' : saveAck(v.monitoring.status))
-          return
-        }
-      }
-      if (outcome === 'conflict') {
-        await refresh()
-        setEditor(null)
-        setNote('the session changed meanwhile; re-read the new revision and confirm again')
-        return
-      }
-      if (outcome === 'ended') {
-        await refresh()
-        setEditor(null)
-        setNote('this focus has already ended; history is kept')
-        return
-      }
-      setNote(outcome === 'unavailable' ? 'Wingman is unavailable; nothing was changed' : `Wingman refused that change (${reply.status})`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const startNew = () => {
-    pendingId.current = ''
-    setView(null)
-    setEditor(null)
-    setDraft('')
-    setPicks(new Set())
-    setExtraMentions([])
-    setNote('')
-    void getProjects(fetch).then((r) => setProjects(normProjects(r.body)))
-    setPhase('capture')
-  }
-
-  const togglePick = (id: string) =>
-    setPicks((cur) => {
-      const next = new Set(cur)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-
-  const projectPicker = (
-    <div style={{ marginTop: 12 }}>
-      <div style={{ color: '#b8c2d6', marginBottom: 8 }}>Projects (explicit picks only — unresolved mentions stay in your text):</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {projects.map((p) => (
-          <button key={p.project_id} type="button" onClick={() => togglePick(p.project_id)}
-            style={{ ...ghostBtn, marginTop: 0, marginRight: 0, ...(picks.has(p.project_id) ? { background: '#4f8cff', color: '#fff', borderColor: '#4f8cff' } : {}) }}>
-            {p.name}
-          </button>
-        ))}
-        {!projects.length && <span style={{ color: '#b8c2d6' }}>no project list (Wingman unavailable)</span>}
-      </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <input value={mentionDraft} onChange={(e) => setMentionDraft(e.target.value)} placeholder="add an unresolved mention"
-          style={{ ...area, minHeight: 0, flex: 1, padding: 10 }} />
-        <button type="button" style={ghostBtn} onClick={() => {
-          const m = mentionDraft.trim()
-          if (m && !extraMentions.includes(m)) setExtraMentions((cur) => [...cur, m])
-          setMentionDraft('')
-        }}>add</button>
-      </div>
-      {extraMentions.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-          {extraMentions.map((m) => (
-            <button key={m} type="button" title="tap to remove" onClick={() => setExtraMentions((cur) => cur.filter((x) => x !== m))}
-              style={{ ...ghostBtn, marginTop: 0, marginRight: 0, borderStyle: 'dashed' }}>
-              {m} (unresolved)
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-
-  if (phase === 'loading') return <div style={bg}><p style={statusLine}>reading focus…</p></div>
-
-  if (phase === 'capture') {
+    ;(window as any).__hnFocusCaptureState = (state: string) => setNote(state)
+    return () => { delete (window as any).__hnWingmanCapture; delete (window as any).__hnFocusCaptureState }
+  }, [])
+  const record = () => {
     const capture = nativeCapture()
-    return (
-      <div style={bg}>
-        <h1 style={{ fontSize: 32 }}>Session focus</h1>
-        <p style={{ color: '#b8c2d6' }}>Monitoring intent only. Your words are stored verbatim — nothing here sends, dispatches or schedules work.</p>
-        <div style={card}>
-          {capture
-            ? <button type="button" style={btn} onClick={() => { try { capture.captureFocus?.() } catch { /* host bridge error */ } }}>Record</button>
-            : <p style={{ color: '#b8c2d6' }}>Type your focus below (spoken capture needs the native app).</p>}
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} style={area}
-            placeholder="What should Wingman keep an eye on? Your text is kept verbatim, including names it cannot resolve." />
-          {projectPicker}
-          <div>
-            <button type="button" style={btn} disabled={!draft.trim() || busy} onClick={() => void save()}>Save focus</button>
-          </div>
-          <p style={statusLine}>{note}</p>
-        </div>
-      </div>
-    )
+    if (!capture) { setNote('Spoken capture unavailable; type your focus below.'); return }
+    setNote('Requesting spoken capture…')
+    try { capture.captureFocus?.() } catch { setNote('Capture unavailable; type your focus below.') }
   }
-
-  const session = view!.session
-  const monitoring = view!.monitoring
+  const openEditor = (kind: Editor) => {
+    if (!view) return
+    setEditor({ kind, view })
+    setDraft(kind === 'replace' ? view.session.guidance : '')
+    setChoices(savedChoices(view.session.projects))
+    setNote('')
+    // Reconnect does not fetch the registry; every editor opening does. Saved mentions/order
+    // are independent from that list, so outages/ambiguity cannot silently clear priorities.
+    void registry()
+  }
+  const save = async () => {
+    if (busy || !draft.trim()) return
+    if (!pendingId.current) pendingId.current = newSessionId(globalThis.crypto) ?? ''
+    if (!pendingId.current) { setNote('Secure session identity unavailable; nothing saved.'); return }
+    const id = pendingId.current
+    // Persist BEFORE create. A lost response/cold start must reconnect to this exact identity.
+    durableSet(SESSION_PREF, id, (window as any).HoloceneNative, safeLs())
+    setBusy(true)
+    try {
+      let reply = await createSession(f, { session_id: id, text: draft, projects: choices })
+      if (reply.status === 409 || reply.status === 0 || reply.status >= 500) {
+        const read = await getSession(f, id)
+        if (readSessionView(read)) reply = read
+      }
+      const next = readSessionView(reply)
+      if (next) { apply(next); pendingId.current = ''; setPhase('active'); setNote(saveAck(next.monitoring.status)) }
+      else setNote(`Save not confirmed (${reply.status}); retry uses the same session identity. Invalid or missing ETag also refuses readback.`)
+    } finally { setBusy(false) }
+  }
+  const mutate = async () => {
+    if (!editor || busy) return
+    const { kind, view: frozen } = editor
+    if (!frozen.etag) { setNote('Missing revision; reconnect before correcting.'); return }
+    setBusy(true)
+    try {
+      const id = frozen.session.session_id
+      const reply = kind === 'amend' ? await amendSession(f, id, frozen.etag, draft)
+        : kind === 'replace' ? await replaceSession(f, id, frozen.etag, { text: draft, projects: choices })
+        : await endSession(f, id, frozen.etag)
+      const outcome = mutationOutcome(reply)
+      const next = readSessionView(reply)
+      if (outcome === 'done' && next) {
+        apply(next); setEditor(null); setNote(kind === 'end' ? 'Focus ended; history kept.' : saveAck(next.monitoring.status)); return
+      }
+      if (outcome === 'conflict' || outcome === 'ended') {
+        setEditor(null)
+        await refresh()
+        setNote('Session changed. Re-read the latest revision, reopen the editor and confirm again. Nothing was retried.'); return
+      }
+      setNote(`Change not confirmed (${reply.status}); re-read before retrying. Invalid/missing ETag is not accepted.`)
+    } finally { setBusy(false) }
+  }
+  const picker = <div>
+    <p>Explicit project picks — tap order is priority order. No IDs or dates are inferred from speech.</p>
+    {projects.map(p => <button type="button" key={p.project_id} style={{ ...ghost, background: choices.some(x => x.project_id === p.project_id) ? '#234d88' : 'none' }}
+      onClick={() => setChoices(cur => toggleChoice(cur, p))}>{p.name}</button>)}
+    {!projects.length && <p>Project list unavailable; retained mentions below are unchanged.</p>}
+    <ol>{choices.map((p, i) => <li key={i}>{p.mention}{!p.project_id ? ' (unresolved / needs clarification)' : ''}
+      <button type="button" style={ghost} onClick={() => setChoices(cur => cur.filter((_, n) => n !== i))}>Remove</button></li>)}</ol>
+    <input aria-label="Unresolved project mention" value={mention} onChange={e => setMention(e.target.value)} style={{ ...area, minHeight: 48 }} />
+    <button type="button" style={ghost} onClick={() => { if (mention.trim()) setChoices(cur => [...cur, { mention: mention.trim() }]); setMention('') }}>Add unresolved mention</button>
+  </div>
+  const captureEditor = <><button type="button" style={btn} onClick={record}>Record</button>
+    <textarea aria-label="Focus text" style={area} value={draft} onChange={e => setDraft(e.target.value)} maxLength={8000} /></>
+  if (phase === 'loading') return <div style={bg}>Reading focus…</div>
+  if (phase === 'unavailable') return <div style={bg}><p role="status">{note}</p><button style={btn} onClick={() => void boot()}>Retry reconnect</button></div>
+  if (phase === 'capture') return <div style={bg}><h1>Session focus</h1><p>Monitoring intent only. Nothing here dispatches, sends or schedules work.</p>
+    <div style={card}>{captureEditor}{picker}<button style={btn} disabled={busy || !draft.trim()} onClick={() => void save()}>Save focus</button><p role="status">{note}</p></div></div>
+  const session = view!.session, monitoring = view!.monitoring
   const ended = session.ended_at !== null || monitoring.status === 'ended'
-  return (
-    <div style={bg}>
-      <h1 style={{ fontSize: 32 }}>Session focus</h1>
-      <div style={card}>
-        <div style={{ color: '#b8c2d6' }}>Your focus (verbatim):</div>
-        <blockquote style={quote}>{session.guidance}</blockquote>
-        {session.original_text !== session.guidance && (
-          <>
-            <div style={{ color: '#b8c2d6' }}>Original capture:</div>
-            <blockquote style={{ ...quote, borderLeftColor: '#2a3140' }}>{session.original_text}</blockquote>
-          </>
-        )}
-        <div style={{ color: '#b8c2d6', fontSize: 16 }}>
-          revision {session.revision} · updated {session.updated_at}{session.ended_at ? ` · ended ${session.ended_at}` : ''} · monitoring only, no actions
-        </div>
-      </div>
-      <div style={card}>
-        <div style={{ fontWeight: 700 }}>{monitoringLine(monitoring.status)}</div>
-        <ul style={{ margin: '8px 0', paddingLeft: 20 }}>
-          {monitoring.projects.map((p, i) => (
-            <li key={`${p.mention}-${i}`}>
-              <strong>{p.mention}</strong> — {projectLine(p)}
-            </li>
-          ))}
-          {!monitoring.projects.length && <li style={{ color: '#b8c2d6' }}>no projects in this focus</li>}
-        </ul>
-        <div style={{ color: '#b8c2d6', fontSize: 16 }}>as of {monitoring.as_of}</div>
-      </div>
-      {!ended && (
-        <div style={card}>
-          {!editor && (
-            <div>
-              <button type="button" style={ghostBtn} onClick={() => { setDraft(''); setEditor('amend') }}>Amend</button>
-              <button type="button" style={ghostBtn} onClick={() => { setDraft(session.guidance); setPicks(new Set(session.projects.flatMap((p) => p.project_id ? [p.project_id] : []))); setEditor('replace') }}>Replace</button>
-              <button type="button" style={dangerBtn} onClick={() => setEditor('end')}>End</button>
-            </div>
-          )}
-          {(editor === 'amend' || editor === 'replace') && (
-            <div>
-              <div style={{ color: '#b8c2d6', marginBottom: 8 }}>
-                {editor === 'amend' ? 'Amendment (appended to your focus):' : 'Replacement focus (your original text is kept):'}
-              </div>
-              <textarea value={draft} onChange={(e) => setDraft(e.target.value)} style={area} />
-              {editor === 'replace' && projectPicker}
-              <button type="button" style={btn} disabled={!draft.trim() || busy} onClick={() => void runMutation(editor)}>
-                Confirm {editor}
-              </button>
-              <button type="button" style={ghostBtn} onClick={() => setEditor(null)}>Cancel</button>
-            </div>
-          )}
-          {editor === 'end' && (
-            <div>
-              <p>End this focus? Monitoring intent closes; the session and its history remain readable.</p>
-              <button type="button" style={dangerBtn} disabled={busy} onClick={() => void runMutation('end')}>Confirm end</button>
-              <button type="button" style={ghostBtn} onClick={() => setEditor(null)}>Cancel</button>
-            </div>
-          )}
-        </div>
-      )}
-      {ended && (
-        <div style={card}>
-          <p>This focus has ended. Its guidance and history are kept.</p>
-          <button type="button" style={btn} onClick={startNew}>Start a new focus</button>
-        </div>
-      )}
-      <p style={statusLine}>{note}</p>
-    </div>
-  )
+  return <div style={bg}><h1>Session focus</h1>
+    <div style={card}><p>Your focus (verbatim):</p><blockquote style={quote}>{session.guidance}</blockquote>
+      {session.original_text !== session.guidance && <><p>Original capture:</p><blockquote style={quote}>{session.original_text}</blockquote></>}
+      <p>revision {session.revision} · updated {session.updated_at} · monitoring only, no actions</p></div>
+    <div style={card}><strong>{monitoringLine(monitoring.status)}</strong>
+      <ol>{monitoring.projects.map((p, i) => <li key={i}><strong>{p.mention}</strong> — {projectLine(p)}
+        {p.observations.map((o, j) => <div key={j} style={{ fontSize: 17, marginBottom: 12 }}>
+          State: {o.state || 'unavailable'} · Reason: {o.reason || 'unavailable'} · {o.freshness}<br />
+          Observed: {o.observed_at || 'unavailable'} · State since: {o.state_since || 'unavailable'}<br />
+          Last progress: {o.last_progress_at || 'unavailable'} · Unchanged since: {o.unchanged_since || 'unavailable'}<br />
+          Unchanged duration is evidence to discuss, not proof of a stall.
+        </div>)}</li>)}</ol>
+      {!monitoring.projects.length && <p>No projects in this focus.</p>}<p>as of {monitoring.as_of}</p></div>
+    {!ended && <div style={card}>{!editor ? <>{(['amend', 'replace', 'end'] as const).map(kind => <button key={kind} style={ghost} onClick={() => openEditor(kind)}>{kind}</button>)}</>
+      : <><p>Editing revision {editor.view.session.revision}. Background refresh never changes this precondition.</p>
+        {editor.kind !== 'end' && captureEditor}{editor.kind === 'replace' && picker}
+        {editor.kind === 'end' && <p>End this focus? Guidance and history remain readable.</p>}
+        <button style={btn} disabled={busy || (editor.kind !== 'end' && !draft.trim())} onClick={() => void mutate()}>Confirm {editor.kind}</button>
+        <button style={ghost} disabled={busy} onClick={() => setEditor(null)}>Cancel</button></>}</div>}
+    {ended && <div style={card}><p>This focus has ended; history is kept.</p><button style={btn} onClick={() => {
+      pendingId.current = ''; setEditor(null); setView(null); setDraft(''); setChoices([]); setNote(''); void registry(); setPhase('capture')
+    }}>Start a new focus</button></div>}<p role="status">{note}</p>
+  </div>
 }

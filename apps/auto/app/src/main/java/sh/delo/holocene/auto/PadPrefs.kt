@@ -29,7 +29,7 @@ class PadPrefs(private val store: Store) {
     companion object {
         const val MAX_VALUE = 2048
         const val PREFS_NAME = "pad"
-        val KEYS = setOf("agentpad.lastDoneReply")
+        val KEYS = setOf("agentpad.lastDoneReply", "wingman.session_id")
 
         fun allowed(key: String) = key in KEYS
 

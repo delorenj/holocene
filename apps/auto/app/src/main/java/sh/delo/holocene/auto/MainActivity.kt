@@ -183,7 +183,7 @@ class MainActivity : Activity() {
     /** Parked shows the tabs; driving shows only the pad. */
     private fun applyMode() {
         val driving = mode() == PadMode.DRIVING
-        tabs.visibility = if (driving) android.view.View.GONE else android.view.View.VISIBLE
+        tabs.visibility = if (PadTabs.barVisible(mode())) android.view.View.VISIBLE else android.view.View.GONE
         if (driving && tab != PadTab.PAD) showView(PadTab.PAD)
         syncWheel()
     }
@@ -597,11 +597,11 @@ class MainActivity : Activity() {
     /** Wheel control is live only while Agent Pad itself is in front. */
     private fun syncWheel() {
         if (!::settings.isInitialized) return
-        val on = settings.wheelControl && showingPad && resumed
+        val on = settings.wheelControl && tab == PadTab.PAD && resumed
         if (controls.active != on) controls.reset()
         controls.active = on
         // The MediaSession is the price of getting media keys on a car that routes them there: held only in front.
-        val wantSession = settings.wheelControl && resumed && carHost != null
+        val wantSession = settings.wheelControl && resumed && carHost != null && tab != PadTab.WINGMAN
         if (wantSession) {
             val s = wheelSession ?: WheelSession(this, ::sessionKey, ::sessionCallback).also { wheelSession = it }
             s.acquire()
