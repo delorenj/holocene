@@ -46,6 +46,7 @@ test("HOLOC-81 compiled worker: dist reader answers through the thread, then shu
     // Repeat the review failures and positive controls through the compiled
     // registered GET and .js worker, not merely the source/tsx branch.
     const runtime = await import(pathToFileURL(join(out, "project-activity.js")).href);
+    await verifyCausationGetCases(runtime, EventStore, false);
     await verifyCausationGetCases(runtime, EventStore, true);
   } finally { rmSync(build, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); }
 });

@@ -30,6 +30,65 @@ const end = (id: string, time: string, turnId: string, cause: string, silent = f
 const genuine = () => [turn("work-start", at(0), "work", "ticket-delegation"), tool("work-tool", at(0), "work-start"), end("work-end", at(0), "work", "work-tool")];
 
 export const causationCases: CausationCase[] = [
+  ...(["monitoring", "silent", "scheduled-silent"] as const).flatMap((variant) => [-1, 0, 1].flatMap((offset) => ["aaa-tool", "zzz-tool"].map((id): CausationCase => ({
+    name: `R2-Q1 partial terminal ${variant}, offset=${offset}, id=${id}`,
+    initial: [event("actual-work", "repo.task.updated", at(0), { context: { repo: "alpha" } })], beforeIds: ["actual-work"],
+    append: [tool(id, at(10 + offset), "external-invocation", { turn_id: "same-turn" }), event("terminal", "conversation.turn.completed", at(10), {
+      thread_id: native, turn_id: "same-turn", payload: { session_id: native }, reply_text: "NO_REPLY",
+      ...(variant === "monitoring" ? { purpose: "monitoring" } : {}), ...(variant === "scheduled-silent" ? { platform: "cron" } : {})
+    }, "absent-start")],
+    snapshots: [{ ids: ["actual-work"], routine: variant === "silent" ? 0 : 1, unknown: variant === "silent" ? 2 : 1 }]
+  })))),
+  ...(["monitoring", "cron-only"] as const).map((variant): CausationCase => ({
+    name: `R2-Q1 partial terminal ${variant} without silence`,
+    initial: [tool("orphan", at(10), "external-invocation", { turn_id: "same-turn" }), event("terminal", "conversation.turn.completed", at(10), {
+      thread_id: native, turn_id: "same-turn", payload: { session_id: native }, ...(variant === "monitoring" ? { purpose: "monitoring" } : { platform: "cron" })
+    }, "absent-start")], snapshots: [{ ids: [], routine: variant === "monitoring" ? 1 : 0, unknown: variant === "monitoring" ? 1 : 2 }]
+  })),
+  ...(["producer", "correlation", "native", "turn", "no-tool-turn"] as const).map((split): CausationCase => {
+    const terminal = end("terminal", at(10), "same-turn", "absent-start", true);
+    if (split === "producer") terminal.producer = "hermes-agent:other";
+    if (split === "correlation") terminal.correlationid = "other-conversation";
+    if (split === "native") terminal.data = { ...terminal.data, thread_id: "other-native", payload: { session_id: "other-native" } };
+    if (split === "turn") terminal.data.turn_id = "other-turn";
+    return { name: `positive partial-terminal scope isolation: ${split}`,
+      initial: [tool("first", at(10), "external-invocation", split === "no-tool-turn" ? {} : { turn_id: "same-turn" }), terminal],
+      snapshots: [{ ids: ["first"], routine: 0, unknown: 1 }] };
+  }),
+  ...([-1, 1] as const).flatMap((direction) => [0, 1].map((beyond): CausationCase => ({
+    name: `partial-terminal two-hour bound direction=${direction}, beyond=${beyond}`,
+    initial: [tool("first", at(10), "external-invocation", { turn_id: "same-turn" }), end("terminal", new Date(Date.parse(at(10)) + direction * (7_200_000 + beyond)).toISOString(), "same-turn", "absent-start", true)],
+    snapshots: [{ ids: beyond ? ["first"] : [], routine: 0, unknown: beyond ? 1 : 2, now: CAUSATION_NOW + 7_200_000 }]
+  }))),
+  ...(["own", "invocation"] as const).map((proof): CausationCase => ({
+    name: `positive independently proven ${proof} work beside partial monitoring terminal`,
+    initial: [event("terminal", "conversation.turn.completed", at(10), { thread_id: native, turn_id: "same-turn", payload: { session_id: native }, purpose: "monitoring", reply_text: "NO_REPLY" }, "absent-start"),
+      ...(proof === "invocation" ? [event("invocation", "agent.invocation.started", at(9), { invocation_id: "independent-work", purpose: "ticket-delegation" })] : []),
+      tool("explicit-work", at(10), "external-invocation", { turn_id: "same-turn", ...(proof === "own" ? { purpose: "ticket-delegation", platform: "cron", reply_text: "NO_REPLY" } : { invocation_id: "independent-work" }) })],
+    snapshots: [{ ids: proof === "own" ? ["explicit-work"] : ["invocation", "explicit-work"], routine: 1, unknown: 0 }]
+  })),
+  {
+    name: "positive independent work remains unchanged when partial-terminal evidence arrives",
+    initial: [tool("proven-work", at(10), "external-work-invocation", { turn_id: "same-turn", purpose: "ticket-delegation" })], beforeIds: ["proven-work"],
+    append: [event("terminal", "conversation.turn.completed", at(11), { thread_id: native, turn_id: "same-turn", payload: { session_id: native }, purpose: "monitoring", reply_text: "NO_REPLY" }, "absent-start"), tool("orphan", at(11), "external-invocation", { turn_id: "same-turn" })],
+    snapshots: [{ ids: ["proven-work"], routine: 1, unknown: 1 }]
+  },
+  ...(["past", "future"] as const).map((side): CausationCase => ({
+    name: `positive reused native turn isolated from ${side} partial terminal by observed new start`,
+    initial: side === "past" ? [end("terminal", at(9), "same-turn", "absent-start", true), turn("new-start", at(10), "same-turn"), tool("first", at(11), "external-invocation", { turn_id: "same-turn" })]
+      : [tool("first", at(9), "external-invocation", { turn_id: "same-turn" }), turn("new-start", at(10), "same-turn", "monitoring"), end("terminal", at(11), "same-turn", "absent-start", true)],
+    snapshots: [{ ids: side === "past" ? ["new-start", "first"] : ["first"], routine: side === "past" ? 0 : 2, unknown: side === "past" ? 1 : 0 }]
+  })),
+  {
+    name: "partial repeated terminals retain negative evidence before a neutral terminal",
+    initial: [end("negative-terminal", at(9), "reused", "absent-start", true), end("neutral-terminal", at(10), "reused", "absent-start"), tool("orphan", at(11), "external-invocation", { turn_id: "reused" })],
+    snapshots: [{ ids: [], routine: 0, unknown: 3 }]
+  },
+  ...(["future", "invalid"] as const).map((rejection): CausationCase => ({
+    name: `positive partial terminal with ${rejection} source time supplies no valid context`,
+    initial: [tool("first", at(10), "external-invocation", { turn_id: "same-turn" }), end("terminal", rejection === "future" ? "2026-11-28T13:00:00Z" : "2026-02-30T11:00:00Z", "same-turn", "absent-start", true)],
+    snapshots: [{ ids: ["first"], routine: 0, unknown: 0, future: Number(rejection === "future"), invalid: Number(rejection === "invalid") }]
+  })),
   ...(["monitoring", undefined] as const).flatMap((purpose) => [0, 1].map((delay): CausationCase => ({
     name: `Q1 orphan in ${purpose ?? "silent-only"} episode, delay=${delay}`, initial: genuine(), beforeIds: ["work-start", "work-tool", "work-end"],
     append: [turn("check-start", at(5), "check", purpose, "absent-start"), tool("check-tool", at(5 + delay), "absent-tool"), end("check-end", at(5), "check", "absent-end", true)],

@@ -410,6 +410,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   // same-scope cause/turn evidence before considering chronological continuity.
   const byId = new Map(ordered.map((item) => [item.fact.id, item]));
   const startsByTurn = new Map<string, typeof ordered>();
+  const terminalsByTurn = new Map<string, typeof ordered>();
   const startsByScope = new Map<string, typeof ordered>();
   const turnKey = (f: WorkFact) => JSON.stringify([scopeOf(f), f.turnId]);
   for (const item of ordered) {
@@ -422,14 +423,22 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
         starts.push(item); startsByTurn.set(key, starts);
       }
     }
+    if (scope && item.fact.type.endsWith("turn.completed") && item.fact.turnId) {
+      const key = turnKey(item.fact), terminals = terminalsByTurn.get(key) ?? [];
+      terminals.push(item); terminalsByTurn.set(key, terminals);
+    }
   }
   type Run = { key?: string; uncertain?: "missing-cause" | "membership" };
   const runs = new Map<string, string>();
   const runEvidence = new Map<string, Run>();
   const resolvingRun = new Set<string>();
+  const upperBound = (items: typeof ordered, ms: number) => {
+    let lo = 0, hi = items.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (items[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
   const latestRun = (starts: typeof ordered, ms: number): Run => {
-    let lo = 0, hi = starts.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (starts[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+    const lo = upperBound(starts, ms);
     const latest = starts[lo - 1];
     if (!latest || ms - latest.ms > 2 * 60 * 60 * 1000) return {};
     return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: "membership" } : { key: `e:${latest.fact.id}` };
@@ -576,6 +585,29 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (scope && run) edge(JSON.stringify(["run", scope, run]), node);
   }
   propagatePurpose(exactMasks);
+  const negativeContext = (mask: number) => !!((mask & ROUTINE) || (!(mask & WORK) && (mask & (SCHEDULED | SILENT))));
+  // Partial retention can leave a terminal but no start. Keep same-native-turn
+  // negative evidence in a range index, not in the run or purpose graph. Prefix
+  // counts keep repeated native ids from turning each orphan lookup into a scan.
+  const terminalContext = new Map<string, { items: typeof ordered; negative: number[] }>();
+  for (const [key, items] of terminalsByTurn) {
+    const negative = [0];
+    for (const { fact } of items) negative.push(negative.at(-1)! + Number(negativeContext(exactMasks.get(`e:${fact.id}`) ?? 0)));
+    terminalContext.set(key, { items, negative });
+  }
+  const partialTurnVeto = (f: WorkFact, ms: number) => {
+    if (!scopeOf(f) || !f.turnId || f.type.endsWith("turn.started")) return false;
+    const key = turnKey(f), context = terminalContext.get(key);
+    if (!context) return false;
+    const starts = startsByTurn.get(key) ?? [], split = upperBound(starts, ms);
+    // A terminal can bound a partial turn on either side of the tool. The same
+    // two-hour bound applies, and an observed reuse of the native turn cuts the
+    // range. This veto does not claim that either event belongs to a resolved run.
+    const from = Math.max(ms - 2 * 60 * 60 * 1000, starts[split - 1]?.ms ?? -Infinity);
+    const to = Math.min(ms + 2 * 60 * 60 * 1000, (starts[split]?.ms ?? Infinity) - 1);
+    const lo = upperBound(context.items, from - 1), hi = upperBound(context.items, to);
+    return context.negative[hi] > context.negative[lo];
+  };
   const purposes = new Map<string, "routine" | "unknown" | "work">();
   const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
     const known = purposes.get(f.id); if (known) return known;
@@ -594,6 +626,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
       // rejected future/invalid facts as well. Identity proves where, not why.
       const d = direct.get(f.id);
       if (!externalCause || uncertainty === "membership" || !d?.id || d.error) return "unknown";
+      if (partialTurnVeto(f, Date.parse(f.at!))) return "unknown";
       // An orphan cannot prove independence from a nearby same-scope episode.
       // Use its bounded context only as a veto, never as a run/ownership edge
       // or as purpose propagated back into an independently proven invocation.
