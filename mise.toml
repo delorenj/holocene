@@ -81,32 +81,40 @@ run = "'{{config_root}}/.mise/scripts/contract-bloodbank.sh'"
 description = "Restart holocene-web (it rebuilds on start) and wait for its healthcheck"
 run = "'{{config_root}}/.mise/scripts/deploy.sh' web"
 
-# >>> mise-versioning >>>  (managed block — do not edit by hand; re-run init to update)
+# Read-only web/workspace version (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub
+# (`mise run deploy`); the web package version is edited in source and ships with a main push. This is no longer
+# a mise-versioning managed block: never re-run that skill's init here (pjangler parity already skips hub apps).
 [tasks."version"]
 description = "Print the current version (vX.Y.Z)"
 run = "{{config_root}}/.mise/scripts/versioning.sh current"
-
-[tasks."version:bump"]
-description = "Bump patch version: vX.Y.Z -> vX.Y.(Z+1)"
-alias = "version:bump-patch"
-run = "{{config_root}}/.mise/scripts/versioning.sh bump patch"
-
-[tasks."version:bump-minor"]
-description = "Bump minor version: vX.Y.Z -> vX.(Y+1).0"
-run = "{{config_root}}/.mise/scripts/versioning.sh bump minor"
-
-[tasks."version:bump-major"]
-description = "Bump major version: vX.Y.Z -> v(X+1).0.0"
-run = "{{config_root}}/.mise/scripts/versioning.sh bump major"
 
 [tasks."version:check"]
 description = "Verify every versioned file is in parity"
 run = "{{config_root}}/.mise/scripts/versioning.sh check"
 
+# Retired mutation tasks (HOLOC-85). The parent 33GOD mise.toml still defines tasks under these five names, and mise
+# inherits them into this repo, where they would bump or tag the parent from here. These tombstones shadow them and
+# refuse. mise 2026.9.12 has no per-task disable, so each refuses explicitly and runs nothing else. The refusal text
+# avoids naming any task or script command because the hub's conformance scan reads task text.
+[tasks."version:bump"]
+description = "Retired: refuses (HOLOC-85); Auto versions move only through mobile-deploy-hub"
+run = "echo 'Refused: retired (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub (mise run deploy); edit the web package version in source.' >&2; exit 2"
+
+[tasks."version:bump-patch"]
+description = "Retired: refuses (HOLOC-85); Auto versions move only through mobile-deploy-hub"
+run = "echo 'Refused: retired (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub (mise run deploy); edit the web package version in source.' >&2; exit 2"
+
+[tasks."version:bump-minor"]
+description = "Retired: refuses (HOLOC-85); Auto versions move only through mobile-deploy-hub"
+run = "echo 'Refused: retired (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub (mise run deploy); edit the web package version in source.' >&2; exit 2"
+
+[tasks."version:bump-major"]
+description = "Retired: refuses (HOLOC-85); Auto versions move only through mobile-deploy-hub"
+run = "echo 'Refused: retired (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub (mise run deploy); edit the web package version in source.' >&2; exit 2"
+
 [tasks."version:sync"]
-description = "Force every versioned file up to the highest version"
-run = "{{config_root}}/.mise/scripts/versioning.sh sync"
-# <<< mise-versioning <<<
+description = "Retired: refuses (HOLOC-85); Auto versions move only through mobile-deploy-hub"
+run = "echo 'Refused: retired (HOLOC-85). Holocene Auto versions move only through mobile-deploy-hub (mise run deploy); edit the web package version in source.' >&2; exit 2"
 
 [tasks."auto:check"]
 description = "Test Android tooling, lint and build the isolated AAOS fixture experiment"

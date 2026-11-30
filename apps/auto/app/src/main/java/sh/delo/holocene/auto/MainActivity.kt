@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
     private lateinit var scroll: ScrollView
     private lateinit var pad: AgentPadHost
+    private var tab = PadTab.PAD
     private var showingPad = true
     private var carHost: CarHost? = null
     private var unrestricted = false
@@ -107,15 +108,15 @@ class MainActivity : Activity() {
         tabs = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.rgb(11, 16, 32))
-            for ((title, toPad) in listOf("Agent Pad" to true, "Diagnostics" to false)) {
+            for (destination in PadTabs.ALL) {
                 addView(Button(this@MainActivity).apply {
-                    text = title
+                    text = PadTabs.title(destination)
                     isAllCaps = false
                     // Car touch targets: at least 76 px tall with 22 sp text (was 56 px / 14 sp).
                     minHeight = 80
                     minimumHeight = 80
                     textSize = 22f
-                    setOnClickListener { showView(toPad) }
+                    setOnClickListener { showView(destination) }
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
             if (CarHost.isCarHostAvailable(this@MainActivity) && installSource() != PLAY_STORE) addView(TextView(this@MainActivity).apply {
@@ -150,17 +151,20 @@ class MainActivity : Activity() {
         status = label("Host UX unknown; capture and detail disabled", 18f)
         connectHost()
         scheduleDiagnosticIntent(intent)
-        showView(true)
+        showView(PadTab.PAD)
     }
 
     private fun mode(): PadMode = PadModes.of(carHost != null, hostUx)
 
-    private fun showView(toPad: Boolean) {
-        // Diagnostics (probes, key inspector, settings) are for a parked car or a desk phone only.
-        if (!toPad && !PadModes.diagnosticsAllowed(mode())) return
-        showingPad = toPad
+    private fun showView(destination: PadTab) {
+        // Diagnostics (probes, key inspector, settings) are for a parked car or a desk phone only;
+        // Wingman goes everywhere the pad goes (the same WebView, its ?surface=wingman URL).
+        if (!PadTabs.allowed(destination, mode())) return
+        tab = destination
+        showingPad = destination != PadTab.DIAGNOSTICS
         syncWheel()
-        if (toPad) {
+        if (showingPad) {
+            pad.setSurface(if (destination == PadTab.WINGMAN) AgentPadPolicy.SURFACE_WINGMAN else "")
             refreshPad()
         } else {
             pad.teardown()
@@ -179,8 +183,8 @@ class MainActivity : Activity() {
     /** Parked shows the tabs; driving shows only the pad. */
     private fun applyMode() {
         val driving = mode() == PadMode.DRIVING
-        tabs.visibility = if (driving) android.view.View.GONE else android.view.View.VISIBLE
-        if (driving && !showingPad) showView(true)
+        tabs.visibility = if (PadTabs.barVisible(mode())) android.view.View.VISIBLE else android.view.View.GONE
+        if (driving && tab != PadTab.PAD) showView(PadTab.PAD)
         syncWheel()
     }
 
@@ -593,11 +597,11 @@ class MainActivity : Activity() {
     /** Wheel control is live only while Agent Pad itself is in front. */
     private fun syncWheel() {
         if (!::settings.isInitialized) return
-        val on = settings.wheelControl && showingPad && resumed
+        val on = settings.wheelControl && tab == PadTab.PAD && resumed
         if (controls.active != on) controls.reset()
         controls.active = on
         // The MediaSession is the price of getting media keys on a car that routes them there: held only in front.
-        val wantSession = settings.wheelControl && resumed && carHost != null
+        val wantSession = settings.wheelControl && resumed && carHost != null && tab != PadTab.WINGMAN
         if (wantSession) {
             val s = wheelSession ?: WheelSession(this, ::sessionKey, ::sessionCallback).also { wheelSession = it }
             s.acquire()

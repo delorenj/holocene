@@ -219,6 +219,92 @@ class VersionHookTests(unittest.TestCase):
         self.assertGreater(data["android_code"], 0)
 
 
+RETIRED_VERSION_TASKS = ["version:bump", "version:bump-patch", "version:bump-minor", "version:bump-major", "version:sync"]
+# The task text the hub's conformance scan (tools/conformance.mjs taskPatterns) reports as a way around the hub.
+OUT_OF_HUB_TASK_TEXT = re.compile(r"versioning\.sh'?\s+(bump|sync|set)\b|\bversion:bump|\bversion:sync|npm\s+version\s|\bgit\s+tag\b|refs/tags/|--tags")
+
+
+class VersionSurfaceRetirementTests(unittest.TestCase):
+    """HOLOC-85: the web version-mutation interface is retired. Its task names stay
+    only as refusing tombstones because the parent 33GOD mise.toml defines tasks
+    under the same names, which mise inherits into this repo."""
+
+    def test_retired_names_are_refusing_tombstones_with_no_alias_or_script(self):
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        for name in RETIRED_VERSION_TASKS:
+            with self.subTest(task=name):
+                task = tasks[name]
+                self.assertEqual({"description", "run"}, set(task))
+                self.assertTrue(task["description"].startswith("Retired: refuses (HOLOC-85)"))
+                self.assertRegex(task["run"], r"^echo '[^']*' >&2; exit 2$")
+                self.assertNotIn("versioning.sh", task["run"])
+                self.assertIsNone(OUT_OF_HUB_TASK_TEXT.search(task["run"]))
+        # No task, retired or not, aliases or runs a version mutation.
+        for name, task in tasks.items():
+            with self.subTest(task=name):
+                self.assertNotIn("alias", task)
+                self.assertIsNone(OUT_OF_HUB_TASK_TEXT.search(json.dumps(task)))
+        self.assertNotIn("# >>> mise-versioning >>>", (ROOT / "mise.toml").read_text())
+
+    def test_read_only_version_tasks_and_hub_front_doors_are_kept(self):
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        self.assertEqual("{{config_root}}/.mise/scripts/versioning.sh current", tasks["version"]["run"])
+        self.assertEqual("{{config_root}}/.mise/scripts/versioning.sh check", tasks["version:check"]["run"])
+        for name in ["deploy", "ship", "deploy:web-api", "deploy:api", "deploy:web"]:
+            self.assertIn(name, tasks)
+        self.assertIn("node \"$tool/deploy.mjs\" --dry-run", tasks["deploy"]["run"])
+        self.assertIn("node \"$tool/deploy.mjs\" ship", tasks["ship"]["run"])
+
+    def test_versioning_script_has_no_write_or_tag_path(self):
+        script = (ROOT / ".mise/scripts/versioning.sh").read_text()
+        for needle in ["write_version", "write_all", "cmd_bump", "cmd_sync", "cmd_set", "bump_semver",
+                       "git -C \"$REPO_ROOT\" tag", "jq --indent", "sed -i", "mv \"$tmp\""]:
+            self.assertNotIn(needle, script)
+        self.assertIn("current|cur) cmd_current", script)
+        self.assertIn("check)       cmd_check", script)
+        self.assertIn("files)       cmd_files", script)
+
+    def test_tombstones_shadow_inherited_parent_mutations_in_a_mise_fixture(self):
+        # A scratch parent defines the five names (and the patch alias) as tasks that
+        # would mutate; the child carries this repo's real version tasks. Every retired
+        # name must refuse with exit 2 and never reach the parent; version/check still read.
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        with tempfile.TemporaryDirectory(prefix="holoc85-tombstone-") as temp:
+            base = Path(temp)
+            child = base / "parent/child"
+            (child / ".mise/scripts").mkdir(parents=True)
+            sentinel = base / "parent-mutation-ran"
+            (base / "parent/mise.toml").write_text(
+                '[tasks."version:bump"]\nalias = "version:bump-patch"\nrun = "touch ' + str(sentinel) + '"\n'
+                + "".join(f'[tasks."{name}"]\nrun = "touch {sentinel}"\n' for name in ["version:bump-minor", "version:bump-major", "version:sync"]))
+            keep = ["version", "version:check", *[n for n in RETIRED_VERSION_TASKS]]
+            (child / "mise.toml").write_text("\n".join(
+                f'[tasks."{name}"]\ndescription = {json.dumps(tasks[name]["description"])}\nrun = {json.dumps(tasks[name]["run"])}\n'
+                for name in keep))
+            shutil.copyfile(ROOT / ".mise/scripts/versioning.sh", child / ".mise/scripts/versioning.sh")
+            (child / ".mise/scripts/versioning.sh").chmod(0o755)
+            shutil.copyfile(ROOT / ".mise/version-files.conf", child / ".mise/version-files.conf")
+            shutil.copyfile(ROOT / "package.json", child / "package.json")
+            # Its own repo root, wherever TMPDIR sits (the script resolves the manifest from the git top level).
+            subprocess.run(["git", "init", "-q"], cwd=child, check=True)
+            env = {**os.environ, "MISE_TRUSTED_CONFIG_PATHS": str(base), "MISE_YES": "1", "MISE_ENV_FILE": ""}
+            before = snapshot(child)
+            for name in RETIRED_VERSION_TASKS:
+                with self.subTest(task=name):
+                    result = subprocess.run(["mise", "run", name], cwd=child, env=env, text=True, capture_output=True)
+                    self.assertEqual(2, result.returncode, result.stderr)
+                    self.assertIn("Refused: retired (HOLOC-85)", result.stderr)
+                    self.assertFalse(sentinel.exists())
+            version = json.loads((ROOT / "package.json").read_text())["version"]
+            current = subprocess.run(["mise", "run", "version"], cwd=child, env=env, text=True, capture_output=True)
+            self.assertEqual(0, current.returncode, current.stderr)
+            self.assertEqual(f"v{version}", current.stdout.strip().splitlines()[-1])
+            check = subprocess.run(["mise", "run", "version:check"], cwd=child, env=env, text=True, capture_output=True)
+            self.assertEqual(0, check.returncode, check.stderr)
+            self.assertEqual(before, snapshot(child))
+            self.assertFalse(sentinel.exists())
+
+
 class AdapterTests(unittest.TestCase):
     def test_web_workflow_preserves_original_except_name_and_self_path(self):
         # Kept as the original git blob, not a hand-maintained workflow snapshot.
@@ -284,7 +370,7 @@ class AdapterTests(unittest.TestCase):
         tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         for name, arg in [("deploy:web-api", "all"), ("deploy:web", "web"), ("deploy:api", "api")]:
             self.assertTrue(tasks[name]["run"].endswith("deploy.sh' " + arg))
-        for name in ["version:bump", "version:sync", "auto:dev", "pad:dev", "auto:install-honda"]:
+        for name in ["version", "version:check", "auto:dev", "pad:dev", "auto:install-honda"]:
             self.assertIn(name, tasks)
         result = subprocess.run(["bash", "apps/auto/tools/build_release_bundle.sh"], cwd=ROOT, text=True, capture_output=True)
         self.assertEqual(2, result.returncode)
@@ -292,11 +378,11 @@ class AdapterTests(unittest.TestCase):
 
     def test_web_versioning_owns_no_tags_after_an_auto_hub_tag(self):
         # The web versioning manifest must never read or create v* tags: Auto hub
-        # releases own that namespace. Even with a fake Auto tag v0.2.12 present
-        # in a private git fixture, a web version:bump must only touch
-        # package.json and never create tags. Runs against the real package.json
-        # version and against private versions, so a legitimate web bump never
-        # turns this gate red.
+        # releases own that namespace. HOLOC-85 made the script read-only, so with a
+        # fake Auto tag v0.2.12 present in a private git fixture, web `current` and
+        # `check` read only package.json, and every retired mutation command refuses
+        # without touching files or tags. Runs against the real package.json version
+        # and private versions, so no pinned number can turn this gate red.
         for forced in [None, "0.3.4", "9.9.9"]:
             with self.subTest(web_version=forced), tempfile.TemporaryDirectory(prefix="holoc82-webtag-") as temp:
                 root = Path(temp)
@@ -313,27 +399,28 @@ class AdapterTests(unittest.TestCase):
                 subprocess.run([*git, "add", "."], cwd=root, check=True)
                 subprocess.run([*git, "commit", "-qm", "fixture"], cwd=root, check=True)
                 # Fake Auto hub release tag in the namespace web must not adopt.
-                subprocess.run(["git", "tag", "-a", "v0.2.12", "-m", "v0.2.12"], cwd=root, check=True)
-                self.assertIn("v0.2.12", subprocess.check_output(["git", "tag", "--list", "v*"], cwd=root, text=True))
-                # No active gittag manifest entry (only the commented type list may mention it).
+                subprocess.run([*git, "tag", "-a", "v0.2.12", "-m", "v0.2.12"], cwd=root, check=True)
                 entries = [line for line in (root / ".mise/version-files.conf").read_text().splitlines()
                            if line.strip() and not line.strip().startswith("#")]
                 self.assertFalse(any(line.split()[0] == "gittag" for line in entries))
-                before_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
                 start_version = json.loads((root / "package.json").read_text())["version"]
                 if forced is not None:
                     self.assertEqual(forced, start_version)
-                result = subprocess.run(["bash", ".mise/scripts/versioning.sh", "bump", "patch"],
-                                        cwd=root, text=True, capture_output=True)
-                self.assertEqual(0, result.returncode, result.stderr)
-                bumped = json.loads((root / "package.json").read_text())["version"]
-                # Transition, not pinned numbers: patch bump adds exactly one.
-                major, minor, patch = map(int, start_version.split("."))
-                self.assertEqual(f"{major}.{minor}.{patch + 1}", bumped)
+                before = snapshot(root)
+                before_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
+                current = subprocess.run(["bash", ".mise/scripts/versioning.sh", "current"], cwd=root, text=True, capture_output=True)
+                self.assertEqual(0, current.returncode, current.stderr)
+                self.assertEqual(f"v{start_version}", current.stdout.strip())
+                check = subprocess.run(["bash", ".mise/scripts/versioning.sh", "check"], cwd=root, text=True, capture_output=True)
+                self.assertEqual(0, check.returncode, check.stderr)
+                for args in [["bump", "patch"], ["bump", "minor"], ["bump", "major"], ["sync"], ["set", "9.9.10"]]:
+                    result = subprocess.run(["bash", ".mise/scripts/versioning.sh", *args], cwd=root, text=True, capture_output=True)
+                    self.assertNotEqual(0, result.returncode, args)
+                    self.assertIn("mobile-deploy-hub", result.stderr)
+                self.assertEqual(before, snapshot(root))
                 after_tags = subprocess.check_output(["git", "tag", "--list"], cwd=root, text=True)
                 self.assertEqual(before_tags, after_tags)
                 self.assertEqual(["v0.2.12"], after_tags.split())
-                self.assertNotIn(f"v{bumped}", after_tags)
 
     def test_vault_never_falls_back_to_frozen_op(self):
         spec = importlib.util.spec_from_file_location("hub_apk_vault", ROOT / EXPORT)

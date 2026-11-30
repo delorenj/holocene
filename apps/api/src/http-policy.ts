@@ -1,0 +1,39 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+
+export function isFocusPath(url: string): boolean {
+  // Match the router's decoded static segments too. Do not canonicalize and then serve aliases.
+  // Decode only the static-scope prefix: a malformed escape later in the path must not re-enable CORS.
+  const prefix = url.split("?")[0].split("/").slice(0, 3).join("/");
+  try { return /^\/api\/session-focus(?:[/?]|$)/iu.test(decodeURIComponent(prefix)); }
+  catch { return /^\/api\/session-focus(?:[/?]|$)/iu.test(url); }
+}
+export function isFocusRequest(req: FastifyRequest): boolean {
+  // The resolved route is an independent boundary: raw URL spelling must never disable auth/CORS.
+  return isFocusPath(req.routeOptions.url ?? "") || isFocusPath(req.url);
+}
+export function noncanonicalFocusPath(req: FastifyRequest): boolean {
+  return req.url.split("?")[0].includes("%");
+}
+/** Shared by the production server and injected route tests, not a test-only CORS approximation. */
+export function registerHttpPolicy(app: FastifyInstance) {
+  app.addHook("onRequest", async (req, reply) => {
+    if (isFocusRequest(req)) {
+      reply.header("Cache-Control", "no-store");
+      // Reject encoded aliases before the global anonymous OPTIONS short circuit, in either hook order.
+      if (noncanonicalFocusPath(req)) return reply.code(404).send({ error: "not_found" });
+      return;
+    }
+    reply.header("Access-Control-Allow-Origin", "*");
+    reply.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    reply.header("Access-Control-Allow-Headers", "content-type");
+    if (req.method === "OPTIONS") return reply.status(204).send();
+  });
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (isFocusRequest(req)) {
+      reply.header("Cache-Control", "no-store");
+      for (const name of ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"])
+        reply.removeHeader(name);
+    }
+    return payload;
+  });
+}

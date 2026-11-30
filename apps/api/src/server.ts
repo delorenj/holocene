@@ -35,6 +35,8 @@ import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } 
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobile.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
+import { registerSessionFocusRoutes } from "./session-focus.js";
+import { registerHttpPolicy } from "./http-policy.js";
 import {
   getToolingStat,
   getToolingStatDefinitions,
@@ -74,6 +76,7 @@ const artifactCatalog = liveArtifactCatalog();
 registerArtifactRoutes(app, artifactCatalog);
 await registerReviewRoutes(app, artifactCatalog);
 registerPadActivityRoute(app, () => getPadActivity(eventCollector.store));
+registerSessionFocusRoutes(app);
 eventCollector.start();
 // Without retention the store grew ~0.9 GiB/day; prune hourly (HOLOCENE_RETENTION_* to tune, =off to disable).
 const stopRetention = startRetention(eventCollector.store, retentionFromEnv(), app.log);
@@ -202,12 +205,7 @@ function parseLines(value: string | undefined) {
   return Math.min(500, Math.max(20, Math.floor(parsed)));
 }
 
-app.addHook("onRequest", async (req, reply) => {
-  reply.header("Access-Control-Allow-Origin", "*");
-  reply.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  reply.header("Access-Control-Allow-Headers", "content-type");
-  if (req.method === "OPTIONS") return reply.status(204).send();
-});
+registerHttpPolicy(app);
 
 app.get("/health", async () => ({ ok: true, service: "holocene-api" }));
 

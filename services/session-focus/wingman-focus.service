@@ -1,0 +1,17 @@
+# Optional user-service template. Not installed or enabled by this candidate.
+# Existing Wingman CLI resolves its existing sidecar credential through the op router in memory.
+[Unit]
+Description=Wingman loopback session-focus scope for Holocene
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/Wingman
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/wingman focus-serve --port 8791
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
