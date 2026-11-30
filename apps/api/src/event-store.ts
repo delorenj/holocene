@@ -70,7 +70,9 @@ export class EventStore {
       this.db.exec("ALTER TABLE checkpoints ADD COLUMN pending INTEGER");
     }
   }
-  close() { this.db.close(); }
+  private readonly closeListeners = new Set<() => void>();
+  onClose(listener: () => void) { this.closeListeners.add(listener); return () => this.closeListeners.delete(listener); }
+  close() { for (const listener of this.closeListeners) listener(); this.closeListeners.clear(); this.db.close(); }
   meta(key: string): string | null {
     return (this.db.prepare("SELECT value FROM metadata WHERE key=?").get(key)?.value as string | undefined) ?? null;
   }
@@ -92,6 +94,15 @@ export class EventStore {
   get cursor(): number { return Number(this.db.prepare("SELECT COALESCE(MAX(cursor),0) AS n FROM events").get()!.n); }
   get oldestCursor(): number { return Number(this.db.prepare("SELECT COALESCE(MIN(cursor),0) AS n FROM events").get()!.n); }
   get count(): number { return Number(this.db.prepare("SELECT COUNT(*) AS n FROM events").get()!.n); }
+  /**
+   * Retained rows of `types` with `from <= cursor <= to`, in one statement (one snapshot). A reader that
+   * holds exactly that cursor range compares it with its own row count to notice a deletion. Appends
+   * land above the range and AUTOINCREMENT holes hold no row, so neither changes the answer.
+   */
+  countTypesBetween(types: string[], from: number, to: number): number {
+    if (!types.length || to < from) return 0;
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE type IN (${types.map(() => "?").join(",")}) AND cursor>=? AND cursor<=?`).get(...types, from, to)!.n);
+  }
   get checkpointSequence(): number { return Number(this.db.prepare("SELECT COALESCE(MAX(sequence),0) AS n FROM checkpoints").get()!.n); }
   get pendingCount(): number | null {
     const pending = this.db.prepare("SELECT SUM(pending) AS n FROM checkpoints").get()!.n;
@@ -240,6 +251,17 @@ export class EventStore {
       else lo = mid + 1;
     }
     return lo;
+  }
+
+  /**
+   * Cursor of the first retained row at or after `iso`. `cursorAtOrAfter` can land on a hole (a
+   * pruned or redelivered cursor with no row); a reader that expires "below the window start" must
+   * start at a cursor that holds a row, or rows pruned just above the hole look like in-window deletions.
+   * Returns the `cursorAtOrAfter` value when no row exists at or above it.
+   */
+  windowStartCursor(iso: string): number {
+    const at = this.cursorAtOrAfter(iso);
+    return Number(this.db.prepare("SELECT COALESCE(MIN(cursor),?) AS n FROM events WHERE cursor>=?").get(at, at)!.n);
   }
 
   /** The newest agent activity facts after `after`, oldest first, reduced to the scalar fields the hub joins on. */

@@ -1,0 +1,98 @@
+/* The Mobile tab (HOLOC-25), in the Ledger theme from ../hub/hub.css. Every rule is prefixed
+   .hub-root and mf- (to stay clear of cb-, tr- and wax-). Only tokens hub.css really defines
+   are used. States follow the hub signals: available is --cleared, in use --working, offline
+   --broken, needs authorization --you; unknown stays neutral and dashed. */
+
+.hub-root .mf-section { margin: 0 0 22px; }
+.hub-root .mf-heading { margin: 0 0 12px; font: 600 12px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); }
+.hub-root .mf-subhead { margin: 0 0 8px; font: 600 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+
+/* ---- device cards ------------------------------------------------------ */
+
+.hub-root .mf-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+.hub-root .mf-card {
+  display: flex;
+  gap: 14px;
+  padding: 16px;
+  background: var(--surface);
+  border: 2px solid var(--line-strong);
+  min-width: 0;
+}
+.hub-root .mf-card.is-available { border-color: var(--cleared); }
+.hub-root .mf-card.is-in-use { border-color: var(--working); }
+.hub-root .mf-card.is-offline { border-color: var(--broken); }
+.hub-root .mf-card.is-needs-authorization { border-color: var(--pop); }
+.hub-root .mf-card.is-unknown { border-style: dashed; }
+.hub-root .mf-card.is-retired { opacity: 0.75; }
+
+.hub-root .mf-figure { flex: none; color: var(--ink-2); display: flex; align-items: flex-start; justify-content: center; padding-top: 2px; }
+.hub-root .mf-figure.is-small svg { width: 24px; height: 32px; }
+.hub-root .mf-figure.sig-text-cleared { color: var(--cleared); }
+.hub-root .mf-figure.sig-text-working { color: var(--working); }
+.hub-root .mf-figure.sig-text-broken { color: var(--broken); }
+.hub-root .mf-figure.sig-text-you { color: var(--pop); }
+
+.hub-root .mf-card-body { min-width: 0; display: grid; gap: 4px; align-content: start; }
+.hub-root .mf-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hub-root .mf-name { margin: 0; font: 600 15px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hub-root .mf-id { margin: 0; font: 12px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hub-root .mf-note { margin: 2px 0 0; font: 12px/1.5 var(--font-mono); color: var(--ink-2); }
+.hub-root .mf-note.is-lane { color: var(--pop); }
+.hub-root .mf-holder { margin: 2px 0 0; font: 600 12px/1.5 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hub-root .mf-obs { font: 11px var(--font-mono); color: var(--ink-3); }
+.hub-root .mf-obs.is-stale { color: var(--pop); }
+.hub-root .mf-obs.is-none { color: var(--ink-3); }
+
+.hub-root .mf-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font: 600 11px var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border: 2px solid var(--line-strong);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.hub-root .mf-state.is-available { color: var(--cleared); border-color: var(--cleared); }
+.hub-root .mf-state.is-in-use { color: var(--working); border-color: var(--working); }
+.hub-root .mf-state.is-offline { color: var(--broken); border-color: var(--broken); }
+.hub-root .mf-state.is-needs-authorization { color: var(--pop); border-color: var(--pop); }
+.hub-root .mf-state.is-unknown { border-style: dashed; }
+
+.hub-root .mf-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.hub-root .mf-flag {
+  padding: 2px 7px;
+  font: 600 10px var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  border: 1px solid var(--line-strong);
+}
+.hub-root .mf-flag.is-retired { color: var(--ink-2); border-style: dashed; }
+
+/* ---- emulator pool ------------------------------------------------------ */
+
+.hub-root .mf-capacity { margin: 0 0 12px; font: 600 12px var(--font-mono); color: var(--ink); }
+.hub-root .mf-emu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin: 0 0 14px;
+}
+.hub-root .mf-emu-block { padding: 14px 16px; background: var(--surface); border: 2px solid var(--line-strong); min-width: 0; }
+.hub-root .mf-emu-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 10px; }
+.hub-root .mf-emu-row { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.hub-root .mf-emu-name { display: block; font: 600 13px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hub-root .mf-emu-detail { display: block; font: 11px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hub-root .mf-empty { margin: 0 0 8px; font: 12px/1.5 var(--font-mono); color: var(--ink-3); }
+
+@media (max-width: 560px) {
+  .hub-root .mf-cards { grid-template-columns: 1fr; }
+  .hub-root .mf-card { padding: 12px; }
+}

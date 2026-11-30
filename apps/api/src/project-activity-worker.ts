@@ -7,7 +7,8 @@ import { cachedWork, type WorkRequest } from "./project-activity-work.js";
 
 const port = parentPort;
 if (!port) throw new Error("project-activity-worker must run as a worker thread");
-const work = cachedWork(new EventStore(String((workerData as { path: string }).path), { readOnly: true }));
+const data = workerData as { path: string; scratchRoot: string };
+const work = cachedWork(new EventStore(String(data.path), { readOnly: true }), { scratchRoot: data.scratchRoot });
 
 let stepping = false;
 function continueBackfill() {

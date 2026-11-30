@@ -17,6 +17,7 @@ import {
   type TimelineCoverage, type TimelineWindow, type WorkSummary
 } from "./project-activity-model.js";
 import { cachedWork, computeWork, toWorkFact, workerWork } from "./project-activity-work.js";
+import { sweepStaleScratch } from "./project-activity-scratch.js";
 
 const execFileAsync = promisify(execFile);
 const CRANK_TIMEOUT_MS = 5_000;
@@ -62,7 +63,7 @@ export type EventRead = {
   /** The reader is still loading the window after a start: older facts are not read yet. */
   warming?: boolean;
   /** What the work reader held and how long its answer took (criteria 3 and 7: request cost). */
-  reader?: { heldRows: number; ms: number };
+  reader?: { heldRows: number; materializedRows?: number; ms: number };
   earliestCollectedAt?: string;
   lastEventAt?: string;
   historyGapAt?: string;
@@ -82,6 +83,8 @@ export type ProjectActivityDeps = {
   serveStaleMs?: number;
   /** How long a snapshot is fresh (default CACHE_TTL_MS). */
   snapshotTtlMs?: number;
+  /** Releases what the adapters own (the reader thread and its scratch index). Run on app shutdown. */
+  close?(): Promise<void>;
 };
 
 export type WorkRead = Omit<EventRead, "rows"> & { summary: WorkSummary };
@@ -140,18 +143,18 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
 
 /** Work through the shared row cache: in process for a test store (whole window read before answering),
  * or through the reader thread for the live store. Freshness metadata is read after the answer. */
-export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void; close?(): Promise<void> } {
+export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number; scratchBase?: string } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
     const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
-    return async (fromIso, nowMs, projects) => {
+    return Object.assign(async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
       const answer = local.answer({ fromIso, nowMs, projects });
-      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
-    };
+      return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
+    }, { close: async () => local.close() });
   }
-  const reader = workerWork(store.path);
+  const reader = workerWork(store.path, { scratchBase: opts.scratchBase });
   const work = async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
     const answer = await reader.request({ fromIso, nowMs, projects });
-    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
+    return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
   };
   return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso), close: () => reader.close() });
 }
@@ -168,6 +171,9 @@ export function defaultProjectActivityDeps(sources: {
   projects: ProjectActivityDeps["projects"]; store: EventStore; collection?: () => CollectionObservation;
 }): ProjectActivityDeps {
   const planeUrl = (process.env.PLANE_URL ?? "https://plane.delo.sh").replace(/\/$/, "");
+  // A previous process that died without cleanup (crash, SIGKILL, a build before shutdown cleanup)
+  // left its scratch index behind; remove what no live process owns before making our own.
+  try { sweepStaleScratch(); } catch { /* the sweep is housekeeping; a failure must not stop the API */ }
   // A file store gets the reader thread, started now so the window is loaded before anyone asks.
   const work = sources.store.path === ":memory:" ? storeWork(sources.store, { observation: sources.collection })
     : storeWork(sources.store, { observation: sources.collection, thread: true });
@@ -176,7 +182,7 @@ export function defaultProjectActivityDeps(sources: {
     projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
     events: storeEvents(sources.store, sources.collection), work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
     boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
-    now: Date.now
+    now: Date.now, close: async () => { await work.close?.(); }
   };
 }
 
@@ -385,10 +391,13 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
       projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
   }
-  return { read, timeline, directory };
+  return { read, timeline, directory, close: async () => { await deps.close?.(); } };
 }
 
 export function registerProjectActivityRoutes(app: FastifyInstance, activity: ReturnType<typeof createProjectActivity>) {
+  // Shutdown ends the reader thread so its exit handler removes the scratch index; process.exit
+  // right after app.close() would otherwise leave hundreds of MB in the temp dir on every deploy.
+  app.addHook("onClose", async () => { await activity.close(); });
   app.get("/api/modules/project-activity/registered", async (_req, reply) => {
     reply.header("Cache-Control", "no-store"); return activity.directory();
   });

@@ -162,8 +162,11 @@ class AgentPadHost(
     private var startToken = 0
     private var announcing = false
     private var driving = false
-    /** Only a debuggable test host may supply temporary fixture credentials; release remains disabled. */
-    var digestClient = PadDigestClient(null, null)
+    /**
+     * Live reads use the build-injected device credential (HOLOC-73) against the Agent Pad origin; without one this is the
+     * inert null client. Only a debuggable test host may swap in fixture credentials.
+     */
+    var digestClient = PadDigestClient.production()
         set(value) {
             check(activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
             field = value

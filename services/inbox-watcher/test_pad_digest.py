@@ -354,5 +354,42 @@ class ConsumerTests(unittest.TestCase):
                 self.assertEqual(iw.TTS_GATE.waiting(), 0)
 
 
+class BindAddressTests(unittest.TestCase):
+    """HOLOC-73: loopback by default; the unit may name one interface (docker0) for Traefik, never all of them."""
+
+    def test_default_is_loopback_and_one_named_interface_is_honoured(self):
+        consumer = p.Consumer({'fixture-device': TOKEN}, Desk(), lambda *a: b'', fetch=lambda *a: {},
+                              route=lambda id: {'ok': True})
+        default = p.server(consumer, 0)
+        self.addCleanup(default.server_close)
+        self.assertEqual(default.server_address[0], '127.0.0.1')
+        # 127.0.0.2 is a distinct local interface address: proves the bind argument is what is listened on.
+        named = p.server(consumer, 0, '127.0.0.2')
+        self.addCleanup(named.server_close)
+        self.assertEqual(named.server_address[0], '127.0.0.2')
+        threading.Thread(target=named.serve_forever, daemon=True).start()
+        self.addCleanup(named.shutdown)
+        conn = http.client.HTTPConnection('127.0.0.2', named.server_port, timeout=2)
+        try:
+            conn.request('GET', '/v1/pad-digest?agentId=alpha-pm')
+            self.assertEqual(conn.getresponse().status, 401)
+        finally:
+            conn.close()
+
+    def test_all_interfaces_and_hostnames_are_refused(self):
+        for bad in ('0.0.0.0', '::', '224.0.0.1', 'localhost', 'host.docker.internal', '0.0.0.0/0'):
+            with self.subTest(bind=bad):
+                with self.assertRaises(ValueError):
+                    p.bind_address(bad)
+        self.assertEqual(p.bind_address(None), '127.0.0.1')
+        self.assertEqual(p.bind_address('172.17.0.1'), '172.17.0.1')
+
+    def test_jev_source_stays_loopback_whatever_the_bind(self):
+        for url in ('http://172.17.0.1:8768', 'http://localhost:8768', 'https://127.0.0.1:8768'):
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    p.Consumer({'d': TOKEN}, Desk(), lambda *a: b'', jev_url=url)
+
+
 if __name__ == '__main__':
     unittest.main()

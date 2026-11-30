@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Build-only APK adapter; mobile-deploy-hub owns bumps, publication and installs."""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+AUTO = ROOT / "apps/auto"
+ARTIFACT = "apps/auto/app/build/outputs/apk/release/app-release.apk"
+ITEM = "Holocene Android Auto release signing"
+REF = f"op://DeLoSecrets/{ITEM}"
+# HOLOC-73: the generic per-device credential of the native host (device id -> secret).
+# Read through op-router, handed to Gradle by environment only, and turned into BuildConfig
+# fields that only native Kotlin sees. Never written to a file, argv or a log.
+DEVICE_ID = "holocene-auto"
+DEVICE_REF = "op://DeLoSecrets/Holocene Auto digest device/secret"
+DEVICE_SECRET_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")
+
+
+def vault(*args):
+    # op is the op-router/OpenBao wrapper; never fall back to /usr/bin/op.
+    binary = shutil.which("op")
+    if binary is None or Path(binary).resolve() == Path("/usr/bin/op").resolve():
+        raise RuntimeError("the op-router wrapper must be on PATH; the frozen 1Password CLI is forbidden")
+    result = subprocess.run([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise RuntimeError("op-router could not resolve the existing release signing material")
+    return result.stdout
+
+
+def _terminate_child(proc, grace=5):
+    """Terminate the Gradle client's process group, then reap the client.
+
+    The client runs in its own session (start_new_session=True), so killpg
+    reaches the wrapper and the client JVM. Gradle's single-use daemon setsid()s
+    into a session of its own; _stop_home_processes() handles it.
+    """
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def _home_processes(home):
+    """Pids whose environment names this export's private GRADLE_USER_HOME."""
+    needle = f"GRADLE_USER_HOME={home}".encode()
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            if needle in (entry / "environ").read_bytes().split(b"\0"):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def _stop_home_processes(home, grace=5.0):
+    """Stop everything still running against the private home: the detached
+    single-use daemon, and any child forked before a signal bound `proc`.
+    They hold the signing password and device secret in their environment and would recreate the
+    home after it is removed."""
+    import time
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        pids = _home_processes(home)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and _home_processes(home):
+            time.sleep(0.05)
+
+
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def build():
+    if len(sys.argv) != 1:
+        raise RuntimeError("build-only export accepts no release/install/bump arguments")
+    expected = json.loads(subprocess.check_output(["node", "apps/auto/tools/hub-version.mjs"], cwd=ROOT))
+    item = json.loads(vault("item", "get", ITEM, "--vault", "DeLoSecrets", "--format", "json"))
+    aliases = [field.get("value") for field in item.get("fields", []) if field.get("label") == "key_alias"]
+    if len(aliases) != 1 or not aliases[0] or not any(f.get("name") == "keystore" for f in item.get("files", [])):
+        raise RuntimeError("release signing item needs one key_alias and its existing keystore attachment")
+    password = vault("read", "--no-newline", f"{REF}/password").decode()
+    if not password:
+        raise RuntimeError("release signing password is empty")
+    device_secret = vault("read", "--no-newline", DEVICE_REF).decode()
+    if not DEVICE_SECRET_PATTERN.fullmatch(device_secret):
+        raise RuntimeError("the Holocene Auto device secret must resolve to a 32-256 character token")
+    env = os.environ.copy()
+    sdk = Path(env.get("ANDROID_HOME", str(Path.home() / "Android/Sdk")))
+    env["ANDROID_HOME"] = str(sdk)
+    # Per-export private Gradle user home: daemon logs can persist a raw signing
+    # password even when stdout is redacted, so they must never reach the
+    # operator's shared ~/.gradle. This directory is removed on every exit path.
+    gradle_home = Path(tempfile.mkdtemp(prefix="holocene-auto-hub-gradle-"))
+    env["GRADLE_USER_HOME"] = str(gradle_home)
+    proc = None
+
+    def interrupted(signum, _frame):
+        # Only raise: the except branch below stops the child once any frame
+        # holding Popen's wait lock has unwound (calling proc.wait() here could
+        # deadlock on it). Further signals are ignored until cleanup finishes,
+        # so a second signal cannot abort the removal of the keystore and home.
+        # SIGKILL and host crashes cannot be intercepted; that is a documented limit.
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        raise RuntimeError(f"auto:hub-apk terminated by signal {signum}; cleaned up the export")
+
+    handlers = {sig: signal.signal(sig, interrupted) for sig in SIGNALS}
+    keystore_dir = None
+    try:
+        # Removed in the signal-safe finally below, never by a context manager
+        # whose own cleanup a signal could interrupt.
+        keystore_dir = Path(tempfile.mkdtemp(prefix="holocene-auto-hub-apk-"))
+        keystore = keystore_dir / "release.jks"
+        vault("read", "--out-file", str(keystore), f"{REF}/keystore")
+        keystore.chmod(0o600)
+        env.update(HOLOCENE_AUTO_RELEASE_KEYSTORE=str(keystore),
+                   HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD=password,
+                   HOLOCENE_AUTO_RELEASE_KEY_ALIAS=aliases[0],
+                   HOLOCENE_AUTO_RELEASE_KEY_PASSWORD=password,
+                   HOLOCENE_AUTO_DEVICE_ID=DEVICE_ID,
+                   HOLOCENE_AUTO_DEVICE_SECRET=device_secret)
+        # Never persist a raw log: Android failures can echo signing passwords.
+        proc = subprocess.Popen(["./gradlew", "assembleRelease", "--no-daemon", "--console=plain"],
+                                cwd=AUTO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        try:
+            output, _ = proc.communicate()
+        except BaseException:
+            # Any abnormal unwind (signals, BaseException) first stops the Gradle
+            # child group; normal completion does not reach this branch.
+            if proc.poll() is None:
+                _terminate_child(proc)
+            raise
+        output = output.decode(errors="replace").replace(password, "[REDACTED]").replace(device_secret, "[REDACTED]")
+        sys.stdout.write(output)
+        if proc.returncode:
+            raise RuntimeError(f"Gradle release APK export failed (exit {proc.returncode})")
+        shutil.rmtree(keystore_dir, ignore_errors=True)
+        artifact = ROOT / ARTIFACT
+        tools = sdk / "build-tools/35.0.0"
+        subprocess.run([str(tools / "apksigner"), "verify", "--print-certs", str(artifact)], check=True)
+        badging = subprocess.check_output([str(tools / "aapt"), "dump", "badging", str(artifact)], text=True)
+        identity = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
+        if not identity or identity.groups() != ("io.automaticai.holocene", str(expected["android_code"]), expected["version"]):
+            raise RuntimeError("built APK package/version/code does not match the Auto authority")
+        print(json.dumps({"artifact": ARTIFACT, "package": identity[1], **expected}))
+    finally:
+        # Ignore signals through cleanup, then restore the previous handlers last.
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            if proc is not None and proc.poll() is None:
+                _terminate_child(proc)
+            _stop_home_processes(gradle_home)
+        finally:
+            if keystore_dir is not None:
+                shutil.rmtree(keystore_dir, ignore_errors=True)
+            shutil.rmtree(gradle_home, ignore_errors=True)
+            for sig, previous in handlers.items():
+                signal.signal(sig, previous)
+
+
+if __name__ == "__main__":
+    try:
+        build()
+    except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        # Never stringify subprocess output or secret-bearing argv here.
+        print(f"auto:hub-apk: {error}", file=sys.stderr)
+        sys.exit(1)

@@ -218,4 +218,18 @@ and 150 ms on hardware (`SpeechTail`).
   then use `auto:sim` again. This erases app data and the saved snapshot.
 - On the Wayland desktop the emulator runs through XWayland (`QT_QPA_PLATFORM=xcb`); the script finds
   Mutter's Xauthority cookie itself when launched from a shell without it.
-- Do not change `versionCode`/`versionName` for dev work; releases go through `auto:release-bundle`.
+- Do not change `versionCode`/`versionName` for dev work. Holocene Auto versions ship only through mobile-deploy-hub: `mise run deploy` (dry run), then `mise run deploy --dry-run false` (real), or `mise run ship` for the coordinated front door. Never bump, tag, publish or install a release by hand. `mise run auto:hub-apk` exports a signed APK only; the former `auto:release-bundle`/AAB entry point is retired. Web/API deployment is separate: `mise run deploy:web-api`, `deploy:api`, or `deploy:web`.
+
+## Native device credential (HOLOC-73)
+
+The native host carries one per-device credential (`DeviceCredential`, device id `holocene-auto`) for any native-host
+consumer of a private Holocene endpoint. The agent-session digest read (`PadDigestClient.production()`, against the Agent
+Pad origin) is the first consumer; the Wingman session-focus routes of HOLOC-36 are next. It is injected at build time and
+is never committed or handed to the WebView/JS:
+
+- `mise run auto:hub-apk` reads `op://DeLoSecrets/Holocene Auto digest device/secret` through op-router and passes
+  `HOLOCENE_AUTO_DEVICE_ID=holocene-auto` and `HOLOCENE_AUTO_DEVICE_SECRET` to Gradle by environment, redacting the value
+  from Gradle output like the signing password. `build.gradle.kts` turns them into `BuildConfig.DEVICE_ID/DEVICE_SECRET`.
+- Unset (CI, a plain `auto:dev`), both fields are empty and live reads stay off. To carry it in a debug install, export
+  `HOLOCENE_AUTO_DEVICE_SECRET="$(op read 'op://DeLoSecrets/Holocene Auto digest device/secret')"` in that shell first.
+- The server side is `JEV_DIGEST_DEVICES` on `jev-rollup serve` (loopback 8768), keyed by the same device id.

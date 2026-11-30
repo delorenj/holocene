@@ -4,16 +4,16 @@ Level: any registered memo-capable agent and its exact Jev source session (`bels
 
 ## Boundary and release gate
 
-This candidate is for independent specification/quality review before landing. Nothing here installs, starts, provisions, publishes, or deploys a service. **Live digest reads stay disabled pending HOLOC-73.**
+The server side is **live since 2026-11-29 (HOLOC-73)**: Jev's digest reader, this consumer and the Traefik route are installed and answering; see "Live wiring (HOLOC-73)" below. Native-host adoption of the per-device secret (the Auto app side) is the remaining HOLOC-73 step. The review-time notes in this section describe the contract the live services enforce.
 
 - Jev owns the extractive roughly two-sentence digest and newest eligible source/session choice. The read-only source contract is `~/.agents/tools/jev-clairic/docs/agent-session-digest.md`.
-- `pad_digest.py` is the bounded authenticated loopback consumer at `127.0.0.1:8769`. It relays to Jev's `GET /v1/agent-session-digest` at `127.0.0.1:8768`, forwarding the authenticated device bearer. It does not install Jev or create a clock, model, bus fact, memo, bucket object, or public proxy.
+- `pad_digest.py` is the bounded authenticated consumer. It listens on loopback by default (`HOLOCENE_PAD_DIGEST_BIND`; the live unit names the docker0 gateway `172.17.0.1:8769` so Traefik in Docker can reach it, never `0.0.0.0`). It relays to Jev's `GET /v1/agent-session-digest` at `127.0.0.1:8768`, forwarding the authenticated device bearer, and keeps the Jev origin loopback-only whatever the bind. It does not create a clock, model, bus fact, memo or bucket object, and it is not itself a proxy: it serves only its own two paths.
 - Private GET `/v1/pad-digest?agentId=...` accepts optional `sourceSessionId`. `/v1/pad-summary` additionally requires exact `sourceSessionId` and `digestId`. Unknown/duplicate query fields, invalid identities and non-roster agents fail closed. Anonymous/wrong credentials get generic 401 before source access.
 - Available records require agent/session/thread/event attribution, independent timezone-aware source/projection ages <2 hours, ≤1200 text characters and ≤16 source IDs. Both Jev's ISO offsets and `Z` are accepted; naive timestamps fail closed. Digest identity hashes immutable substance, not projection refresh timestamps. A separate absolute expiry is the minimum of the three timestamps plus TTL. Summary re-reads that exact session/version and re-resolves voice after rendering, then rechecks expiry immediately before return. Changed/stale source or voice never plays.
 - Summary synthesis uses the existing Auto `Desk.voice_choice` resolver: registered Flume/Hermes rendered `tts.voice`, then nested `tts.vox.voice`, with the existing emergency/catalog fallback. No retired transport/tile voice override. Unknown available voice yields labelled unavailability, never invented speech.
 - JSON source reads are ≤16 KiB, decoded audio ≤2 MiB, two concurrent consumer requests, no redirects, bounded HTTP/TTS waits. Source connect/headers/body/decoding share one monotonic five-second deadline; request-local socket shutdown prevents a dripping peer renewing it. Native response reads are ≤3 MB with origin/path allowlists, a total five-second digest / thirty-second summary deadline, and bearer kept out of JS. No-store responses; no request/body logging or persisted summary audio.
-- `holocene-pad-digest.service` is a **disabled definition**, with no Install target and `HOLOCENE_PAD_DIGEST_ENABLED=0`. The executable also refuses by default or without a `JEV_DIGEST_DEVICES` environment map. No secrets are supplied.
-- `AgentPadHost` defaults to `PadDigestClient(null, null)`. Only a debuggable test host can replace that client. HOLOC-73 must own the approved native secret storage/provisioning and authenticated HTTPS ingress before changing that default. Never expose the loopback read anonymously through Pad's origin.
+- `holocene-pad-digest.service` is an **enabled user unit** (`HOLOCENE_PAD_DIGEST_ENABLED=1`, Install target, `Restart=on-failure`, ordered after `jev-digest-serve.service`). The executable still refuses without that opt-in or without any provisioned device. Secrets are never in the unit or any file: see "Live wiring (HOLOC-73)".
+- `AgentPadHost` defaults to `PadDigestClient(null, null)`. Only a debuggable test host can replace that client. The Auto app's native secret storage is the remaining HOLOC-73 step; the authenticated HTTPS ingress now exists (below). Never expose the loopback read anonymously through Pad's origin: the route carries the bearer check, and nothing else of 8768/8769 is exposed.
 
 ## UI/native behavior
 
@@ -50,7 +50,7 @@ All executions below used the isolated `holoc-51-focus` worktree with test-only 
 | `python3 -B -m unittest -v test_pad_digest` | 13/13 PASS; actual Jev producer→authenticated consumer HTTP, anonymous denial, offsets/naive/stale/future timestamps, final-voice expiry, real slow-drip headers/body, admission-slot recovery and malformed request-target refusal |
 | `ANDROID_HOME=… ./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` | PASS; XML reports 211 tests, 0 failures/errors/skips; real bridge→arbiter queued-expiry test and native five-second slow-drip headers/body tests |
 | `git diff --check` | PASS |
-| Consumer start with opt-in and device map unset | Expected exit 1: private digest reads disabled (HOLOC-73) |
+| Consumer start with opt-in and device map unset | Expected exit 1: private digest reads disabled (no devices) |
 
 The independent review probes were read and rerun **unchanged**, with source SHA-256 checks before/after. They assert the original defects, not success, so nonzero exits are not reported as passing tests:
 
@@ -73,4 +73,24 @@ The original candidate passed `test_pad_digest test_converse_pipeline` (72/72). 
 
 ## Parent-owned gates after independent review
 
-Commit/merge/push the exact reviewed candidate, then use existing `mise run deploy` / `deploy:api` / `deploy:web`; Pad through `mise run pad:build`. Auto ships only via mobile-deploy-hub (`mise run deploy`), never a hand-installed release. Verify public rendered UI and approved native host after deployment. This candidate's browser/loopback/native-unit fixtures do not claim live acoustic or device-adoption proof. Live private reads remain disabled even after deployment until HOLOC-73 is answered.
+Commit/merge/push the exact reviewed candidate, then use existing `mise run deploy:web-api` / `deploy:api` / `deploy:web`; Pad through `mise run pad:build`. Auto ships only via mobile-deploy-hub (`mise run deploy`), never a hand-installed release. Verify public rendered UI and approved native host after deployment. This candidate's browser/loopback/native-unit fixtures do not claim live acoustic or device-adoption proof. The live server is answered and running (HOLOC-73); live acoustic and device-adoption proof still wait on the Auto app consuming its secret.
+
+## Live wiring (HOLOC-73, 2026-11-29)
+
+Level: the per-device credential for **any** Holocene Auto native-host consumer (`belsky-doctrine`). One device id -> secret map, enabled for device `holocene-auto` first; the digest read is its first consumer and the Wingman session-focus routes (HOLOC-36) are next.
+
+```
+Auto native host --Bearer--> https://agent-pad.delo.sh | agents.delo.sh
+  /v1/pad-digest, /v1/pad-summary ONLY  (Traefik file route agent-pad-digest, priority 1000, no google-auth)
+  -> host.docker.internal:8769 = 172.17.0.1:8769   holocene-pad-digest.service   pad_digest.py
+  -> 127.0.0.1:8768                                jev-digest-serve.service      jev-rollup serve
+  -> ~/.local/state/jev-rollup/agent-session-digests.json  (written by the Candybar `jev-rollup tick`)
+```
+
+- **The secret.** One 48-character value in DeLoSecrets, `op://DeLoSecrets/Holocene Auto digest device/secret` (OpenBao item `tr8zqze67sgjg7uvww2qwwzg0v`). It is never printed, committed or written to a file. Each service reads it at start through `op run --env-file=...env.op`, so it exists only in that process's environment.
+- **The device map.** `JEV_DIGEST_DEVICE_<ID>=op://...` is device `<id>` (lower-cased, `_` -> `-`): `JEV_DIGEST_DEVICE_HOLOCENE_AUTO` is `holocene-auto`. `op run` resolves only whole-value refs, which is why a device is one env var and not a JSON map. The legacy `JEV_DIGEST_DEVICES` JSON map is still read, and a variable overrides a JSON entry of the same id. An unresolved `op://` string is refused as a credential. The Holocene side is `device_credentials.load_devices()` (shared by every Auto native-host consumer); Jev's side is `jev_session_digest.device_credentials()`, the same convention. **To add a device (or rotate the secret): add one line to `holocene-pad-digest.env.op` here and to `jev-digest-serve.env.op` in `~/.agents/tools/jev-clairic/systemd/`, then restart both units.** Both services must hold the same secret because the consumer forwards the bearer to Jev.
+- **Units.** `jev-digest-serve.service` (`~/.agents/tools/jev-clairic/systemd/`, loopback 8768) and `holocene-pad-digest.service` (this directory, 172.17.0.1:8769), each installed with `systemctl --user link` then `enable --now`. Neither adds a clock: Jev's snapshot is written by the existing Candybar tick. `op run` strips `OP_SERVICE_ACCOUNT_TOKEN` from the child, so the consumer also gets `VOX_API_KEY` from its env file (an in-process `op read` of `VOX_API_KEY_REF` cannot work under `op run`); without it `/v1/pad-summary` answers `voice_unavailable`.
+- **Ingress.** `~/docker/core/traefik/traefik-data/dynamic/agent-pad-digest.yml`: `(Host(agent-pad.delo.sh) || Host(agents.delo.sh)) && (Path(/v1/pad-digest) || Path(/v1/pad-summary))`, priority 1000 over the Host-only `agent-pad` router, `websecure`, letsencrypt. `Path`, not `PathPrefix`: `/v1/pad-digest/`, `/v1/agent-session-digest` and everything else fall through to the Pad site (404). Port 8768 and every other 8769 path stay unexposed.
+- **Bind address.** `HOLOCENE_PAD_DIGEST_BIND` takes one literal interface address (default `127.0.0.1`); `0.0.0.0`, `::`, multicast and hostnames are refused. The unit sets `172.17.0.1`, the pattern `form-intake` and `target-watch-sink` use.
+
+Verified against the public route on 2026-11-29 with agent `33god-pm`: anonymous 401 and wrong bearer 401 (`{"error":"unauthorized"}`, `Cache-Control: no-store`), correct device bearer 200 (`status: available`), `/v1/pad-summary` without `sourceSessionId`/`digestId` 400 `invalid_request`, with them 200 `available` carrying vox audio, a non-roster agent 404, POST 405, and the unrouted paths above 404 from the Pad site. Tests: `python3 -B -m unittest -v test_pad_digest test_device_credentials` here, `python3 -B -m unittest discover -s tests -p 'test_agent_session_digest.py'` in the Jev tool.
