@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { request } from "node:http";
 import Fastify from "fastify";
 import { registerSessionFocusRoutes, opCredentialsProvider, type FocusDeps } from "./session-focus.js";
 import { registerHttpPolicy } from "./http-policy.js";
@@ -108,6 +109,39 @@ test('device provider reuses HOLOC-73 map, per-device override and exact existin
   assert.deepEqual(await deviceCredentialsProvider({})(), []);
   assert.deepEqual(await deviceCredentialsProvider({ JEV_DIGEST_DEVICES: '[]' })(), []);
   assert.deepEqual(await deviceCredentialsProvider({ JEV_DIGEST_DEVICE_X: ref }, async () => { throw Error('private') })(), []);
+});
+
+test('real HTTP encoded static segments cannot bypass empty-device auth or OPTIONS policy in either hook order', async () => {
+  for (const policyFirst of [false, true]) {
+    const app = Fastify(); let calls = 0;
+    if (policyFirst) registerHttpPolicy(app);
+    registerSessionFocusRoutes(app, { baseUrl: 'http://127.0.0.1:8791/v1/session-focus',
+      credentials: async () => ({ clientId: 'fixture', clientSecret: 'fixture' }),
+      fetchImpl: (async () => { calls++; return Response.json({ fixture: true }); }) as typeof fetch }, async () => []);
+    if (!policyFirst) registerHttpPolicy(app);
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const cases = [
+        ['GET', '/api/%73ession-focus/projects'], ['POST', '/api/session%2dfocus/sessions'],
+        ['PUT', '/%61pi/session-focus/sessions/' + ID], ['PATCH', '/api/session-focus/sessions/%31' + ID.slice(1)],
+        ['DELETE', '/api/%73ession-focus/sessions/' + ID], ['OPTIONS', '/api/%73ession-focus/projects'],
+        ['OPTIONS', '/%61pi/session%2Dfocus/sessions'],
+      ];
+      for (const [method, path] of [...cases, ['GET', '/api/session-focus/projects'], ['OPTIONS', '/api/session-focus/projects']]) {
+        const result = await new Promise<{ status: number; headers: Record<string, unknown> }>((resolve, reject) => {
+          const req = request(address + path, { method, headers: { origin: 'https://untrusted.invalid', 'content-type': 'application/json' } }, res => {
+            res.resume(); res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers }));
+          });
+          req.on('error', reject); req.end(method === 'POST' || method === 'PUT' || method === 'PATCH' ? '{"text":"fixture","projects":[]}' : undefined);
+        });
+        assert.equal(result.status, path.includes('%') ? 404 : 401, `${method} ${path}, policyFirst=${policyFirst}`);
+        assert.equal(result.headers['cache-control'], 'no-store');
+        assert.equal(result.headers['access-control-allow-origin'], undefined);
+        assert.equal(result.headers['access-control-allow-methods'], undefined);
+      }
+      assert.equal(calls, 0);
+    } finally { await app.close(); }
+  }
 });
 
 test('real op provider exposes explicit invalidation without exposing cached values', async () => {

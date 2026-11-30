@@ -19,7 +19,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authorizedDevice, deviceCredentialsProvider } from "./focus-device-auth.js";
-import { isFocusPath } from "./http-policy.js";
+import { isFocusRequest, noncanonicalFocusPath } from "./http-policy.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -147,8 +147,9 @@ function ifMatchOf(req: FastifyRequest): string | undefined {
 
 export function registerSessionFocusRoutes(app: FastifyInstance, deps: FocusDeps = defaultFocusDeps(), devices = deviceCredentialsProvider()) {
   app.addHook("onRequest", async (req, reply) => {
-    if (!isFocusPath(req.url)) return;
+    if (!isFocusRequest(req)) return;
     reply.header("Cache-Control", "no-store");
+    if (noncanonicalFocusPath(req)) return reply.code(404).send({ error: "not_found" });
     if (!await authorizedDevice(req.headers.authorization, devices)) return reply.code(401).send({ error: "unauthorized" });
     const resource = req.url.split("?")[0];
     if (!/^\/api\/session-focus\/(?:projects|sessions(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/iu.test(resource))

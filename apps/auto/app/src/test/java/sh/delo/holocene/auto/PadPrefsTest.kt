@@ -30,6 +30,25 @@ class PadPrefsTest {
         assertEquals(id, PadPrefs(store).get("wingman.session_id"))
     }
 
+    @Test fun pendingCreateIdentityAndFullDraftSurviveColdStartAndClear() {
+        val store = MemStore()
+        val id = "11111111-1111-4111-8111-111111111111"
+        val draft = """{"session_id":"$id","text":"${"focus ".repeat(1300)}","projects":[{"mention":"unclear"}]}"""
+        assertTrue(draft.length > PadPrefs.MAX_VALUE)
+        val p = PadPrefs(store)
+        assertTrue(p.set("wingman.pending_create_draft", draft))
+        assertTrue(p.set("wingman.pending_create_id", id))
+        val cold = PadPrefs(store)
+        assertEquals(id, cold.get("wingman.pending_create_id"))
+        assertEquals(draft, cold.get("wingman.pending_create_draft"))
+        assertEquals("", cold.get("wingman.session_id"))
+        assertTrue(cold.set("wingman.pending_create_id", ""))
+        assertTrue(cold.set("wingman.pending_create_draft", ""))
+        assertEquals("", PadPrefs(store).get("wingman.pending_create_draft"))
+        assertFalse(p.set("wingman.pending_create_draft", "x".repeat(PadPrefs.MAX_FOCUS_DRAFT + 1)))
+        assertFalse(p.set("wingman.pending_create_id", "x".repeat(PadPrefs.MAX_VALUE + 1)))
+    }
+
     @Test fun otherKeysAreRefusedBothWays() {
         val s = MemStore()
         val p = PadPrefs(s)

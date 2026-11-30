@@ -21,15 +21,16 @@ class PadPrefs(private val store: Store) {
     fun get(key: String): String = if (allowed(key)) store.get(key).orEmpty() else ""
 
     fun set(key: String, value: String): Boolean {
-        if (!allowed(key) || value.length > MAX_VALUE) return false
+        if (!allowed(key) || value.length > (if (key == "wingman.pending_create_draft") MAX_FOCUS_DRAFT else MAX_VALUE)) return false
         store.put(key, value)
         return true
     }
 
     companion object {
         const val MAX_VALUE = 2048
+        const val MAX_FOCUS_DRAFT = 65536
         const val PREFS_NAME = "pad"
-        val KEYS = setOf("agentpad.lastDoneReply", "wingman.session_id")
+        val KEYS = setOf("agentpad.lastDoneReply", "wingman.session_id", "wingman.pending_create_id", "wingman.pending_create_draft")
 
         fun allowed(key: String) = key in KEYS
 

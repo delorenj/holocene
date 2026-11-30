@@ -23,7 +23,7 @@ import {
   saveAck,
   surfaceFromSearch,
   type ProjectChoice,
-  savedChoices, toggleChoice, reconnect, newSessionId,
+  savedChoices, toggleChoice, reconnect, newSessionId, monitoringAt, readPendingCreate, missingSession,
   SESSION_PREF,
   FOCUS_URL,
 } from './wingman.ts'
@@ -266,6 +266,39 @@ test('attention outranks progress across tabs; contract stall timestamps are ret
   assert.equal(m.projects[0].observations[0].last_progress_at, 'p')
   assert.equal(m.projects[0].observations[0].unchanged_since, 'u')
   assert.equal(m.projects[0].observations[0].state_since, 's')
+})
+
+test('presentation expiry uses producer timestamps/bound and never upgrades retained or off-duty data', () => {
+  const at = Date.parse('2026-11-30T12:00:00Z')
+  const m = normMonitoring({ status: 'fresh', on_duty: true, as_of: new Date(at).toISOString(), max_age_seconds: 120,
+    projects: [{ mention: 'H', resolution: 'resolved', status: 'fresh', observations: [
+      { state: 'decision', reason: 'choice', freshness: 'fresh', evidence: 'attention', observed_at: new Date(at - 110_000).toISOString() },
+    ] }] })!
+  assert.equal(m.max_age_seconds, 120)
+  assert.equal(monitoringAt(m, at).status, 'fresh')
+  const expired = monitoringAt(m, at + 11_000)
+  assert.equal(expired.status, 'stale'); assert.equal(expired.projects[0].observations[0].freshness, 'stale')
+  assert.equal(expired.projects[0].observations[0].evidence, 'unavailable')
+  assert.notEqual(projectLine(expired.projects[0]), 'wants your attention')
+  const outage = monitoringAt(m, at, true)
+  assert.equal(outage.status, 'unavailable'); assert.equal(outage.projects[0].status, 'unavailable')
+  assert.equal(outage.projects[0].observations[0].evidence, 'unavailable')
+  assert.equal(monitoringAt({ ...m, max_age_seconds: null }, at).status, 'unavailable')
+  assert.equal(monitoringAt({ ...m, as_of: 'invalid' }, at).status, 'unavailable')
+  assert.equal(monitoringAt(m, at - 121_000).status, 'stale', 'future dates never fresh')
+  assert.equal(monitoringAt({ ...m, status: 'off_duty', on_duty: false }, at).status, 'off_duty')
+  assert.equal(monitoringAt({ ...m, status: 'stale' }, at).status, 'stale')
+  assert.equal(m.status, 'fresh', 'pure presentation never mutates retained producer data')
+})
+
+test('pending create joins UUID and exact draft/order; only upstream definitive absence permits reconfirm', () => {
+  const draft = { session_id: ID, text: 'verbatim  focus', projects: [{ mention: 'B', project_id: 'b' }, { mention: 'unclear' }] }
+  assert.deepEqual(readPendingCreate(ID, JSON.stringify(draft)), draft)
+  for (const bad of ['', '{', JSON.stringify({ ...draft, session_id: 'other' }), JSON.stringify({ ...draft, projects: [{}] }), JSON.stringify({ ...draft, text: '' })]) assert.equal(readPendingCreate(ID, bad), null)
+  assert.equal(readPendingCreate('../hands', JSON.stringify(draft)), null)
+  assert.equal(missingSession({ status: 404, etag: null, body: { error: 'session not found' } }), true)
+  for (const status of [0, 401, 403, 503]) assert.equal(missingSession({ status, etag: null, body: { error: 'session not found' } }), false)
+  assert.equal(missingSession({ status: 404, etag: null, body: { error: 'not_found' } }), false)
 })
 
 test('UUID fallback feature detects crypto rather than crashing or guessing an id', () => {

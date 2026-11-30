@@ -9,6 +9,8 @@
 export const FOCUS_URL = '/api/session-focus'
 /** Native pref / localStorage key holding this pad's session id across cold starts. */
 export const SESSION_PREF = 'wingman.session_id'
+export const PENDING_ID_PREF = 'wingman.pending_create_id'
+export const PENDING_DRAFT_PREF = 'wingman.pending_create_draft'
 export const REFRESH_MS = 15_000
 
 export type FocusProject = { project_id: string; name: string }
@@ -28,7 +30,7 @@ export type Observation = {
   unchanged_since?: string | null
 }
 export type ProjectRow = SessionMention & { status: WatchStatus; observations: Observation[] }
-export type Monitoring = { status: WatchStatus; on_duty: boolean | null; as_of: string; projects: ProjectRow[] }
+export type Monitoring = { status: WatchStatus; on_duty: boolean | null; as_of: string; max_age_seconds: number | null; projects: ProjectRow[] }
 export type HistoryEntry = { revision: number; operation: string; text: string | null; at: string }
 export type FocusSession = {
   session_id: string
@@ -145,8 +147,33 @@ export function normMonitoring(raw: unknown): Monitoring | null {
     status: oneOf(o.status, STATUSES, 'unavailable'),
     on_duty: typeof o.on_duty === 'boolean' ? o.on_duty : null,
     as_of: str(o.as_of, 60),
+    max_age_seconds: typeof o.max_age_seconds === 'number' && Number.isFinite(o.max_age_seconds) && o.max_age_seconds > 0 ? o.max_age_seconds : null,
     projects: rows,
   }
+}
+
+/** Presentation expiry only: never classify state, infer duty, or upgrade producer statuses. */
+export function monitoringAt(m: Monitoring, now: number, readFailed = false): Monitoring {
+  const limit = m.max_age_seconds
+  const age = (stamp: string) => (now - Date.parse(stamp)) / 1000
+  const usable = (stamp: string) => limit !== null && Number.isFinite(age(stamp)) && age(stamp) >= 0 && age(stamp) <= limit
+  const unavailable = readFailed || limit === null || !Number.isFinite(age(m.as_of))
+  const projects = m.projects.map(p => {
+    const observations = p.observations.map(o => {
+      const freshness = unavailable ? 'unavailable' as const : !usable(o.observed_at) ? 'stale' as const : o.freshness
+      return { ...o, freshness, evidence: freshness === 'fresh' && m.on_duty === true && !readFailed ? o.evidence : 'unavailable' as const }
+    })
+    const status: WatchStatus = readFailed ? 'unavailable' : p.status !== 'fresh' ? p.status
+      : unavailable || !observations.length ? 'unavailable'
+      : !usable(m.as_of) || observations.some(o => o.freshness === 'stale') ? 'stale'
+      : observations.some(o => o.freshness !== 'fresh') ? 'unavailable' : p.status
+    return { ...p, status, observations }
+  })
+  const status: WatchStatus = readFailed ? 'unavailable' : m.status !== 'fresh' ? m.status
+    : unavailable || m.on_duty !== true || !projects.length ? 'unavailable'
+    : !usable(m.as_of) || projects.some(p => p.status === 'stale') ? 'stale'
+    : projects.some(p => p.status !== 'fresh') ? 'unavailable' : m.status
+  return { ...m, status, projects }
 }
 
 /** The live session to reconnect to: the oldest active one (the contract's priority tiebreak). */
@@ -300,6 +327,24 @@ export function newSessionId(source: Pick<Crypto, 'randomUUID' | 'getRandomValue
   const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
   return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`
 }
+
+export type PendingCreate = { session_id: string; text: string; projects: ProjectChoice[] }
+/** Separate native preferences are joined by UUID; partial/corrupt writes never authorize a create. */
+export function readPendingCreate(id: string, draft: string): PendingCreate | null {
+  try {
+    const o = rec(JSON.parse(draft))
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(id) || o?.session_id !== id || typeof o.text !== 'string' || !o.text.trim() || o.text.length > 8000 || !Array.isArray(o.projects) || o.projects.length > 50) return null
+    const projects: ProjectChoice[] = []
+    for (const item of o.projects) {
+      const p = rec(item)
+      if (!p || typeof p.mention !== 'string' || !p.mention || p.mention.length > 500 || (p.project_id !== undefined && (typeof p.project_id !== 'string' || !p.project_id || p.project_id.length > 200))) return null
+      projects.push(p.project_id ? { mention: p.mention, project_id: p.project_id as string } : { mention: p.mention })
+    }
+    return { session_id: id, text: o.text, projects }
+  } catch { return null }
+}
+/** Only the authenticated upstream's definitive resource absence, not an ingress/router 404. */
+export const missingSession = (reply: FocusReply) => reply.status === 404 && rec(reply.body)?.error === 'session not found'
 
 /** A failed remembered read must never become first-use/create. */
 export async function reconnect(f: FetchLike, saved: string): Promise<SessionView | 'empty' | 'unavailable'> {

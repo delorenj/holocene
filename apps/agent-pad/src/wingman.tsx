@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { durableGet, durableSet } from './durable'
 import { focusTransport } from './focus-transport'
 import {
-  type FocusProject, type SessionView, type ProjectChoice,
-  REFRESH_MS, SESSION_PREF, amendSession, createSession, endSession, getProjects, getSession,
-  monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView,
-  replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect,
+  type FocusProject, type SessionView, type ProjectChoice, type PendingCreate,
+  REFRESH_MS, SESSION_PREF, PENDING_ID_PREF, PENDING_DRAFT_PREF, amendSession, createSession, endSession, getProjects, getSession,
+  monitoringAt, monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView,
+  replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect, readPendingCreate, missingSession,
 } from './wingman'
 
 const bg: React.CSSProperties = { minHeight: '100vh', background: '#0b0f16', color: '#e6e6e6', padding: 24, fontFamily: 'system-ui, sans-serif', fontSize: 20, lineHeight: 1.4 }
@@ -30,14 +30,24 @@ export function WingmanSurface() {
   // Immutable editor snapshot: background reads cannot silently advance the correction's precondition.
   const [editor, setEditor] = useState<{ kind: Editor; view: SessionView } | null>(null)
   const [busy, setBusy] = useState(false)
-  const pendingId = useRef('')
+  const pending = useRef<PendingCreate | null>(null)
+  const [recovering, setRecovering] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  const pref = (key: string) => durableGet(key, (window as any).HoloceneNative, safeLs())
+  const putPref = (key: string, value: string) => durableSet(key, value, (window as any).HoloceneNative, safeLs())
   const viewRef = useRef(view); viewRef.current = view
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false; transport.close() }, [transport])
   const apply = useCallback((v: SessionView) => {
     if (!alive.current) return
-    setView(v)
+    setView(v); setReadFailed(false); setNow(Date.now())
     durableSet(SESSION_PREF, v.session.session_id, (window as any).HoloceneNative, safeLs())
+    if (durableGet(PENDING_ID_PREF, (window as any).HoloceneNative, safeLs()) === v.session.session_id) {
+      durableSet(PENDING_ID_PREF, '', (window as any).HoloceneNative, safeLs())
+      durableSet(PENDING_DRAFT_PREF, '', (window as any).HoloceneNative, safeLs())
+      pending.current = null
+    }
   }, [])
   const registry = useCallback(async () => {
     const r = await getProjects(f)
@@ -47,21 +57,38 @@ export function WingmanSurface() {
   }, [f])
   const boot = useCallback(async () => {
     setPhase('loading')
-    const saved = durableGet(SESSION_PREF, (window as any).HoloceneNative, safeLs())
+    const pendingId = pref(PENDING_ID_PREF)
+    pending.current = readPendingCreate(pendingId, pref(PENDING_DRAFT_PREF))
+    const saved = pref(SESSION_PREF)
+    if (pendingId) {
+      // A pending UUID takes priority over the last confirmed session; cold start only reads.
+      const read = await getSession(f, pendingId)
+      if (!alive.current) return
+      const next = readSessionView(read)
+      if (next && next.session.session_id === pendingId) { apply(next); setPhase('active'); return }
+      if (pending.current && missingSession(read)) {
+        setDraft(pending.current.text); setChoices(pending.current.projects); setRecovering(true)
+        await registry(); setNote('Wingman confirms this pending session does not exist. Review the retained draft and explicitly reconfirm creation with the same UUID.'); setPhase('capture'); return
+      }
+      setPhase('unavailable'); setNote('Pending save cannot be resolved. Retry reconnect; no create was sent.'); return
+    }
     const result = await reconnect(f, saved)
     if (!alive.current) return
     if (result === 'unavailable') { setPhase('unavailable'); setNote('Cannot read your saved focus. Retry reconnect; no new session was created.'); return }
     if (result !== 'empty') { apply(result); setPhase('active'); return }
     await registry()
-    setPhase('capture')
+    setRecovering(false); setPhase('capture')
   }, [f, apply, registry])
   useEffect(() => { void boot() }, [boot])
   const refresh = useCallback(async () => {
     const cur = viewRef.current
     if (!cur) return
     const next = readSessionView(await getSession(f, cur.session.session_id))
-    if (next) apply(next)
-    else if (alive.current) setNote('Wingman unavailable or invalid response/ETag; showing the last read')
+    if (next) { apply(next); setNote(cur => cur.startsWith('Wingman unavailable or invalid response/ETag;') ? '' : cur) }
+    else if (alive.current) {
+      setReadFailed(true)
+      setNote('Wingman unavailable or invalid response/ETag; retained observations are historical.')
+    }
   }, [f, apply])
   useEffect(() => {
     if (phase !== 'active') return
@@ -70,6 +97,12 @@ export function WingmanSurface() {
     document.addEventListener('visibilitychange', visible)
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', visible) }
   }, [phase, refresh])
+  useEffect(() => {
+    if (phase !== 'active') return
+    // Page-only presentation clock: expires producer data even while a read is stalled.
+    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [phase])
   useEffect(() => {
     ;(window as any).__hnWingmanCapture = (text: unknown) => {
       if (typeof text === 'string') { setDraft(text); setNote('Capture ready. Read back and correct before saving; nothing was sent.') }
@@ -95,21 +128,37 @@ export function WingmanSurface() {
   }
   const save = async () => {
     if (busy || !draft.trim()) return
-    if (!pendingId.current) pendingId.current = newSessionId(globalThis.crypto) ?? ''
-    if (!pendingId.current) { setNote('Secure session identity unavailable; nothing saved.'); return }
-    const id = pendingId.current
-    // Persist BEFORE create. A lost response/cold start must reconnect to this exact identity.
-    durableSet(SESSION_PREF, id, (window as any).HoloceneNative, safeLs())
     setBusy(true)
     try {
-      let reply = await createSession(f, { session_id: id, text: draft, projects: choices })
-      if (reply.status === 409 || reply.status === 0 || reply.status >= 500) {
-        const read = await getSession(f, id)
-        if (readSessionView(read)) reply = read
+      const prior = pending.current
+      if (prior) {
+        // A confirmation always re-reads first; even a previous definitive 404 may now exist.
+        const read = await getSession(f, prior.session_id)
+        const existing = readSessionView(read)
+        if (existing && existing.session.session_id === prior.session_id) { apply(existing); setPhase('active'); return }
+        if (!missingSession(read)) { setPhase('unavailable'); setNote('Pending save remains uncertain. No create was sent; retry reconnect.'); return }
       }
-      const next = readSessionView(reply)
-      if (next) { apply(next); pendingId.current = ''; setPhase('active'); setNote(saveAck(next.monitoring.status)) }
-      else setNote(`Save not confirmed (${reply.status}); retry uses the same session identity. Invalid or missing ETag also refuses readback.`)
+      const id = prior?.session_id ?? newSessionId(globalThis.crypto)
+      if (!id) { setNote('Secure session identity unavailable; nothing saved.'); return }
+      const body = { session_id: id, text: draft, projects: choices }
+      const encoded = JSON.stringify(body)
+      if (!readPendingCreate(id, encoded) || new TextEncoder().encode(encoded).byteLength > 65536) { setNote('Draft is too large or invalid; nothing sent.'); return }
+      // Save draft before identity; a partial write fails closed on the next boot. Confirmed id is separate.
+      putPref(PENDING_DRAFT_PREF, encoded); putPref(PENDING_ID_PREF, id)
+      const native = (window as any).HoloceneNative
+      const persisted = (key: string) => {
+        try { return typeof native?.getPref === 'function' ? native.getPref(key) : pref(key) }
+        catch { return '' }
+      }
+      if (persisted(PENDING_ID_PREF) !== id || persisted(PENDING_DRAFT_PREF) !== encoded) {
+        setNote('Cannot durably retain this draft; nothing sent. Update the native host or storage before saving.'); return
+      }
+      pending.current = body
+      const reply = await createSession(f, body)
+      let next = readSessionView(reply)
+      if (!next) next = readSessionView(await getSession(f, id))
+      if (next && next.session.session_id === id) { apply(next); setPhase('active'); setNote(saveAck(next.monitoring.status)) }
+      else { setPhase('unavailable'); setNote(`Save not confirmed (${reply.status}). Draft and UUID retained; reconnect before any explicit reconfirmation.`) }
     } finally { setBusy(false) }
   }
   const mutate = async () => {
@@ -150,14 +199,15 @@ export function WingmanSurface() {
   if (phase === 'loading') return <div style={bg}>Reading focus…</div>
   if (phase === 'unavailable') return <div style={bg}><p role="status">{note}</p><button style={btn} onClick={() => void boot()}>Retry reconnect</button></div>
   if (phase === 'capture') return <div style={bg}><h1>Session focus</h1><p>Monitoring intent only. Nothing here dispatches, sends or schedules work.</p>
-    <div style={card}>{captureEditor}{picker}<button style={btn} disabled={busy || !draft.trim()} onClick={() => void save()}>Save focus</button><p role="status">{note}</p></div></div>
-  const session = view!.session, monitoring = view!.monitoring
+    <div style={card}>{recovering && <p>Pending session UUID: {pending.current?.session_id}. No automatic retry.</p>}{captureEditor}{picker}<button style={btn} disabled={busy || !draft.trim()} onClick={() => void save()}>{recovering ? 'Reconfirm create with same UUID' : 'Save focus'}</button><p role="status">{note}</p></div></div>
+  const session = view!.session, monitoring = monitoringAt(view!.monitoring, now, readFailed)
   const ended = session.ended_at !== null || monitoring.status === 'ended'
   return <div style={bg}><h1>Session focus</h1>
     <div style={card}><p>Your focus (verbatim):</p><blockquote style={quote}>{session.guidance}</blockquote>
       {session.original_text !== session.guidance && <><p>Original capture:</p><blockquote style={quote}>{session.original_text}</blockquote></>}
       <p>revision {session.revision} · updated {session.updated_at} · monitoring only, no actions</p></div>
     <div style={card}><strong>{monitoringLine(monitoring.status)}</strong>
+      {(readFailed || monitoring.status === 'stale' || monitoring.status === 'unavailable') && <p>Retained observations are historical, not current monitoring.</p>}
       <ol>{monitoring.projects.map((p, i) => <li key={i}><strong>{p.mention}</strong> — {projectLine(p)}
         {p.observations.map((o, j) => <div key={j} style={{ fontSize: 17, marginBottom: 12 }}>
           State: {o.state || 'unavailable'} · Reason: {o.reason || 'unavailable'} · {o.freshness}<br />
@@ -173,7 +223,7 @@ export function WingmanSurface() {
         <button style={btn} disabled={busy || (editor.kind !== 'end' && !draft.trim())} onClick={() => void mutate()}>Confirm {editor.kind}</button>
         <button style={ghost} disabled={busy} onClick={() => setEditor(null)}>Cancel</button></>}</div>}
     {ended && <div style={card}><p>This focus has ended; history is kept.</p><button style={btn} onClick={() => {
-      pendingId.current = ''; setEditor(null); setView(null); setDraft(''); setChoices([]); setNote(''); void registry(); setPhase('capture')
+      pending.current = null; setRecovering(false); setEditor(null); setView(null); setDraft(''); setChoices([]); setNote(''); void registry(); setPhase('capture')
     }}>Start a new focus</button></div>}<p role="status">{note}</p>
   </div>
 }

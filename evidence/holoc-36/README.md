@@ -1,7 +1,10 @@
 # HOLOC-36 — Wingman session-focus repair evidence
 
-Candidate: branch `holoc-36-wingman`, tip = the commit that adds this file
-(merge base with origin/main: `30f0040`; pre-repair head `d74184c`).
+Candidate: branch `holoc-36-wingman`; current repair = the commit last changing
+this file. Initial candidate `021c273886c3754ebab5a0a5eadd6753c4197a7a` was
+**fixes-required** on independent review (see round 2 below). Main was merged in
+commit `30f0040`, with main ancestor `bdea502b64c068f361c9ed76e4de4293a7d938c1`;
+pre-repair head `d74184c`. No further main merge was performed in round 2.
 Scope: implement/test/commit/push only. No main landing, no live deployment,
 no service restarts, no credential changes, no Plane writes.
 
@@ -68,7 +71,7 @@ workaround). API authenticates per request via `focus-device-auth.ts`
 overrides, whole-value `op://` refs resolved in memory, sha256
 `timingSafeEqual`, unresolved/short/malformed refs refused).
 
-## Commands and results (this worktree, 2026-11-30)
+## Initial candidate checks (021c273, superseded by round 2 below)
 
 | Gate | Command | Result |
 |---|---|---|
@@ -85,6 +88,77 @@ overrides, whole-value `op://` refs resolved in memory, sha256
 No secrets were present in the Android environment; Gradle output contains no
 credential material. All fixtures are loopback/synthetic; no live duty, voice,
 hands, surveys, bus publishers, services or Traefik/docker state was touched.
+
+## Round 2 — independent review reproductions and repairs (2026-11-30)
+
+Read the reviewer's `holoc36-review-021c273-auth-socket.mts` and
+`holoc36-review-021c273-adversarial.mjs` in private scratch. The earlier passing
+checks did **not** establish security for encoded static route aliases or
+truthful refresh/create-recovery transitions. This repair closes those holes:
+
+- **P1 auth/CORS:** `isFocusRequest` examines the **registered Fastify route**
+  independently of raw URL spelling, plus a decoded focus-scope check for
+  unregistered/OPTIONS paths. Encoded scope aliases are refused (404) before
+  global anonymous OPTIONS handling. The same boundary strips CORS and sets
+  no-store on replies. Session auth no longer depends on raw `req.url` prefix.
+  Real `node:http` loopback tests use an **empty device set**, synthetic upstream,
+  and both hook orders. The reviewer's encoded GET/POST/PUT/OPTIONS plus
+  PATCH/DELETE/encoded UUID cases return 404; canonical anonymous requests
+  return 401. All 18 socket cases have no-store/no ACAO and **zero upstream calls**.
+- **P2 stale truth:** a failed refresh immediately marks retained monitoring
+  unavailable/historical (guidance and observation fields remain visible).
+  A pure display-only `monitoringAt` retains the producer's `max_age_seconds`
+  and expires `observed_at`/`as_of` on a page presentation tick, even while
+  refresh is in flight. Missing, invalid and future timestamps cannot claim
+  current data. It only downgrades producer classifications, never runs a
+  watcher/classifier or infers duty. A valid later read clears the failure.
+- **P2 create recovery:** pending UUID and UUID-bound verbatim draft/ordered
+  choices are separate durable keys (`wingman.pending_create_id`,
+  `wingman.pending_create_draft`), not the last confirmed session key. Native
+  PadPrefs allowlists them with a draft-specific 65,536-character cap (other
+  key limits remain unchanged). Exact storage readback is required before
+  POST. Cold startup is GET-only; only the authenticated upstream's
+  `404 {"error":"session not found"}` restores the draft and offers explicit
+  **Reconfirm create with same UUID**. The click re-reads before POST. 401,
+  503, generic/router404 or invalid readback never create/replay. A successful
+  pending GET resolves a lost response without POST and clears pending prefs.
+  Partial/corrupt pending draft/id pairs fail closed. Existing pre-repair UUIDs
+  whose draft was already lost cannot reconstruct prose; they remain read-only
+  failures rather than guessing a draft or new identity.
+- **Publication handoff:** optional `services/session-focus/wingman-focus.service`
+  is a Holocene-owned foreground service runner only. It invokes the existing
+  `%h/.local/bin/wingman focus-serve --port 8791` with explicit router PATH;
+  no timer, duty dependency/start, edge route, secrets or service installation.
+  Verified read-only: `command -v wingman` → `/home/delorenj/.local/bin/wingman`,
+  realpath → `/home/delorenj/.local/share/uv/tools/wingman/bin/wingman`, executable
+  test passed, `wingman focus-serve --help` returned the actual port interface.
+  Parent install/start and verification commands are documented, not executed.
+
+### Round 2 actual gates
+
+All commands executed in the same worktree on the reviewed branch; no live
+focus/duty process started and no credentials read for fixtures.
+
+| Gate | Command | Actual result |
+|---|---|---|
+| Focus API/socket | `pnpm --filter @holocene/api exec node --import tsx --test src/session-focus.test.ts` | **8 pass**, 0 fail; includes 18 real HTTP canonical/encoded cases with no devices in both hook orders |
+| API full | `heavy pnpm --filter @holocene/api test` | **618 tests: 616 pass, 2 skipped**, 0 fail |
+| API typecheck | `pnpm --filter @holocene/api typecheck` | exit 0 |
+| Web typecheck | `pnpm --filter @holocene/web typecheck` | exit 0 |
+| Pad unit | `pnpm --dir apps/agent-pad test` | **139 pass**, 0 fail |
+| Pad typecheck | `pnpm --dir apps/agent-pad exec tsc --noEmit` | exit 0 |
+| Pad build | `pnpm --dir apps/agent-pad exec vite build` | exit 0, **311.38 kB / 97.94 kB gzip** |
+| Built UI | `PLAYWRIGHT_MODULE=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc79-acceptance/node_modules/playwright-core/index.mjs CHROMIUM_PATH=/home/delorenj/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome node apps/agent-pad/tests/wingman.browser.mjs` | exit 0, **both PASS lines**: prior editor/capture/priority regressions; failed refresh historical; max-age expiry during stalled refresh; POST503 → native-pref-only cold startup → exact same-UUID draft/order reconfirm; 503/401/router404 read-only; pre-click uncertainty; accepted-pending cold GET and lost-response recovery without replay; prefs cleanup. Fresh Chromium contexts, zero anonymous API/external calls and zero page errors |
+| Android full check | `env -u HOLOCENE_AUTO_DEVICE_SECRET -u HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD -u HOLOCENE_AUTO_RELEASE_KEY_PASSWORD ANDROID_HOME="$HOME/Android/Sdk" JAVA_HOME="$HOME/.local/share/android-studio/jbr" heavy mise run auto:check` | **BUILD SUCCESSFUL**; XML total **236 tests, 0 failures/errors/skips**; PadPrefsTest **5/5**, includes full draft >2048 chars, cold-start id/draft survival and cleanup/size bounds |
+| Optional unit syntax | `SYSTEMD_UNIT_PATH="$PWD/services/session-focus:/usr/lib/systemd/user:/lib/systemd/user" systemd-analyze --user verify services/session-focus/wingman-focus.service` | exit 0, no output; validation only, no install/reload/start |
+| Whitespace | `git diff --check` | exit 0 |
+
+Benign environment issues: pnpm warns about unresolved local `${NPM_TOKEN?}`.
+Unbounded unit search initially warned about an unrelated missing
+`code-tunnel.service`; bounded unit search above validated cleanly. Generated
+Pad dist/Android output stays ignored/uncommitted. Shared main's dirty
+`_bmad-output/implementation-artifacts/bloodbank-events.jsonl` was preserved.
+No new runtime/service configuration was applied and no secrets were emitted.
 
 ## Remaining work (explicitly NOT done here)
 
