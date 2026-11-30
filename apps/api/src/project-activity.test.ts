@@ -1112,6 +1112,24 @@ for (const [purpose, scheduled, missing] of [
       assert.equal(after.work.length, 6, "positive structured purpose counts even scheduled NO_REPLY work");
       assert.equal(after.lastWorkAt, "2026-11-28T11:05:00.000Z");
       assert.equal(list.coverage.unknownPurpose, 0); assert.equal(list.coverage.ignoredRoutine, 0);
+    } else if (missing && !scheduled) {
+      // HOLOC-84: the orphaned no-op tool carries verified cwd and no routine,
+      // scheduled or silent scalar of its own, so the absent cause alone no
+      // longer blanks it. It stands on its own direct evidence at its source
+      // instant; it never borrows the prior WORK episode or invents a resolved
+      // cause. The routine monitoring start and the silent terminal keep
+      // their exclusions.
+      assert.equal(after.work.length, before.work.length + 1);
+      const orphan = after.work.find((f: { id: string }) => f.id === "check-aaa-tool");
+      assert.equal(orphan.basis, "path");
+      assert.equal(orphan.at, "2026-11-28T11:05:00.000Z");
+      assert.equal(after.lastWorkAt, "2026-11-28T11:05:00.000Z");
+      assert.equal(list.projects[0].lastWorkAt, after.lastWorkAt);
+      // The silent terminal carries the monitoring turn id, so it joins the
+      // routine episode through exact turn evidence rather than falling to
+      // unknown; both excluded facts stay routine, never work.
+      assert.equal(list.coverage.ignoredRoutine, 2, "the monitoring turn start and its silent terminal stay routine");
+      assert.equal(list.coverage.unknownPurpose, 0);
     } else {
       assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work), "no-op tool with absent cause must not borrow prior WORK");
       assert.equal(after.lastWorkAt, before.lastWorkAt);
@@ -1119,6 +1137,125 @@ for (const [purpose, scheduled, missing] of [
       assert.equal(list.coverage.ignoredRoutine + list.coverage.unknownPurpose, 3);
       if (missing) assert.ok(list.coverage.unknownPurpose >= 1, "missing tool purpose is unknown, not invented work");
     }
+  } finally { await h.app.close(); s.close(); }
+});
+
+// HOLOC-84 AC2/AC5: external webhook causes on repo task facts are not stored
+// events. Through the actual store and the registered GET (HOLOC-81 reader),
+// each change attributes to its canonical project at its source instant, the
+// list and every timeline window agree, and a replayed delivery counts once.
+test("HOLOC-84 actual GET: external webhook repo task changes attribute, recency and windows agree, replay counts once", async () => {
+  const s = new EventStore(":memory:");
+  const h = realHarness(s, { boardUrl: () => "https://plane.example/33god/projects/board/issues/" });
+  const webhook = (id: string, type: string, time: string) => ({
+    id, type, time, producer: "n8n-plane-webhook", causationid: `plane-delivery-${id}`,
+    data: { repo: "alpha", task_id: "11111111-1111-4111-8111-111111111111", ticket_key: "HOLOC-84", title: "PRIVATE TITLE" }
+  });
+  const envelopes = [
+    webhook("created", "bloodbank.repo.task.created", "2026-11-26T12:00:00.000Z"), // 2 days before T0: only the 3d window
+    webhook("updated", "bloodbank.repo.task.updated", "2026-11-28T11:30:00.000Z")  // newest: every window, drives recency
+  ];
+  try {
+    for (const e of envelopes) seed(s, e);
+    const list = await h.get();
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["alpha"], "canonical project evidence ranks even without any stored cause");
+    assert.equal(list.projects[0].lastWorkAt, "2026-11-28T11:30:00.000Z", "the newest external-cause change advances lastWorkAt");
+    assert.deepEqual(list.projects[0].work, { facts: 2, basis: "canonical" });
+    assert.equal(list.coverage.unknownPurpose, 0);
+    assert.equal(list.coverage.unattributedCount, 0);
+    for (const window of ["1h", "24h", "3d"]) {
+      const t = await h.get(`/api/modules/project-activity/alpha/timeline?window=${window}`);
+      assert.equal(t.lastWorkAt, list.projects[0].lastWorkAt, `list and ${window} timeline agree on recency`);
+      const expected = window === "3d" ? ["created", "updated"] : ["updated"];
+      assert.deepEqual(t.work.map((f: { id: string }) => f.id), expected, `${window} shows each change exactly once`);
+      assert.equal(t.work.reduce((n: number, f: { represents?: { facts: number } }) => n + (f.represents?.facts ?? 1), 0), expected.length);
+      assert.equal(t.buckets.reduce((n: number, b: { facts: number }) => n + b.facts, 0), expected.length, `${window} bucket totals count each change once`);
+      assert.ok(t.work.every((f: { kind: string; basis: string }) => f.kind === "change" && f.basis === "canonical"));
+      assert.equal(t.workLinks[0].key, "HOLOC-84");
+      assert.ok(!JSON.stringify(t).includes("PRIVATE"), "no private bodies leak");
+    }
+    // A redelivered (replayed) delivery is deduplicated at ingest: identical
+    // event ids hold one row, so recency and counts never double.
+    for (const e of envelopes) seed(s, e);
+    h.clock.t += 6000;
+    const listAfter = await h.get();
+    assert.deepEqual(listAfter.projects, list.projects);
+    assert.equal(listAfter.coverage.duplicates, 0);
+    const t3d = await h.get("/api/modules/project-activity/alpha/timeline?window=3d");
+    assert.deepEqual(t3d.work.map((f: { id: string }) => f.id), ["created", "updated"], "replayed facts contribute once");
+    assert.equal(t3d.lastWorkAt, list.projects[0].lastWorkAt);
+  } finally { await h.app.close(); s.close(); }
+});
+
+// HOLOC-84 AC3: a first tool.requested names its invocation as cause; that id
+// is absent from the store. Both owner dialects count on direct cwd evidence
+// through the actual store and registered GET.
+for (const [name, envelope, projectId] of [
+  ["Claude Code", {
+    id: "claude-first-tool", type: "bloodbank.agent.tool.requested", time: "2026-11-28T11:50:00.000Z",
+    actor: { cli: "claude", type: "agent_cli" }, correlationid: "c2a5e3f4-1111-4000-8000-00000000000a",
+    causationid: "claude-invocation-absent-from-store",
+    data: { session_id: "c2a5e3f4-1111-4000-8000-00000000000a", working_directory: "/repos/alpha", tool_use_id: "toolu_012q8oV85YEa2ACbkbuW9aRp", tool_name: "Bash" }
+  }, "alpha"],
+  ["Hermes", {
+    id: "hermes-first-tool", type: "bloodbank.agent.tool.requested", time: "2026-11-28T11:55:00.000Z",
+    producer: "hermes-agent:beta-pm", actor: { cli: "hermes", type: "agent_cli" }, correlationid: "hermes-corr",
+    causationid: "hermes-invocation-absent-from-store",
+    data: { thread_id: "hermes-native", invocation_id: "hermes-native", working_directory: "/repos/beta", tool_call_id: "call-84", payload: { session_id: "hermes-native", cwd: "/repos/beta" } }
+  }, "beta"]
+] as const) test(`HOLOC-84 actual GET: first tool.requested with an absent invocation cause counts as work (${name} shape)`, async () => {
+  const s = new EventStore(":memory:");
+  const h = realHarness(s);
+  try {
+    seed(s, envelope);
+    const list = await h.get();
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), [projectId]);
+    assert.equal(list.projects[0].lastWorkAt, String(envelope.time));
+    assert.deepEqual(list.projects[0].work, { facts: 1, basis: "path" });
+    assert.equal(list.coverage.unknownPurpose, 0);
+    for (const window of ["1h", "24h", "3d"]) {
+      const t = await h.get(`/api/modules/project-activity/${projectId}/timeline?window=${window}`);
+      assert.equal(t.lastWorkAt, String(envelope.time), `${window} timeline agrees with the list`);
+      assert.deepEqual(t.work.map((f: { id: string }) => f.id), [String(envelope.id)]);
+      assert.equal(t.work[0].kind, "tool");
+      assert.equal(t.work[0].outcome, "started");
+      assert.equal(t.work[0].basis, "path");
+      assert.equal(t.buckets.reduce((n: number, b: { facts: number }) => n + b.facts, 0), 1);
+      assert.ok(!JSON.stringify(t).includes("/repos/"), "the serializer never returns absolute paths");
+    }
+  } finally { await h.app.close(); s.close(); }
+});
+
+// HOLOC-84 AC4 controls through the actual store and GET: an absent cause does
+// not rescue evidence-less, routine, scheduled/silent or contradictory facts,
+// and a cause retained at a future time stays unknown.
+test("HOLOC-84 actual GET: absent-cause promotion never promotes routine, uncertain, evidence-less or contradictory facts", async () => {
+  const s = new EventStore(":memory:");
+  const h = realHarness(s);
+  const tool = (id: string, time: string, extra: Record<string, unknown> = {}) => ({
+    id, type: "bloodbank.agent.tool.completed", time, producer: "hermes-agent:alpha-pm", correlationid: "holoc84-controls",
+    causationid: `absent-${id}`, data: { working_directory: "/repos/alpha", ...extra }
+  });
+  try {
+    seed(s, tool("routine-check", "2026-11-28T11:00:00.000Z", { purpose: "monitoring" }));
+    seed(s, tool("scheduled-tick", "2026-11-28T11:01:00.000Z", { platform: "cron" }));
+    seed(s, tool("silent", "2026-11-28T11:02:00.000Z", { reply_text: "NO_REPLY" }));
+    seed(s, { id: "no-evidence", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:03:00.000Z", producer: "hermes-agent:alpha-pm", correlationid: "holoc84-controls", causationid: "absent-no-evidence", data: {} });
+    seed(s, { id: "contradictory", type: "bloodbank.repo.task.created", time: "2026-11-28T11:04:00.000Z", producer: "n8n-plane-webhook", causationid: "absent-contradictory", data: { context: { repo: "alpha" }, repo: "beta", title: "PRIVATE CONFLICT" } });
+    // A cause retained at a future time is a genuine ordering violation, not an external id.
+    seed(s, { id: "future-cause", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:05:00.000Z", producer: "hermes-agent:alpha-pm", correlationid: "holoc84-controls", causationid: "retained-later", data: { working_directory: "/repos/alpha" } });
+    seed(s, { id: "retained-later", type: "bloodbank.agent.tool.completed", time: "2026-11-28T11:06:00.000Z", producer: "hermes-agent:alpha-pm", correlationid: "holoc84-controls", data: { working_directory: "/repos/alpha" } });
+    // The positive control: verified cwd evidence alone counts.
+    seed(s, tool("control", "2026-11-28T11:07:00.000Z"));
+    const list = await h.get();
+    assert.deepEqual(list.projects.map((p: { id: string }) => p.id), ["alpha"]);
+    assert.equal(list.projects[0].lastWorkAt, "2026-11-28T11:07:00.000Z", "only the positive control advances recency");
+    assert.deepEqual(list.projects[0].work, { facts: 2, basis: "path" }, "the control and the valid retained-later fact count; nothing else is promoted");
+    assert.equal(list.coverage.ignoredRoutine, 1, "routine purpose stays excluded");
+    assert.equal(list.coverage.unknownPurpose, 5, "scheduled, silent, evidence-less, contradictory and future-cause stay unknown");
+    const t = await h.get("/api/modules/project-activity/alpha/timeline");
+    assert.deepEqual(t.work.map((f: { id: string }) => f.id), ["retained-later", "control"]);
+    assert.equal(t.lastWorkAt, list.projects[0].lastWorkAt);
   } finally { await h.app.close(); s.close(); }
 });
 

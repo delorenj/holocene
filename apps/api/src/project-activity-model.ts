@@ -581,7 +581,17 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
     if (!(mask & WORK) && (runEvidence.get(f.id)?.uncertain ||
-        (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) return "unknown";
+        (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) {
+      // HOLOC-84: a cause that is simply absent from the retained store (an
+      // external webhook or invocation id, not a stored event) is not negative
+      // purpose evidence. A fact whose own canonical/path evidence is
+      // unambiguous stands on it at its own source instant; nothing invents a
+      // resolved cause, run membership or episode for it. Causes retained at a
+      // future time, cycles and equal-time ambiguity stay genuinely unknown,
+      // and so does an absent cause without direct evidence.
+      const d = direct.get(f.id);
+      if (!(f.causationId && !cause && d?.id && !d.error)) return "unknown";
+    }
     return "work";
   };
 
