@@ -11,6 +11,8 @@ import { EventStore, type ActivityRow as StoreActivityRow } from "./event-store.
 import { pruneEvents, DEFAULT_RETENTION } from "./event-retention.js";
 import { getProjectActivityProjects, getRegisteredProjects } from "./hub.js";
 import { cachedWork, workerWork } from "./project-activity-work.js";
+import * as causationRuntime from "./project-activity.js";
+import { verifyCausationGetCases } from "./project-activity-causation-fixtures.js";
 import {
   createProjectActivity,
   defaultCrankReader,
@@ -20,6 +22,10 @@ import {
   type EventRead,
   type ProjectActivityDeps
 } from "./project-activity.js";
+
+for (const thread of [false, true]) test(`HOLOC-84 repair actual EventStore/GET: all review findings and external positives, thread=${thread}`, async () => {
+  await verifyCausationGetCases(causationRuntime, EventStore, thread);
+});
 
 // Adapter and actual-GET coverage for HOLOC-77 phase A. IO is replaced by
 // fakes except where the test proves the real bounded executable and the real
@@ -1112,24 +1118,6 @@ for (const [purpose, scheduled, missing] of [
       assert.equal(after.work.length, 6, "positive structured purpose counts even scheduled NO_REPLY work");
       assert.equal(after.lastWorkAt, "2026-11-28T11:05:00.000Z");
       assert.equal(list.coverage.unknownPurpose, 0); assert.equal(list.coverage.ignoredRoutine, 0);
-    } else if (missing && !scheduled) {
-      // HOLOC-84: the orphaned no-op tool carries verified cwd and no routine,
-      // scheduled or silent scalar of its own, so the absent cause alone no
-      // longer blanks it. It stands on its own direct evidence at its source
-      // instant; it never borrows the prior WORK episode or invents a resolved
-      // cause. The routine monitoring start and the silent terminal keep
-      // their exclusions.
-      assert.equal(after.work.length, before.work.length + 1);
-      const orphan = after.work.find((f: { id: string }) => f.id === "check-aaa-tool");
-      assert.equal(orphan.basis, "path");
-      assert.equal(orphan.at, "2026-11-28T11:05:00.000Z");
-      assert.equal(after.lastWorkAt, "2026-11-28T11:05:00.000Z");
-      assert.equal(list.projects[0].lastWorkAt, after.lastWorkAt);
-      // The silent terminal carries the monitoring turn id, so it joins the
-      // routine episode through exact turn evidence rather than falling to
-      // unknown; both excluded facts stay routine, never work.
-      assert.equal(list.coverage.ignoredRoutine, 2, "the monitoring turn start and its silent terminal stay routine");
-      assert.equal(list.coverage.unknownPurpose, 0);
     } else {
       assert.deepEqual(canonicalWork(after.work), canonicalWork(before.work), "no-op tool with absent cause must not borrow prior WORK");
       assert.equal(after.lastWorkAt, before.lastWorkAt);

@@ -410,41 +410,47 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   // same-scope cause/turn evidence before considering chronological continuity.
   const byId = new Map(ordered.map((item) => [item.fact.id, item]));
   const startsByTurn = new Map<string, typeof ordered>();
+  const startsByScope = new Map<string, typeof ordered>();
   const turnKey = (f: WorkFact) => JSON.stringify([scopeOf(f), f.turnId]);
   for (const item of ordered) {
-    if (scopeOf(item.fact) && item.fact.type.endsWith("turn.started") && item.fact.turnId) {
-      const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
-      starts.push(item); startsByTurn.set(key, starts);
+    const scope = scopeOf(item.fact);
+    if (scope && item.fact.type.endsWith("turn.started")) {
+      const scoped = startsByScope.get(scope) ?? [];
+      scoped.push(item); startsByScope.set(scope, scoped);
+      if (item.fact.turnId) {
+        const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
+        starts.push(item); startsByTurn.set(key, starts);
+      }
     }
   }
-  type Run = { key?: string; uncertain?: boolean };
+  type Run = { key?: string; uncertain?: "missing-cause" | "membership" };
   const runs = new Map<string, string>();
   const runEvidence = new Map<string, Run>();
   const resolvingRun = new Set<string>();
-  const turnStart = (f: WorkFact, ms: number): Run => {
-    const starts = startsByTurn.get(turnKey(f)) ?? [];
+  const latestRun = (starts: typeof ordered, ms: number): Run => {
     let lo = 0, hi = starts.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (starts[mid].ms <= ms) lo = mid + 1; else hi = mid; }
     const latest = starts[lo - 1];
     if (!latest || ms - latest.ms > 2 * 60 * 60 * 1000) return {};
-    return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: true } : { key: `e:${latest.fact.id}` };
+    return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: "membership" } : { key: `e:${latest.fact.id}` };
   };
   const resolveRun = (f: WorkFact, ms: number, depth = 0): Run => {
     const cached = runEvidence.get(f.id); if (cached) return cached;
     if (f.type.endsWith("turn.started")) return { key: `e:${f.id}` };
-    if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: true };
+    if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: "membership" };
     resolvingRun.add(f.id);
     let result: Run = {};
     const scope = scopeOf(f);
-    const explicitTurn = scope && f.turnId ? turnStart(f, ms) : {};
+    const explicitTurn = scope && f.turnId ? latestRun(startsByTurn.get(turnKey(f)) ?? [], ms) : {};
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
-    if (f.causationId && (!cause || cause.ms > ms)) result = { uncertain: true };
+    if (f.causationId && !cause) result = { uncertain: seen.has(f.causationId) ? "membership" : "missing-cause" };
+    else if (cause && cause.ms > ms) result = { uncertain: "membership" };
     else if (cause && scope && scope === scopeOf(cause.fact)) result = resolveRun(cause.fact, cause.ms, depth + 1);
     // A reused native turn id does not override a precise cause to an older
     // episode. A contradictory explicit turn, however, cannot become its peer.
     if (result.key) {
       const root = byId.get(result.key.slice(2))?.fact;
-      if (f.turnId && root?.turnId && f.turnId !== root.turnId) result = { uncertain: true };
+      if (f.turnId && root?.turnId && f.turnId !== root.turnId) result = { uncertain: "membership" };
     } else if (explicitTurn.key) result = explicitTurn;
     else if (explicitTurn.uncertain) result = explicitTurn;
     resolvingRun.delete(f.id);
@@ -485,10 +491,10 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     else if (!f.causationId && !own && !runEvidence.get(f.id)?.uncertain && !f.turnId) {
       const active = activeRuns.get(scope), start = active ? byId.get(active.slice(2)) : undefined;
       const instant = JSON.stringify([scope, ms]);
-      if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
+      if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: "membership" });
       else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms <= (closesAt.get(active) ?? Infinity)) {
         runs.set(f.id, active); continuityRuns.add(f.id);
-      } else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: true });
+      } else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: "membership" });
     }
     if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }
@@ -562,7 +568,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const independentKey = (invocationKey(f) || f.commandId) && !f.childSessionId;
     if (exactMasks.get(node) || independentKey) {
       runs.delete(f.id);
-      if (!exactMasks.get(node)) runEvidence.set(f.id, { uncertain: true });
+      if (!exactMasks.get(node)) runEvidence.set(f.id, { uncertain: "membership" });
       continue;
     }
     // An unproven peer may inherit from its observed episode, never feed purpose
@@ -580,17 +586,24 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";
     if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
-    if (!(mask & WORK) && (runEvidence.get(f.id)?.uncertain ||
+    const externalCause = !!f.causationId && !seen.has(f.causationId);
+    const uncertainty = runEvidence.get(f.id)?.uncertain;
+    if (!(mask & WORK) && (uncertainty ||
         (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) {
-      // HOLOC-84: a cause that is simply absent from the retained store (an
-      // external webhook or invocation id, not a stored event) is not negative
-      // purpose evidence. A fact whose own canonical/path evidence is
-      // unambiguous stands on it at its own source instant; nothing invents a
-      // resolved cause, run membership or episode for it. Causes retained at a
-      // future time, cycles and equal-time ambiguity stay genuinely unknown,
-      // and so does an absent cause without direct evidence.
+      // Only absence from the retained input can be external: byId omits
+      // rejected future/invalid facts as well. Identity proves where, not why.
       const d = direct.get(f.id);
-      if (!(f.causationId && !cause && d?.id && !d.error)) return "unknown";
+      if (!externalCause || uncertainty === "membership" || !d?.id || d.error) return "unknown";
+      // An orphan cannot prove independence from a nearby same-scope episode.
+      // Use its bounded context only as a veto, never as a run/ownership edge
+      // or as purpose propagated back into an independently proven invocation.
+      const scope = scopeOf(f), ms = Date.parse(f.at!);
+      const nearby = scope && !f.type.endsWith("turn.started") ? latestRun(startsByScope.get(scope) ?? [], ms) : {};
+      if (nearby.uncertain) return "unknown";
+      if (nearby.key) {
+        const context = masks.get(nearby.key) ?? 0;
+        if ((context & ROUTINE) || (!(context & WORK) && (context & (SCHEDULED | SILENT)))) return "unknown";
+      }
     }
     return "work";
   };

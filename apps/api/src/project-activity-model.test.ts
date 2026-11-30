@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProjectRecord } from "./hub-model.js";
+import { CAUSATION_NOW, causationCases, causationModelFacts } from "./project-activity-causation-fixtures.js";
 import {
   attributeWorkFacts,
   buildProjectTimeline,
@@ -22,6 +23,21 @@ import {
   type TimelineCoverage,
   type WorkFact
 } from "./project-activity-model.js";
+
+for (const reverse of [false, true]) for (const c of causationCases) test(`HOLOC-84 repair model: ${c.name}, reverse=${reverse}`, () => {
+  const facts = causationModelFacts(c), input = reverse ? [...facts].reverse() : facts;
+  for (const expected of c.snapshots) {
+    const now = expected.now ?? CAUSATION_NOW + 6000;
+    const result = attributeWorkFacts(input, [project("alpha", "/repos/alpha")], now);
+    const alpha = result.byProject.get("alpha");
+    assert.deepEqual((alpha?.facts ?? []).map((f) => f.id).sort(), [...expected.ids].sort());
+    assert.equal(alpha?.lastWorkAtMs ?? null, expected.ids.length ? Math.max(...facts.filter((f) => expected.ids.includes(f.id)).map((f) => Date.parse(f.at!))) : null);
+    assert.equal(result.ignoredRoutine, expected.routine);
+    assert.equal(result.unknownPurpose, expected.unknown);
+    assert.equal(result.rejectedFutureTime, expected.future ?? 0);
+    assert.equal(result.rejectedInvalidTime, expected.invalid ?? 0);
+  }
+});
 
 // Pure-model coverage for HOLOC-77 phase A: attribution per fact, mode matrix,
 // union/sort, crank presence and the timeline data contract. No IO here.
