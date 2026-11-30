@@ -58,6 +58,12 @@ const prodMarkers: Array<[string, Marker, { routine: number; unknown: number }]>
   ["NO_REPLY", { silent: true }, { routine: 0, unknown: 3 }]
 ];
 const actualWork = (): Envelope => ({ id: "actual-work", type: "bloodbank.repo.task.updated", time: at(0), producer: "n8n-plane-webhook", data: { context: { repo: "alpha" } } });
+const atS = (minute: number, second: number, ms = 0) => new Date(Date.parse(at(minute)) + second * 1000 + ms).toISOString();
+/** The same envelope without any cwd evidence (identity-less neutral context). */
+const noCwd = (e: Envelope): Envelope => {
+  const { working_directory: _cwd, payload, ...data } = e.data, { cwd: _payloadCwd, ...rest } = payload as Record<string, unknown>;
+  return { ...e, data: { ...data, payload: rest } };
+};
 /** requested -> completed -> terminal, with the episode's turn.started lost. */
 const lostStartChain = (marker: Marker, toolTurn: string | undefined, terminalAt = at(10), o: ProdScope = {}) => [
   prodTool("orphan-req", at(10), "lost-start", { ...o, turn: toolTurn, call: "call-1" }),
@@ -170,6 +176,93 @@ export const causationCases: CausationCase[] = [
   {
     name: "R4 positive first Hermes tool in production shape with an absent invocation cause",
     initial: [prodTool("first", at(55), "external-invocation", { turn: "turn-u" })], snapshots: [{ ids: ["first"], routine: 0, unknown: 0 }]
+  },
+  // R5 S4-1: an unrelated neutral terminal sits between a production orphan and
+  // the negative terminal its own retained chain caused. The causal descendant
+  // is proof; chronology cannot mask it, whether the neutral context was
+  // already stored or arrives later.
+  ...([["silent", { silent: true }], ["cron+NO_REPLY", { platform: "cron", silent: true }], ["cron", { platform: "cron" }], ["monitoring", { purpose: "monitoring" }]] as Array<[string, Marker]>)
+    .flatMap(([label, marker]) => [false, true].map((appendNeutral): CausationCase => {
+      const chain = [prodTool("orphan-req", at(10), "lost-start", { turn: "turn-7", call: "call-1" }), prodTool("orphan-done", atS(10, 5), "orphan-req", { kind: "completed", turn: "turn-7", call: "call-1" }),
+        prodTurn("completed", "own-terminal", at(12), "orphan-done", "turn-7", marker)];
+      const neutral = noCwd(prodTurn("completed", "unrelated-neutral", at(11), "lost-other-start", "other-turn"));
+      return { name: `R5 S4-1 ${label} downstream terminal behind an interposed neutral terminal, neutral ${appendNeutral ? "appended later" : "stored first"}`,
+        initial: [actualWork(), ...(appendNeutral ? chain : [neutral])], beforeIds: ["actual-work"], append: appendNeutral ? [neutral] : chain,
+        snapshots: [{ ids: ["actual-work"], routine: marker.purpose || marker.silent && marker.platform ? 1 : 0, unknown: marker.purpose || marker.silent && marker.platform ? 3 : 4 }] };
+    })),
+  {
+    name: "R5 S4-1 several neutral terminals and a forked, delayed chain cannot mask its negative terminal",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("orphan-req", at(10), "lost-start", { call: "call-1" }), prodTool("orphan-done", atS(10, 5), "orphan-req", { kind: "completed", call: "call-1" }),
+      noCwd(prodTurn("completed", "neutral-a", atS(10, 30), "lost-a", "turn-a")), prodTurn("completed", "neutral-b", at(11), "lost-b", "turn-b"),
+      prodTool("fork-req", at(20), "orphan-done", { call: "call-2" }), prodTool("fork-done", atS(20, 5), "fork-req", { kind: "completed", call: "call-2" }),
+      prodTool("side-req", at(21), "orphan-done", { call: "call-3" }),
+      prodTurn("completed", "late-silent", at(40), "fork-done", "turn-7", { platform: "cron", silent: true })],
+    snapshots: [{ ids: ["actual-work", "neutral-b"], routine: 1, unknown: 6 }]
+  },
+  ...[0, 1].map((beyond): CausationCase => ({
+    name: `R5 causal negative descendant two-hour bound, beyond=${beyond}ms`,
+    initial: [prodTool("orphan-req", "2026-11-28T09:00:00.000Z", "lost-start", { call: "call-1" }),
+      prodTool("orphan-done", "2026-11-28T09:00:05.000Z", "orphan-req", { kind: "completed", call: "call-1" }),
+      noCwd(prodTurn("completed", "unrelated-neutral", "2026-11-28T09:30:00.000Z", "lost-other", "other-turn")),
+      prodTurn("completed", "own-terminal", new Date(Date.parse("2026-11-28T11:00:00.000Z") + beyond).toISOString(), "orphan-done", "turn-7", { silent: true })],
+    snapshots: [{ ids: beyond ? ["orphan-req"] : [], routine: 0, unknown: beyond ? 3 : 4 }]
+  })),
+  {
+    name: "R5 positive causal neutral closing is not rewritten by an unrelated negative terminal in the same session",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("orphan-req", at(10), "lost-start", { call: "call-1" }), prodTool("orphan-done", atS(10, 5), "orphan-req", { kind: "completed", call: "call-1" }),
+      prodTurn("completed", "unrelated-silent", at(11), "lost-other", "other-turn", { platform: "cron", silent: true }),
+      prodTurn("completed", "own-neutral", at(12), "orphan-done", "turn-7")],
+    snapshots: [{ ids: ["actual-work", "orphan-req"], routine: 1, unknown: 2 }]
+  },
+  {
+    name: "R5 positive negative descendant in another native session is not proof for the orphan",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("orphan-req", at(10), "lost-start", { call: "call-1" }), prodTool("orphan-done", atS(10, 5), "orphan-req", { kind: "completed", call: "call-1" }),
+      prodTurn("started", "child-start", at(11), "orphan-done", "child-turn", { platform: "cron" }, { session: "child-session", correlation: "child-correlation" }),
+      prodTurn("completed", "child-end", at(12), "child-start", "child-turn", { platform: "cron", silent: true }, { session: "child-session", correlation: "child-correlation" })],
+    snapshots: [{ ids: ["actual-work", "orphan-req"], routine: 2, unknown: 1 }]
+  },
+  // R5 Q4-1: the next cron turn reuses the native turn id at the old terminal's
+  // coarse source instant and names that terminal as its cause. It cannot be
+  // the earlier episode's run, so its later arrival resurrects nothing.
+  ...([["cron", { platform: "cron" }], ["cron+NO_REPLY", { platform: "cron", silent: true }], ["NO_REPLY", { silent: true }]] as Array<[string, Marker]>)
+    .flatMap(([label, marker]) => (["reused", "different"] as const).flatMap((id) => [0, 1].flatMap((offset) => [false, true].map((explicit): CausationCase => ({
+      name: `R5 Q4-1 ${label} lost-start episode, next start ${id} turn at terminal +${offset}ms caused by it, tool turn ${explicit ? "decoded" : "production"}`,
+      initial: [actualWork(), (() => { const e = prodTool("orphan-req", at(10), "lost-start", { turn: "turn-7", call: "call-1" }); if (explicit) e.data.turn_id = "turn-7"; return e; })(),
+        prodTool("orphan-done", atS(10, 1), "orphan-req", { kind: "completed", turn: "turn-7", call: "call-1" }),
+        prodTurn("completed", "cron-end", at(12), "orphan-done", "turn-7", marker)],
+      beforeIds: ["actual-work"],
+      append: [prodTurn("started", "next-start", atS(12, 0, offset), "cron-end", id === "reused" ? "turn-7" : "turn-8", marker)],
+      // A NO_REPLY-only episode's next start carries no negative marker of its own: it is genuine work.
+      snapshots: [{ ids: marker.platform ? ["actual-work"] : ["actual-work", "next-start"], routine: marker.silent && marker.platform ? 1 : 0, unknown: marker.silent ? 3 : 4 }]
+    }))))),
+  {
+    name: "R5 Q4-1 genuine later turn reusing the native id neither resurrects the orphan nor inherits the old silent terminal",
+    initial: [actualWork(), prodTool("orphan-req", at(10), "lost-start", { turn: "turn-7", call: "call-1" }),
+      prodTool("orphan-done", atS(10, 1), "orphan-req", { kind: "completed", turn: "turn-7", call: "call-1" }),
+      prodTurn("completed", "cron-end", at(12), "orphan-done", "turn-7", { platform: "cron", silent: true })],
+    beforeIds: ["actual-work"],
+    append: [prodTurn("started", "next-start", at(12), "cron-end", "turn-7"), prodTool("next-tool", at(13), "next-start", { turn: "turn-7", call: "call-2" }),
+      prodTurn("completed", "next-end", at(14), "next-tool", "turn-7")],
+    snapshots: [{ ids: ["actual-work", "next-start", "next-tool", "next-end"], routine: 1, unknown: 2 }]
+  },
+  ...([-1, 0] as const).map((offset): CausationCase => ({
+    name: `R5 positive newer start that provably opened the closing terminal cuts it, start at terminal ${offset}ms`,
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("first", at(10), "external-invocation", { turn: "turn-u" }),
+      prodTurn("started", "cron-start", atS(12, 0, offset), "scheduler-tick", "turn-7", { platform: "cron" }),
+      prodTurn("completed", "cron-end", at(12), "cron-start", "turn-7", { platform: "cron", silent: true })],
+    snapshots: [{ ids: ["actual-work", "first"], routine: 2, unknown: 0 }]
+  })),
+  {
+    name: "R5 same-instant start caused by the closing terminal does not cut it (no-turn orphan, no causal link)",
+    initial: [actualWork()], beforeIds: ["actual-work"],
+    append: [prodTool("first", at(10), "external-invocation", { turn: "turn-u" }),
+      prodTurn("completed", "cron-end", at(12), "lost-start", "turn-7", { platform: "cron", silent: true }),
+      prodTurn("started", "next-start", at(12), "cron-end", "turn-7", { platform: "cron" })],
+    snapshots: [{ ids: ["actual-work"], routine: 1, unknown: 2 }]
   },
   ...(["producer", "correlation", "native", "turn"] as const).map((split): CausationCase => {
     const terminal = end("terminal", at(10), "same-turn", "absent-start", true);
