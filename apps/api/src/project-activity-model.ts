@@ -410,41 +410,126 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
   // same-scope cause/turn evidence before considering chronological continuity.
   const byId = new Map(ordered.map((item) => [item.fact.id, item]));
   const startsByTurn = new Map<string, typeof ordered>();
+  const terminalsByTurn = new Map<string, typeof ordered>();
+  const startsByScope = new Map<string, typeof ordered>();
   const turnKey = (f: WorkFact) => JSON.stringify([scopeOf(f), f.turnId]);
   for (const item of ordered) {
-    if (scopeOf(item.fact) && item.fact.type.endsWith("turn.started") && item.fact.turnId) {
-      const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
-      starts.push(item); startsByTurn.set(key, starts);
+    const scope = scopeOf(item.fact);
+    if (scope && item.fact.type.endsWith("turn.started")) {
+      const scoped = startsByScope.get(scope) ?? [];
+      scoped.push(item); startsByScope.set(scope, scoped);
+      if (item.fact.turnId) {
+        const key = turnKey(item.fact), starts = startsByTurn.get(key) ?? [];
+        starts.push(item); startsByTurn.set(key, starts);
+      }
+    }
+    if (scope && item.fact.type.endsWith("turn.completed") && item.fact.turnId) {
+      const key = turnKey(item.fact), terminals = terminalsByTurn.get(key) ?? [];
+      terminals.push(item); terminalsByTurn.set(key, terminals);
     }
   }
-  type Run = { key?: string; uncertain?: boolean };
+  // Retained cause forest: one parent per fact, kept only when the cause is
+  // processed first (cycles and future or invalid parents drop out). Euler-tour
+  // intervals answer "does a's retained chain cause b" by comparison; they prove
+  // order, never purpose or ownership by itself.
+  const position = new Map<string, number>();
+  ordered.forEach((item, i) => position.set(item.fact.id, i));
+  const parentOf = new Int32Array(ordered.length).fill(-1);
+  const childrenOf: number[][] = ordered.map(() => []);
+  ordered.forEach(({ fact }, i) => {
+    const p = fact.causationId && fact.causationId !== fact.id ? position.get(fact.causationId) : undefined;
+    if (p !== undefined && p < i) { parentOf[i] = p; childrenOf[p].push(i); }
+  });
+  const tin = new Int32Array(ordered.length), tout = new Int32Array(ordered.length);
+  for (let root = 0, clock = 0; root < ordered.length; root++) {
+    if (parentOf[root] !== -1) continue;
+    const stack: Array<[number, number]> = [[root, 0]];
+    tin[root] = clock++;
+    while (stack.length) {
+      const top = stack[stack.length - 1], kids = childrenOf[top[0]];
+      if (top[1] < kids.length) { const next = kids[top[1]++]; tin[next] = clock++; stack.push([next, 0]); }
+      else { tout[top[0]] = clock++; stack.pop(); }
+    }
+  }
+  // Earliest retained same-scope ancestor inside one turn segment (the walk
+  // stops at a start, and a fact caused by a terminal begins a new segment):
+  // where this fact's retained episode evidence begins. A reused native turn
+  // cannot place the fact in a turn that started after that point.
+  const chainRoot = new Int32Array(ordered.length);
+  ordered.forEach((item, i) => {
+    const p = parentOf[i];
+    chainRoot[i] = p !== -1 && scopeOf(ordered[p].fact) === scopeOf(item.fact) && !item.fact.type.endsWith("turn.started")
+      && !ordered[p].fact.type.endsWith("turn.completed") ? chainRoot[p] : i;
+  });
+  type Run = { key?: string; uncertain?: "missing-cause" | "membership" };
   const runs = new Map<string, string>();
   const runEvidence = new Map<string, Run>();
   const resolvingRun = new Set<string>();
-  const turnStart = (f: WorkFact, ms: number): Run => {
-    const starts = startsByTurn.get(turnKey(f)) ?? [];
-    let lo = 0, hi = starts.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (starts[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+  const upperBound = (items: ReadonlyArray<{ ms: number }>, ms: number) => {
+    let lo = 0, hi = items.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (items[mid].ms <= ms) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  const lowerBound = (values: ArrayLike<number>, value: number) => {
+    let lo = 0, hi = values.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (values[mid] < value) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  // Equal-instant start groups ordered by tour entry, built once per group, so
+  // "which of these starts does this chain cause" is two binary searches.
+  const instantGroups = new Map<typeof ordered, Map<number, { tins: Int32Array; members: Int32Array }>>();
+  const instantGroup = (starts: typeof ordered, begin: number, end: number) => {
+    let byArray = instantGroups.get(starts);
+    if (!byArray) { byArray = new Map(); instantGroups.set(starts, byArray); }
+    let group = byArray.get(begin);
+    if (!group) {
+      const members = Int32Array.from({ length: end - begin }, (_, k) => position.get(starts[begin + k].fact.id)!).sort((a, b) => tin[a] - tin[b]);
+      group = { tins: members.map((m) => tin[m]), members };
+      byArray.set(begin, group);
+    }
+    return group;
+  };
+  const latestRun = (starts: typeof ordered, ms: number, root?: number): Run => {
+    let lo = upperBound(starts, ms);
+    if (root !== undefined) {
+      // A reused native turn id cannot place a fact in a turn its own retained
+      // chain began before: only starts at or before the chain's first retained
+      // fact qualify, and never a same-instant start that the chain itself causes
+      // (coarse source times tie a terminal with the next turn it opens).
+      const rootMs = ordered[root].ms, begin = upperBound(starts, rootMs - 1);
+      lo = upperBound(starts, rootMs);
+      if (lo > begin) {
+        const { tins, members } = instantGroup(starts, begin, lo);
+        const first = lowerBound(tins, tin[root] + 1), last = lowerBound(tins, tout[root]), uncaused = members.length - (last - first);
+        if (last > first) {
+          if (ms - rootMs > 2 * 60 * 60 * 1000) return {};
+          if (uncaused > 1) return { uncertain: "membership" };
+          if (uncaused === 1) return { key: `e:${ordered[members[first > 0 ? first - 1 : last]].fact.id}` };
+          lo = begin;
+        }
+      }
+    }
     const latest = starts[lo - 1];
     if (!latest || ms - latest.ms > 2 * 60 * 60 * 1000) return {};
-    return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: true } : { key: `e:${latest.fact.id}` };
+    return lo > 1 && starts[lo - 2].ms === latest.ms ? { uncertain: "membership" } : { key: `e:${latest.fact.id}` };
   };
   const resolveRun = (f: WorkFact, ms: number, depth = 0): Run => {
     const cached = runEvidence.get(f.id); if (cached) return cached;
     if (f.type.endsWith("turn.started")) return { key: `e:${f.id}` };
-    if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: true };
+    if (depth >= 128 || resolvingRun.has(f.id)) return { uncertain: "membership" };
     resolvingRun.add(f.id);
     let result: Run = {};
     const scope = scopeOf(f);
-    const explicitTurn = scope && f.turnId ? turnStart(f, ms) : {};
+    const explicitTurn = scope && f.turnId ? latestRun(startsByTurn.get(turnKey(f)) ?? [], ms, chainRoot[position.get(f.id)!]) : {};
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
-    if (f.causationId && (!cause || cause.ms > ms)) result = { uncertain: true };
+    if (f.causationId && !cause) result = { uncertain: seen.has(f.causationId) ? "membership" : "missing-cause" };
+    else if (cause && cause.ms > ms) result = { uncertain: "membership" };
     else if (cause && scope && scope === scopeOf(cause.fact)) result = resolveRun(cause.fact, cause.ms, depth + 1);
     // A reused native turn id does not override a precise cause to an older
     // episode. A contradictory explicit turn, however, cannot become its peer.
     if (result.key) {
       const root = byId.get(result.key.slice(2))?.fact;
-      if (f.turnId && root?.turnId && f.turnId !== root.turnId) result = { uncertain: true };
+      if (f.turnId && root?.turnId && f.turnId !== root.turnId) result = { uncertain: "membership" };
     } else if (explicitTurn.key) result = explicitTurn;
     else if (explicitTurn.uncertain) result = explicitTurn;
     resolvingRun.delete(f.id);
@@ -485,10 +570,10 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     else if (!f.causationId && !own && !runEvidence.get(f.id)?.uncertain && !f.turnId) {
       const active = activeRuns.get(scope), start = active ? byId.get(active.slice(2)) : undefined;
       const instant = JSON.stringify([scope, ms]);
-      if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: true });
+      if ((startsAtTime.get(instant) ?? 0) > 1) runEvidence.set(f.id, { uncertain: "membership" });
       else if (active && start && ms - start.ms <= 2 * 60 * 60 * 1000 && ms <= (closesAt.get(active) ?? Infinity)) {
         runs.set(f.id, active); continuityRuns.add(f.id);
-      } else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: true });
+      } else if (closesAtTime.has(instant)) runEvidence.set(f.id, { uncertain: "membership" });
     }
     if (f.type.endsWith("turn.completed") && runs.get(f.id) === activeRuns.get(scope)) activeRuns.delete(scope);
   }
@@ -562,7 +647,7 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     const independentKey = (invocationKey(f) || f.commandId) && !f.childSessionId;
     if (exactMasks.get(node) || independentKey) {
       runs.delete(f.id);
-      if (!exactMasks.get(node)) runEvidence.set(f.id, { uncertain: true });
+      if (!exactMasks.get(node)) runEvidence.set(f.id, { uncertain: "membership" });
       continue;
     }
     // An unproven peer may inherit from its observed episode, never feed purpose
@@ -570,6 +655,121 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if (scope && run) edge(JSON.stringify(["run", scope, run]), node);
   }
   propagatePurpose(exactMasks);
+  const negativeContext = (mask: number) => !!((mask & ROUTINE) || (!(mask & WORK) && (mask & (SCHEDULED | SILENT))));
+  // Orphan negative context. Partial retention can lose a turn's start (lost
+  // event, or before the window), and production tools carry no decoded turn id
+  // (Hermes keeps it only in payload.extra). The orphan rescue below must still
+  // honour the routine, scheduled or silent evidence that survives. One bounded
+  // check, three evidence tiers, strongest first. Each only withholds promotion
+  // (unknown, never routine) and adds no run, ownership or purpose edge.
+  //  1. Causal proof: a retained same-scope causal descendant inside the
+  //     orphan's own turn (the walk never enters a caused turn.started and never
+  //     continues past a turn.completed). Source chronology, interposed neutral
+  //     terminals, reused native ids and same-instant ties cannot mask it.
+  //  2. When no descendant terminal proves how the orphan's turn closed, the
+  //     closing terminal by chronology: the explicit native turn's terminals, or
+  //     for a fact without a decoded turn the first same-scope terminal instant.
+  //     A newer observed start cuts a terminal that it strictly precedes; at the
+  //     same instant it cuts only a terminal that it provably caused.
+  //  3. The newest observed start before the orphan (bounded start context).
+  // All three use the same two-hour run bound and run in O(log n) per orphan
+  // over indexes built once in O(n log n).
+  const HOUR2 = 2 * 60 * 60 * 1000;
+  const scopeAt = ordered.map((item) => scopeOf(item.fact));
+  const kindAt = ordered.map((item) => item.fact.type.endsWith("turn.started") ? 1 : item.fact.type.endsWith("turn.completed") ? 2 : 0);
+  const negativeAt = ordered.map((item) => negativeContext(exactMasks.get(`e:${item.fact.id}`) ?? 0));
+  // Nearest same-scope causal ancestor that is a turn start, within one turn
+  // segment: the turn a fact provably belongs to.
+  const causalStart = new Int32Array(ordered.length).fill(-1);
+  for (let i = 0; i < ordered.length; i++) {
+    const p = parentOf[i];
+    causalStart[i] = kindAt[i] === 1 ? i : p !== -1 && scopeAt[i] && scopeAt[p] === scopeAt[i] && kindAt[p] !== 2 ? causalStart[p] : -1;
+  }
+  // Earliest negative / terminal descendant inside the same turn, by reverse DP over the forest.
+  const negativeBelow = new Float64Array(ordered.length).fill(Infinity), terminalBelow = new Float64Array(ordered.length).fill(Infinity);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    if (kindAt[i] === 2 || !scopeAt[i]) continue;
+    for (const c of childrenOf[i]) {
+      if (scopeAt[c] !== scopeAt[i] || kindAt[c] === 1) continue;
+      const ms = ordered[c].ms;
+      negativeBelow[i] = Math.min(negativeBelow[i], negativeAt[c] ? ms : Infinity, negativeBelow[c]);
+      terminalBelow[i] = Math.min(terminalBelow[i], kindAt[c] === 2 ? ms : Infinity, terminalBelow[c]);
+    }
+  }
+  // Negative terminals at one instant: whether one has no start evidence, and
+  // the sorted observed starts of the others (the causal ancestor start, else
+  // the start their run resolved to).
+  type Closing = { ms: number; unproven: boolean; starts: number[] };
+  const closingAt = (closing: Closing, i: number) => {
+    if (!negativeAt[i]) return;
+    const run = runs.get(ordered[i].fact.id);
+    if (causalStart[i] !== -1) closing.starts.push(ordered[causalStart[i]].ms);
+    else if (run) closing.starts.push(byId.get(run.slice(2))!.ms);
+    else closing.unproven = true;
+  };
+  // A negative closing terminal is the orphan's context unless its turn
+  // started outside [floor, orphan]: earlier is a superseded turn, later is a
+  // newer turn.
+  const closesOrphan = (at: Closing, floor: number, ms: number) => {
+    if (at.unproven) return true;
+    const k = lowerBound(at.starts, floor);
+    return k < at.starts.length && at.starts[k] <= ms;
+  };
+  // Explicit native turn: prefix counts of negative terminals, plus the
+  // negative terminals per instant for the reuse boundary.
+  const turnContext = new Map<string, { items: typeof ordered; negative: number[]; boundary: Map<number, Closing> }>();
+  for (const [key, items] of terminalsByTurn) {
+    const negative = [0], boundary = new Map<number, Closing>();
+    for (const { fact, ms } of items) {
+      const i = position.get(fact.id)!;
+      negative.push(negative.at(-1)! + Number(negativeAt[i]));
+      if (!negativeAt[i]) continue;
+      const at = boundary.get(ms) ?? { ms, unproven: false, starts: [] };
+      closingAt(at, i); boundary.set(ms, at);
+    }
+    for (const at of boundary.values()) at.starts.sort((a, b) => a - b);
+    turnContext.set(key, { items, negative, boundary });
+  }
+  const turnClosingVeto = (f: WorkFact, ms: number) => {
+    const key = turnKey(f), context = turnContext.get(key);
+    if (!context) return false;
+    const starts = startsByTurn.get(key) ?? [], split = upperBound(starts, ms), next = starts[split];
+    const from = Math.max(ms - HOUR2, starts[split - 1]?.ms ?? -Infinity);
+    const to = Math.min(ms + HOUR2, next ? next.ms - 1 : Infinity);
+    const lo = upperBound(context.items, from - 1), hi = upperBound(context.items, to);
+    if (context.negative[hi] > context.negative[lo]) return true;
+    // A reuse start at the same instant as a terminal cuts only a terminal it opened.
+    const at = next && next.ms <= ms + HOUR2 ? context.boundary.get(next.ms) : undefined;
+    return !!at && closesOrphan(at, from, ms);
+  };
+  // No decoded turn: per scope, every terminal instant (neutral ones too, so
+  // the first instant after an orphan is its chronological closing).
+  const closingByScope = new Map<string, Closing[]>();
+  for (let i = 0; i < ordered.length; i++) {
+    const scope = scopeAt[i];
+    if (!scope || kindAt[i] !== 2) continue;
+    const ms = ordered[i].ms, closing = closingByScope.get(scope) ?? [];
+    let last = closing.at(-1);
+    if (!last || last.ms !== ms) { last = { ms, unproven: false, starts: [] }; closing.push(last); }
+    closingByScope.set(scope, closing);
+    closingAt(last, i);
+  }
+  for (const closing of closingByScope.values()) for (const at of closing) at.starts.sort((a, b) => a - b);
+  const scopeClosingVeto = (f: WorkFact, ms: number) => {
+    const scope = scopeOf(f), closing = scope ? closingByScope.get(scope) : undefined;
+    if (!scope || !closing) return false;
+    const terminal = closing[upperBound(closing, ms - 1)];
+    if (!terminal || terminal.ms - ms > HOUR2) return false;
+    // A newer observed start strictly before the closing instant opened another turn.
+    const starts = startsByScope.get(scope) ?? [], split = upperBound(starts, ms), next = starts[split];
+    if (next && next.ms < terminal.ms) return false;
+    return closesOrphan(terminal, starts[split - 1]?.ms ?? -Infinity, ms);
+  };
+  const orphanContextVeto = (f: WorkFact, i: number, ms: number) => {
+    if (negativeBelow[i] - ms <= HOUR2) return true;
+    if (terminalBelow[i] - ms <= HOUR2 || f.type.endsWith("turn.started")) return false;
+    return f.turnId ? turnClosingVeto(f, ms) : scopeClosingVeto(f, ms);
+  };
   const purposes = new Map<string, "routine" | "unknown" | "work">();
   const purpose = (f: WorkFact): "routine" | "unknown" | "work" => {
     const known = purposes.get(f.id); if (known) return known;
@@ -580,8 +780,26 @@ export function attributeWorkFacts(facts: WorkFact[], projects: ProjectRecord[],
     if ((mask & ROUTINE) || (!(mask & WORK) && (mask & SCHEDULED) && (mask & SILENT))) return "routine";
     if (!(mask & WORK) && (mask & (SCHEDULED | SILENT))) return "unknown";
     const cause = f.causationId ? byId.get(f.causationId) : undefined;
-    if (!(mask & WORK) && (runEvidence.get(f.id)?.uncertain ||
-        (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) return "unknown";
+    const externalCause = !!f.causationId && !seen.has(f.causationId);
+    const uncertainty = runEvidence.get(f.id)?.uncertain;
+    if (!(mask & WORK) && (uncertainty ||
+        (f.causationId && (!cause || cause.ms > Date.parse(f.at!)) && !runs.has(f.id)))) {
+      // Only absence from the retained input can be external: byId omits
+      // rejected future/invalid facts as well. Identity proves where, not why.
+      const d = direct.get(f.id);
+      if (!externalCause || uncertainty === "membership" || !d?.id || d.error) return "unknown";
+      if (orphanContextVeto(f, position.get(f.id)!, Date.parse(f.at!))) return "unknown";
+      // An orphan cannot prove independence from a nearby same-scope episode.
+      // Use its bounded context only as a veto, never as a run/ownership edge
+      // or as purpose propagated back into an independently proven invocation.
+      const scope = scopeOf(f), ms = Date.parse(f.at!);
+      const nearby = scope && !f.type.endsWith("turn.started") ? latestRun(startsByScope.get(scope) ?? [], ms, position.get(f.id)!) : {};
+      if (nearby.uncertain) return "unknown";
+      if (nearby.key) {
+        const context = masks.get(nearby.key) ?? 0;
+        if ((context & ROUTINE) || (!(context & WORK) && (context & (SCHEDULED | SILENT)))) return "unknown";
+      }
+    }
     return "work";
   };
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProjectRecord } from "./hub-model.js";
+import { CAUSATION_NOW, causationCases, causationModelFacts } from "./project-activity-causation-fixtures.js";
 import {
   attributeWorkFacts,
   buildProjectTimeline,
@@ -22,6 +23,21 @@ import {
   type TimelineCoverage,
   type WorkFact
 } from "./project-activity-model.js";
+
+for (const reverse of [false, true]) for (const c of causationCases) test(`HOLOC-84 repair model: ${c.name}, reverse=${reverse}`, () => {
+  const facts = causationModelFacts(c), input = reverse ? [...facts].reverse() : facts;
+  for (const expected of c.snapshots) {
+    const now = expected.now ?? CAUSATION_NOW + 6000;
+    const result = attributeWorkFacts(input, [project("alpha", "/repos/alpha")], now);
+    const alpha = result.byProject.get("alpha");
+    assert.deepEqual((alpha?.facts ?? []).map((f) => f.id).sort(), [...expected.ids].sort());
+    assert.equal(alpha?.lastWorkAtMs ?? null, expected.ids.length ? Math.max(...facts.filter((f) => expected.ids.includes(f.id)).map((f) => Date.parse(f.at!))) : null);
+    assert.equal(result.ignoredRoutine, expected.routine);
+    assert.equal(result.unknownPurpose, expected.unknown);
+    assert.equal(result.rejectedFutureTime, expected.future ?? 0);
+    assert.equal(result.rejectedInvalidTime, expected.invalid ?? 0);
+  }
+});
 
 // Pure-model coverage for HOLOC-77 phase A: attribution per fact, mode matrix,
 // union/sort, crank presence and the timeline data contract. No IO here.
@@ -562,7 +578,7 @@ test("causal membership: late terminal closes its own reused-turn episode, not t
   assert.equal(result.ignoredRoutine, 2);
 });
 
-test("causal membership: explicit missing, future and cyclic causes never borrow the active work run", () => {
+test("causal membership: an absent external cause with direct evidence stands alone; future and cyclic causes stay unknown", () => {
   const scope = { correlationId: "partial", producer: "hermes-agent:director" };
   const result = attributeWorkFacts([
     fact({ ...scope, id: "start", type: "bloodbank.conversation.turn.started", turnId: "work", cwd: "/repos/alpha", workPurpose: true }),
@@ -573,9 +589,94 @@ test("causal membership: explicit missing, future and cyclic causes never borrow
     fact({ ...scope, id: "cycle-b", type: "bloodbank.agent.tool.completed", cwd: "/repos/alpha", causationId: "cycle-a", at: "2026-11-28T10:03:00Z" }),
     fact({ ...scope, id: "own-positive", type: "bloodbank.agent.tool.completed", cwd: "/repos/beta", causationId: "absent", scheduled: true, workPurpose: true, at: "2026-11-28T10:04:00Z" })
   ], [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
-  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["start", "later"]);
+  const alpha = result.byProject.get("alpha")!.facts;
+  // HOLOC-84: "not-retained" is absent from the store, not a negative signal.
+  // The tool stands on its own verified cwd at its source instant; it neither
+  // borrows the active work run nor gets a resolved cause invented for it.
+  assert.deepEqual(alpha.map((f) => f.id), ["start", "missing", "later"]);
+  const missing = alpha.find((f) => f.id === "missing")!;
+  assert.equal(missing.basis, "path");
+  assert.equal(missing.at, "2026-11-28T10:01:00.000Z");
+  assert.equal(missing.atMs, Date.parse("2026-11-28T10:01:00Z"));
   assert.deepEqual(result.byProject.get("beta")!.facts.map((f) => f.id), ["own-positive"], "own purpose/path remains usable independently of a missing cause");
-  assert.equal(result.unknownPurpose, 4);
+  // A cause retained at a future time and mutual cycles stay genuinely unknown.
+  assert.equal(result.unknownPurpose, 3);
+  assert.equal(result.unattributed.total, 0);
+});
+
+// HOLOC-84: external causes are ids outside the retained store, not stored
+// events. Absence alone is not negative purpose evidence; unambiguous direct
+// canonical/path evidence stands at the fact's own source instant.
+test("HOLOC-84: absent external cause never blanks unambiguous canonical or verified-cwd evidence", () => {
+  const result = attributeWorkFacts([
+    // Canonical identity evidence (gateway-style repo scalar).
+    fact({ id: "canonical", type: "bloodbank.repo.task.updated", producer: "n8n-plane-webhook", projectId: "alpha", causationId: "external-webhook", at: "2026-11-28T10:00:00Z" }),
+    // Verified cwd evidence (a hook-shaped work fact).
+    fact({ id: "cwd", type: "bloodbank.agent.tool.requested", correlationId: "session-x", cwd: "/repos/alpha", causationId: "external-invocation", at: "2026-11-28T10:05:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  const alpha = result.byProject.get("alpha")!.facts;
+  assert.deepEqual(alpha.map((f) => f.id), ["canonical", "cwd"]);
+  assert.equal(alpha[0].basis, "canonical");
+  assert.equal(alpha[1].basis, "path");
+  assert.equal(alpha[1].atMs, Date.parse("2026-11-28T10:05:00Z"), "attributed at the source timestamp, never collection time");
+  assert.equal(result.byProject.get("alpha")!.lastWorkAtMs, Date.parse("2026-11-28T10:05:00Z"));
+  assert.equal(result.unknownPurpose, 0);
+  assert.equal(result.unattributed.total, 0);
+});
+
+test("HOLOC-84: repo task created/updated from external webhook causes are attributable changes that advance recency", () => {
+  const webhook = (id: string, type: string, at: string) => fact({
+    id, type, producer: "n8n-plane-webhook", projectId: "alpha", causationId: `plane-delivery-${id}`, taskId: "11111111-1111-4111-8111-111111111111", taskKey: "HOLOC-84", at
+  });
+  const result = attributeWorkFacts([
+    webhook("created", "bloodbank.repo.task.created", "2026-11-28T10:00:00Z"),
+    webhook("updated", "bloodbank.repo.task.updated", "2026-11-28T10:30:00Z")
+  ], [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
+  const alpha = result.byProject.get("alpha")!;
+  assert.deepEqual(alpha.facts.map((f) => f.id), ["created", "updated"]);
+  assert.ok(alpha.facts.every((f) => f.kind === "change" && f.basis === "canonical"));
+  assert.deepEqual(alpha.facts.map((f) => f.taskKey), ["HOLOC-84", "HOLOC-84"]);
+  assert.equal(alpha.lastWorkAtMs, Date.parse("2026-11-28T10:30:00Z"), "the newest external-cause change drives lastWorkAt");
+  assert.equal(result.unknownPurpose, 0);
+});
+
+// A first tool.requested names its invocation as cause; that invocation is not
+// a stored event id. Both owner dialects count on direct cwd evidence.
+for (const [name, shape] of [
+  ["Claude Code", { cli: "claude", actorType: "agent_cli", correlationId: "c2a5e3f4-1111-4000-8000-00000000000a", nativeSessionId: "c2a5e3f4-1111-4000-8000-00000000000a", toolId: "toolu_012q8oV85YEa2ACbkbuW9aRp" }],
+  ["Hermes", { producer: "hermes-agent:alpha-pm", cli: "hermes", actorType: "agent_cli", correlationId: "hermes-corr", threadId: "hermes-native", nativeSessionId: "hermes-native", invocationId: "hermes-native", toolId: "call-84" }]
+] as const) test(`HOLOC-84: first tool.requested whose cause names an absent invocation counts as work (${name} shape)`, () => {
+  const result = attributeWorkFacts([
+    fact({ ...shape, id: "first-tool", type: "bloodbank.agent.tool.requested", cwd: "/repos/alpha", causationId: "invocation-not-in-store", at: "2026-11-28T10:07:00Z" })
+  ], [project("alpha", "/repos/alpha")], NOW);
+  const alpha = result.byProject.get("alpha")!.facts;
+  assert.deepEqual(alpha.map((f) => f.id), ["first-tool"]);
+  assert.equal(alpha[0].kind, "tool");
+  assert.equal(alpha[0].outcome, "started");
+  assert.equal(alpha[0].basis, "path");
+  assert.equal(result.byProject.get("alpha")!.lastWorkAtMs, Date.parse("2026-11-28T10:07:00Z"));
+  assert.equal(result.unknownPurpose, 0);
+});
+
+test("HOLOC-84: absent-cause promotion never promotes routine, uncertain scheduled/silent, missing or contradictory evidence", () => {
+  const result = attributeWorkFacts([
+    // Routine evidence stays routine even with a verified cwd.
+    fact({ id: "routine-check", type: "bloodbank.agent.tool.completed", correlationId: "s", cwd: "/repos/alpha", routine: true, causationId: "absent-1", at: "2026-11-28T10:00:00Z" }),
+    // Scheduled-only and silent-only scalars stay genuinely unknown.
+    fact({ id: "scheduled-tick", type: "bloodbank.agent.tool.completed", correlationId: "s", cwd: "/repos/alpha", scheduled: true, causationId: "absent-2", at: "2026-11-28T10:01:00Z" }),
+    fact({ id: "silent", type: "bloodbank.conversation.turn.completed", correlationId: "s", cwd: "/repos/alpha", noReply: true, causationId: "absent-3", at: "2026-11-28T10:02:00Z" }),
+    fact({ id: "scheduled-silent", type: "bloodbank.conversation.turn.completed", correlationId: "s", cwd: "/repos/alpha", scheduled: true, noReply: true, causationId: "absent-4", at: "2026-11-28T10:03:00Z" }),
+    // An absent cause without any project evidence stays unknown, not invented.
+    fact({ id: "no-evidence", type: "bloodbank.agent.tool.completed", correlationId: "s", causationId: "absent-5", at: "2026-11-28T10:04:00Z" }),
+    // Contradictory canonical-vs-path identity stays unspread.
+    fact({ id: "contradictory", type: "bloodbank.repo.task.created", correlationId: "s", cwd: "/repos/alpha", projectId: "beta", causationId: "absent-6", at: "2026-11-28T10:05:00Z" }),
+    // A positive control: verified cwd evidence alone counts.
+    fact({ id: "control", type: "bloodbank.agent.tool.completed", correlationId: "s", cwd: "/repos/alpha", causationId: "absent-7", at: "2026-11-28T10:06:00Z" })
+  ], [project("alpha", "/repos/alpha"), project("beta", "/repos/beta")], NOW);
+  assert.deepEqual(result.byProject.get("alpha")!.facts.map((f) => f.id), ["control"]);
+  assert.equal(result.ignoredRoutine, 2, "routine check and scheduled+silent tick stay excluded");
+  assert.equal(result.unknownPurpose, 4, "scheduled-only, silent-only, evidence-less and contradictory stay unknown");
+  assert.equal(result.unattributed.total, 0);
 });
 
 test("causal membership: contradictory native turn and observed cause is unknown, not a routine/work bridge", () => {

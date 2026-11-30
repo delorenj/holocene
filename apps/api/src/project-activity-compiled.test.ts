@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { verifyCausationGetCases, verifyCausationWindowSlide } from "./project-activity-causation-fixtures.js";
 
 const api = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -19,7 +20,7 @@ test("HOLOC-81 compiled worker: dist reader answers through the thread, then shu
     writeFileSync(join(build, "tsconfig.json"), JSON.stringify({
       extends: join(api, "tsconfig.json"),
       compilerOptions: { outDir: out, rootDir: join(api, "src"), incremental: false, declaration: false, declarationMap: false },
-      include: [], files: ["project-activity-worker.ts", "project-activity-work.ts", "event-store.ts"].map((f) => join(api, "src", f)),
+      include: [], files: ["project-activity-worker.ts", "project-activity-work.ts", "event-store.ts", "project-activity.ts"].map((f) => join(api, "src", f)),
     }));
     execFileSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(build, "tsconfig.json")], { stdio: "pipe" });
     assert.ok(existsSync(join(out, "project-activity-worker.js")), "the worker was compiled");
@@ -42,5 +43,12 @@ test("HOLOC-81 compiled worker: dist reader answers through the thread, then shu
       assert.equal(readdirSync(base).length, 1, "the compiled worker holds one scratch directory");
     } finally { await reader.close(); store.close(); }
     assert.deepEqual(readdirSync(base), []);
+    // Repeat the review failures and positive controls through the compiled
+    // registered GET and .js worker, not merely the source/tsx branch.
+    const runtime = await import(pathToFileURL(join(out, "project-activity.js")).href);
+    await verifyCausationGetCases(runtime, EventStore, false);
+    await verifyCausationGetCases(runtime, EventStore, true);
+    await verifyCausationWindowSlide(runtime, EventStore, false);
+    await verifyCausationWindowSlide(runtime, EventStore, true);
   } finally { rmSync(build, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); }
 });
