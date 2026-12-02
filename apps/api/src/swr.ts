@@ -13,7 +13,7 @@
 export type Swr<T> = {
   /** The value, following the rules above. */
   get(): Promise<T>;
-  /** Forgets the value (after a write the snapshot reflects), so the next get() rebuilds and waits. */
+  /** Forgets the value and any build in flight (after a write the snapshot reflects), so the next get() starts a new build and waits. */
   invalidate(): void;
   /** Starts a build now unless one is running or the value is fresh (startup warm-up). */
   warm(): void;
@@ -30,15 +30,16 @@ export function swr<T>(build: () => Promise<T>, opts: { freshMs: number; maxStal
     if (inflight) return inflight;
     const gen = generation;
     const startedAt = now();
-    inflight = build()
+    const p: Promise<T> = build()
       .then((v) => {
         if (gen === generation) value = { at: startedAt, v };
         return v;
       })
       .finally(() => {
-        inflight = undefined;
+        if (inflight === p) inflight = undefined;
       });
-    return inflight;
+    inflight = p;
+    return p;
   };
 
   return {
@@ -54,6 +55,9 @@ export function swr<T>(build: () => Promise<T>, opts: { freshMs: number; maxStal
     invalidate() {
       generation++;
       value = undefined;
+      // A build already running began before the write: the next get() must start its own, not join it.
+      // The old build still answers the callers already waiting on it, but stores nothing.
+      inflight = undefined;
     },
     warm() {
       if (value && now() - value.at < opts.freshMs) return;

@@ -7,8 +7,8 @@ import { registerReviewRoutes } from "./reviews.js";
 import { registerHookHubRoutes } from "./hook-hub.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
 import { registerGenesisRoutes } from "./genesis-routes.js";
-import { registerWaxRoutes } from "./wax.js";
-import { registerTranscriptRoutes } from "./transcripts.js";
+import { registerWaxRoutes, warmWaxCatalog } from "./wax.js";
+import { registerTranscriptRoutes, warmTranscripts } from "./transcripts.js";
 import { registerCandybarRoutes, stewardFeedOf } from "./candybar.js";
 import { registerProjectListRoute } from "./project-identity.js";
 import { registerAvatarRoutes } from "./avatars.js";
@@ -582,6 +582,8 @@ app.listen({ port, host }).then(
     // Build the polled snapshots before the first page asks, so a restart does not make it wait.
     warmFleetSnapshot();
     warmHubSnapshot(eventCollector.store);
+    warmWaxCatalog();
+    warmTranscripts();
   },
   (err) => {
     app.log.error(err);

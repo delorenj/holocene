@@ -1145,24 +1145,19 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
   const baseUrl = opts.baseUrl ?? CANDYBAR_API_URL;
   const pingMs = opts.pingMs ?? STREAM_PING_MS;
 
-  const payloadCache = swr(
-    async () => {
-      // A write that lands while a read is in flight must not be answered with that read: it began before the write.
-      // Read again (a few times at most) so the shared in-flight answer reflects it.
-      for (let attempt = 0; ; attempt++) {
-        const gen = generation;
-        const payload = await readCandybars(opts);
-        if (gen === generation || attempt >= 2) return payload;
-      }
-    },
-    { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS }
-  );
-  const definitionsCache = swr(() => readList(fetchImpl, baseUrl, Date.now()), { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS });
-  requestCaches.add(payloadCache.invalidate);
-  requestCaches.add(definitionsCache.invalidate);
+  // A write drops these by replacing them, not by invalidate(): a read still in flight began before the write, and a
+  // fresh get() on the same Swr would join it (swr shares one build) and answer with the pre-write list.
+  const makePayloadCache = () => swr(() => readCandybars(opts), { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS });
+  const makeDefinitionsCache = () => swr(() => readList(fetchImpl, baseUrl, Date.now()), { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS });
+  let payloadCache = makePayloadCache();
+  let definitionsCache = makeDefinitionsCache();
+  const drop = () => {
+    payloadCache = makePayloadCache();
+    definitionsCache = makeDefinitionsCache();
+  };
+  requestCaches.add(drop);
   app.addHook("onClose", async () => {
-    requestCaches.delete(payloadCache.invalidate);
-    requestCaches.delete(definitionsCache.invalidate);
+    requestCaches.delete(drop);
   });
 
   app.get("/api/modules/candybar/list", async (_request, reply) => {

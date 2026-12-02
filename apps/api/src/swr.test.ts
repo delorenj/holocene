@@ -96,6 +96,21 @@ test("invalidate drops the value and an older in-flight build cannot store over 
   assert.equal(await p, 3);
 });
 
+test("a get right after invalidate does not join a build that began before it", async () => {
+  const h = harness();
+  const c = swr(h.build, { freshMs: 100, maxStaleMs: 1000, now: h.now });
+  const old = c.get(); // build #1, still running
+  c.invalidate();
+  const fresh = c.get(); // must be build #2, not #1
+  assert.equal(h.builds(), 2);
+  await h.settle(1);
+  await h.settle(2);
+  assert.equal(await old, 1);
+  assert.equal(await fresh, 2);
+  assert.equal(await c.get(), 2, "the post-invalidate build is the one stored");
+  assert.equal(h.builds(), 2);
+});
+
 test("warm builds ahead of the first get and is a no-op while fresh", async () => {
   const h = harness();
   const c = swr(h.build, { freshMs: 100, maxStaleMs: 1000, now: h.now });
