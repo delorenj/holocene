@@ -243,12 +243,19 @@ jobs:
             exit 1
           fi
           # Through Traefik: an auth redirect is a healthy answer, a 404 or 5xx is not.
-          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$PUBLIC_URL/" || echo 000)"
-          echo "$PUBLIC_URL -> HTTP $code"
-          case "$code" in
-            200|301|302|303|307|308|401|403) ;;
-            *) echo "::error::$PUBLIC_URL answered $code"; exit 1 ;;
-          esac
+          # Traefik adds the recreated container only after its healthcheck passes,
+          # so the edge answers 404 for a while after the app is ready (2026-12-02:
+          # a single check failed a good deploy). Ask again for up to 3 minutes.
+          for i in $(seq 1 18); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$PUBLIC_URL/" || echo 000)"
+            echo "[edge $((i * 10))s] $PUBLIC_URL -> HTTP $code"
+            case "$code" in
+              200|301|302|303|307|308|401|403) exit 0 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::$PUBLIC_URL answered $code"
+          exit 1
 
       - name: Web container log
         if: always() && steps.merge.outputs.web == 'true'
