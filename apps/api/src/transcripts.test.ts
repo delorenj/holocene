@@ -11,6 +11,7 @@ import {
   readTranscriptSearch,
   readTranscripts,
   registerTranscriptRoutes,
+  invalidateTranscripts,
   resetTranscriptsCache,
   searchArgs
 } from "./transcripts.js";
@@ -209,6 +210,36 @@ console.log(JSON.stringify(${JSON.stringify(LIST)}));`
   // a different flag set is a different cache key
   await readTranscripts({ view: "meeting" }, { ...opts, now: T0 + 10_500 });
   assert.equal((await readFile(counter, "utf8")).length, 3);
+});
+
+test("default-options reads are served by swr: one CLI call per key, and a write invalidates only its detail", async (t) => {
+  t.after(resetTranscriptsCache);
+  const dir = await mkdtemp(join(tmpdir(), "holocene-transcripts-swr-"));
+  t.after(async () => rm(dir, { force: true, recursive: true }));
+  const executable = join(dir, "fake-wax");
+  const counter = join(dir, "count");
+  await writeFile(
+    executable,
+    `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(counter)}, 'x');
+const detail = process.argv.includes('--id');
+console.log(JSON.stringify(detail ? ${JSON.stringify(DETAIL)} : ${JSON.stringify(LIST)}));`
+  );
+  await chmod(executable, 0o700);
+  const runs = async () => (await readFile(counter, "utf8")).length;
+  const opts = { executable, root: "/srv/heyma" };
+  await Promise.all([readTranscripts({}, opts), readTranscripts({}, opts)]);
+  assert.equal(await runs(), 1);
+  await readTranscriptDetail(1752, opts);
+  await readTranscripts({}, opts);
+  await readTranscriptDetail(1752, opts);
+  assert.equal(await runs(), 2);
+  invalidateTranscripts(1752);
+  await readTranscripts({}, opts);
+  assert.equal(await runs(), 2);
+  const d = await readTranscriptDetail(1752, opts);
+  assert.equal(await runs(), 3);
+  assert.equal(d?.source.value, "live");
 });
 
 test("argv building validates every value and never builds a shell string", () => {

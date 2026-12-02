@@ -184,3 +184,24 @@ console.log(JSON.stringify(${JSON.stringify(CATALOG)}));`
   assert.equal((await readFile(counter, "utf8")).length, 2);
   assert.equal(later.source.down, undefined);
 });
+
+test("default-options reads are served by swr: concurrent polls share one CLI call", async (t) => {
+  t.after(resetWaxCatalogCache);
+  const dir = await mkdtemp(join(tmpdir(), "holocene-wax-swr-"));
+  t.after(async () => rm(dir, { force: true, recursive: true }));
+  const executable = join(dir, "fake-wax");
+  const counter = join(dir, "count");
+  await writeFile(
+    executable,
+    `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(counter)}, 'x');
+console.log(JSON.stringify(${JSON.stringify(CATALOG)}));`
+  );
+  await chmod(executable, 0o700);
+  const { readFile } = await import("node:fs/promises");
+  const [a, b] = await Promise.all([readWaxCatalog({ executable, root: "/srv/heyma" }), readWaxCatalog({ executable, root: "/srv/heyma" })]);
+  await readWaxCatalog({ executable, root: "/srv/heyma" });
+  assert.equal((await readFile(counter, "utf8")).length, 1);
+  assert.equal(a.source.down, undefined);
+  assert.deepEqual(b.catalog, a.catalog);
+});

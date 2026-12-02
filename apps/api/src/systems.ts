@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { promisify } from "node:util";
 import { load } from "js-yaml";
+import { swr } from "./swr.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -99,12 +100,16 @@ export type SystemsInventory = {
   };
 };
 
-let inventoryCache: { at: number; value: SystemsInventory } | null = null;
+// Stale-while-revalidate (src/swr.ts): the srvls run takes ~1 s, so a poll past the 10 s fresh window gets
+// the last inventory at once while one rebuild runs behind it. `force` and item actions still rebuild and wait.
+const inventorySwr = swr(buildSystemsInventory, { freshMs: INVENTORY_CACHE_MS, maxStaleMs: 600_000 });
 
 export async function getSystemsInventory(force = false): Promise<SystemsInventory> {
-  if (!force && inventoryCache && Date.now() - inventoryCache.at < INVENTORY_CACHE_MS) {
-    return inventoryCache.value;
-  }
+  if (force) inventorySwr.invalidate();
+  return inventorySwr.get();
+}
+
+async function buildSystemsInventory(): Promise<SystemsInventory> {
   const { stdout } = await execFileAsync(SRVLS_BIN, ["--json"], {
     env: systemdEnv,
     timeout: 60_000,
@@ -124,7 +129,6 @@ export async function getSystemsInventory(force = false): Promise<SystemsInvento
       byType
     }
   };
-  inventoryCache = { at: Date.now(), value };
   return value;
 }
 
@@ -609,6 +613,6 @@ export async function systemsItemAction(type: string, name: string, action: stri
   if (!ACTIONS.has(action)) throw new Error(`unsupported action ${action}`);
   if (!SAFE_NAME.test(name)) throw new Error("invalid unit name");
   await execFileAsync(SRVLS_BIN, [action, type, name], { env: systemdEnv, timeout: 60_000 });
-  inventoryCache = null;
+  inventorySwr.invalidate();
   return { ok: true, type, name, action };
 }

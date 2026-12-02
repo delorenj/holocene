@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { swr, type Swr } from "./swr.js";
 import type { FastifyInstance } from "fastify";
 
 const execFileAsync = promisify(execFile);
@@ -265,11 +266,50 @@ function projectCatalog(body: unknown): WaxCatalog {
   };
 }
 
+// Last good read: the fallback when the CLI fails, whatever the executable.
 let cache: { at: number; payload: WaxCatalog } | undefined;
+
+// Default-options reads (the route) go through stale-while-revalidate (swr.ts): a poll older than
+// the TTL gets the last catalog at once while one background `wax catalog` runs, and only a cold or
+// 10-minute-old cache waits. One Swr per executable+root. The catalog is read-only (this module has
+// no write that changes it), so nothing invalidates it. Calls that pass ttlMs or now (tests) keep
+// the direct path below, which is the same contract without the background refresh.
+const SWR_MAX_STALE_MS = 600_000;
+const swrs = new Map<string, Swr<{ at: number; payload: WaxCatalog }>>();
 
 /** Test seam: forget the cached snapshot so the next read hits the CLI. */
 export function resetWaxCatalogCache() {
   cache = undefined;
+  swrs.clear();
+}
+
+async function runCatalog(executable: string, root: string, timeoutMs: number | undefined, at: number): Promise<WaxCatalog> {
+  const { stdout } = await execFileAsync(executable, ["--json", "catalog"], {
+    timeout: timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    env: { ...process.env, WAX_ROOT: root },
+    maxBuffer: 4 * 1024 * 1024
+  });
+  const payload = projectCatalog(JSON.parse(stdout));
+  cache = { at, payload };
+  return payload;
+}
+
+function swrFor(executable: string, root: string, timeoutMs: number | undefined) {
+  const key = `${executable}\u0000${root}\u0000${timeoutMs ?? ""}`;
+  let s = swrs.get(key);
+  if (!s) {
+    s = swr(async () => {
+      const at = Date.now();
+      return { at, payload: await runCatalog(executable, root, timeoutMs, at) };
+    }, { freshMs: DEFAULT_TTL_MS, maxStaleMs: SWR_MAX_STALE_MS });
+    swrs.set(key, s);
+  }
+  return s;
+}
+
+/** Starts the catalog read at boot so the first dashboard load finds it warm. */
+export function warmWaxCatalog() {
+  swrFor(DEFAULT_EXECUTABLE, DEFAULT_ROOT, undefined).warm();
 }
 
 /**
@@ -280,21 +320,25 @@ export function resetWaxCatalogCache() {
 export async function readWaxCatalog(options: Options = {}): Promise<WaxCatalogPayload> {
   const now = options.now ?? Date.now();
   const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
-  if (cache && now - cache.at < ttl) {
+  const executable = options.executable ?? DEFAULT_EXECUTABLE;
+  const root = options.root ?? DEFAULT_ROOT;
+  const viaSwr = options.now === undefined && options.ttlMs === undefined;
+  if (!viaSwr && cache && now - cache.at < ttl) {
     return { generated_at: new Date(cache.at).toISOString(), source: waxSource(cache.at, now, ttl), catalog: cache.payload };
   }
 
-  const executable = options.executable ?? DEFAULT_EXECUTABLE;
-  const root = options.root ?? DEFAULT_ROOT;
   try {
-    const { stdout } = await execFileAsync(executable, ["--json", "catalog"], {
-      timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      env: { ...process.env, WAX_ROOT: root },
-      maxBuffer: 4 * 1024 * 1024
-    });
-    const payload = projectCatalog(JSON.parse(stdout));
-    cache = { at: now, payload };
-    return { generated_at: new Date(now).toISOString(), source: waxSource(now, now, ttl), catalog: payload };
+    let payload: WaxCatalog;
+    let readAt = now;
+    if (viaSwr) {
+      // The read time stays truthful: a served-stale catalog reports its own age.
+      const got = await swrFor(executable, root, options.timeoutMs).get();
+      payload = got.payload;
+      readAt = got.at;
+    } else {
+      payload = await runCatalog(executable, root, options.timeoutMs, now);
+    }
+    return { generated_at: new Date(readAt).toISOString(), source: waxSource(readAt, now, ttl), catalog: payload };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     if (cache) {

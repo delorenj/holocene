@@ -353,6 +353,11 @@ test("stale cache: last good snapshot is served past TTL when the refresh fails"
   assert.equal(first.json().cached, false);
   clock.t += 45_000; // past TTL
   fail = true;
+  // A poll past the TTL gets the last snapshot at once and the failing refresh runs behind it ...
+  const during = await fastify.inject({ method: "GET", url: "/api/modules/mobile/devices" });
+  assert.equal(during.statusCode, 200);
+  await new Promise((resolve) => setImmediate(resolve));
+  // ... and the next poll learns the refresh failed and labels the snapshot stale.
   const res = await fastify.inject({ method: "GET", url: "/api/modules/mobile/devices" });
   assert.equal(res.statusCode, 200);
   const body = res.json() as MobilePayload;
@@ -363,6 +368,26 @@ test("stale cache: last good snapshot is served past TTL when the refresh fails"
   assert.equal(body.source.snapshotAt, new Date(T0).toISOString());
   // The snapshot keeps its own observation time; serving it never redates it.
   assert.equal(body.snapshot!.observed_at, OBS);
+  await fastify.close();
+});
+
+test("past the TTL a poll is served the last snapshot without waiting for the reader; invalidate forces a wait", async () => {
+  let release!: (v: string) => void;
+  let slow = false;
+  const { fastify, reads, clock } = app({ read: () => (slow ? new Promise<string>((r) => (release = r)) : Promise.resolve(JSON.stringify(fixtureSnapshot()))) });
+  await get(fastify);
+  clock.t += 45_000; slow = true;
+  const stale = await get(fastify); // would hang if it waited on the reader
+  assert.equal(reads(), 2);
+  assert.equal(stale.status, 200);
+  assert.equal(stale.body.cached, false);
+  assert.equal(stale.body.source.ageSeconds, 45);
+  assert.equal(stale.body.source.snapshotAt, new Date(T0).toISOString());
+  await get(fastify);
+  assert.equal(reads(), 2, "one refresh at a time");
+  release(JSON.stringify(fixtureSnapshot()));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await get(fastify)).body.source.snapshotAt, new Date(T0 + 45_000).toISOString());
   await fastify.close();
 });
 

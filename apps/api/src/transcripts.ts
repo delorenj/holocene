@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
+import { swr, type Swr } from "./swr.js";
 import { HarvestEmitError, emitHarvestStart, jobReader, type EmitOptions, type HarvestJob, type JobSource } from "./transcript-harvest.js";
 
 const execFileAsync = promisify(execFile);
@@ -386,10 +387,31 @@ const caches = {
 };
 const inflight = new Map<string, Promise<unknown>>();
 
+// Default-options list and detail reads (the routes) go through stale-while-revalidate (swr.ts): a poll
+// older than the TTL gets the last read at once while one background CLI call runs, and only a cold or
+// 10-minute-old read waits. One Swr per executable+root+args, bounded like the maps above. `caches`
+// above stays the last-good store the failure contract falls back to. Search is typed, not polled, so
+// it keeps the direct path (a repeated query must not serve 10-minute-old hits). Calls that pass
+// ttlMs or now (tests) keep the direct path too.
+const SWR_MAX_STALE_MS = 600_000;
+const swrs = new Map<string, Swr<CacheEntry<unknown>>>();
+
 /** Test seam: forget every cached read so the next one hits the CLI. */
 export function resetTranscriptsCache() {
   for (const c of Object.values(caches)) c.clear();
   inflight.clear();
+  swrs.clear();
+}
+
+/**
+ * Forgets the swr'd reads a write changes, so the next read rebuilds and waits. Detail reads are keyed by
+ * transcript id; with no id every swr'd read goes (lists included).
+ */
+export function invalidateTranscripts(id?: number) {
+  const suffix = id === undefined ? undefined : `\u0000detail:${id}`;
+  for (const [key, s] of swrs) {
+    if (suffix === undefined || key.endsWith(suffix)) s.invalidate();
+  }
 }
 
 function remember<T>(map: Map<string, CacheEntry<T>>, key: string, entry: CacheEntry<T>) {
@@ -426,12 +448,8 @@ class NotFoundError extends Error {}
 
 type Read<T> = { map: Map<string, CacheEntry<T>>; key: string; args: string[]; project: (body: unknown) => T };
 
-async function cached<T>(read: Read<T>, options: Options): Promise<{ value?: T; source: TranscriptsSource; at: number }> {
-  const now = options.now ?? Date.now();
-  const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
-  const hit = read.map.get(read.key);
-  if (hit && now - hit.at < ttl) return { value: hit.value, source: transcriptsSource(hit.at, now, ttl), at: hit.at };
-
+/** One CLI call, shared by concurrent callers of the same args. */
+function fetchRead<T>(read: Read<T>, options: Options): Promise<T> {
   const flightKey = `${read.args.join("\u0000")}`;
   let flight = inflight.get(flightKey) as Promise<T> | undefined;
   if (!flight) {
@@ -445,8 +463,50 @@ async function cached<T>(read: Read<T>, options: Options): Promise<{ value?: T; 
     })().finally(() => inflight.delete(flightKey));
     inflight.set(flightKey, flight);
   }
+  return flight;
+}
+
+function swrForRead<T>(read: Read<T>, options: Options): Swr<CacheEntry<T>> {
+  const key = [options.executable ?? DEFAULT_EXECUTABLE, options.root ?? DEFAULT_ROOT, options.timeoutMs ?? "", ...read.args].join("\u0000")
+    + (read.map === caches.detail ? `\u0000detail:${read.key}` : "");
+  let s = swrs.get(key) as Swr<CacheEntry<T>> | undefined;
+  if (!s) {
+    s = swr(async () => {
+      const at = Date.now();
+      const value = await fetchRead(read, options);
+      remember(read.map, read.key, { at, value });
+      return { at, value };
+    }, { freshMs: DEFAULT_TTL_MS, maxStaleMs: SWR_MAX_STALE_MS });
+    swrs.set(key, s as Swr<CacheEntry<unknown>>);
+    while (swrs.size > MAX_CACHE_ENTRIES) {
+      const oldest = swrs.keys().next().value;
+      if (oldest === undefined) break;
+      swrs.delete(oldest);
+    }
+  }
+  return s;
+}
+
+/** Warm the default reads at boot so the first dashboard load finds them ready. */
+export function warmTranscripts() {
+  const args = listArgs({});
+  swrForRead<ListSnapshot>({ map: caches.list, key: args.join(" "), args, project: projectList }, {}).warm();
+}
+
+async function cached<T>(read: Read<T>, options: Options, viaSwr = false): Promise<{ value?: T; source: TranscriptsSource; at: number }> {
+  const now = options.now ?? Date.now();
+  const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
+  const hit = read.map.get(read.key);
+  viaSwr = viaSwr && options.now === undefined && options.ttlMs === undefined;
+  if (!viaSwr && hit && now - hit.at < ttl) return { value: hit.value, source: transcriptsSource(hit.at, now, ttl), at: hit.at };
+
   try {
-    const value = await flight;
+    if (viaSwr) {
+      // The read time stays truthful: a served-stale read reports its own age.
+      const got = await swrForRead(read, options).get();
+      return { value: got.value, source: transcriptsSource(got.at, now, ttl), at: got.at };
+    }
+    const value = await fetchRead(read, options);
     remember(read.map, read.key, { at: now, value });
     return { value, source: transcriptsSource(now, now, ttl), at: now };
   } catch (err) {
@@ -466,7 +526,7 @@ async function cached<T>(read: Read<T>, options: Options): Promise<{ value?: T; 
  */
 export async function readTranscripts(query: ListQuery = {}, options: Options = {}): Promise<TranscriptsPayload> {
   const args = listArgs(query);
-  const out = await cached<ListSnapshot>({ map: caches.list, key: args.join(" "), args, project: projectList }, options);
+  const out = await cached<ListSnapshot>({ map: caches.list, key: args.join(" "), args, project: projectList }, options, true);
   return {
     generated_at: new Date(out.at).toISOString(),
     source: out.source,
@@ -478,7 +538,7 @@ export async function readTranscriptDetail(id: number, options: Options = {}): P
   if (!Number.isSafeInteger(id) || id < 1) throw new RangeError("transcript id must be a positive integer");
   const args = ["--json", "transcripts", "browse", "--id", String(id)];
   try {
-    const out = await cached<DetailSnapshot>({ map: caches.detail, key: String(id), args, project: projectDetail }, options);
+    const out = await cached<DetailSnapshot>({ map: caches.detail, key: String(id), args, project: projectDetail }, options, true);
     return {
       generated_at: new Date(out.at).toISOString(),
       source: out.source,
@@ -593,6 +653,8 @@ export function registerTranscriptRoutes(app: FastifyInstance, store?: JobSource
     }
     try {
       const receipt = await emitHarvestStart({ transcriptId: id, waxItemId: detail.row.wax_item_id, force }, routeOptions.emit);
+      // The worker will add tickets and pass history to this transcript: its next detail read rebuilds.
+      invalidateTranscripts(id);
       req.log.info({ transcript_id: id, ...receipt }, "harvest start command published");
       return { ok: true, ...receipt };
     } catch (err) {

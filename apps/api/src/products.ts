@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
 import type { ProjectRecord } from "./hub-model.js";
 import { safeRelPath } from "./live-model.js";
+import { swr } from "./swr.js";
 import { classifyProduct, launchEvidence, publication, type Product, type ProductIssue } from "./products-model.js";
 
 const exec = promisify(execFile);
@@ -21,6 +22,9 @@ export type ProductsDeps = {
   declaration(project: ProjectRecord): Promise<{ raw?: string; commit: string }>;
   receipt(project: ProjectRecord): Promise<unknown>;
   now(): number;
+  /** Test seams: fresh window (default 5 s) and how long a stale payload may be served (default 10 min). */
+  freshMs?: number;
+  maxStaleMs?: number;
 };
 
 async function git(repo: string, args: string[]) {
@@ -69,8 +73,6 @@ export function defaultProductsDeps(projects: ProductsDeps["projects"]): Product
 
 export function createProductsDirectory(deps: ProductsDeps) {
   let lastGood: { at: number; projects: ProjectRecord[] } | undefined;
-  let cached: { at: number; payload: ProductsPayload } | undefined;
-  let inflight: Promise<ProductsPayload> | undefined;
   async function collect(): Promise<ProductsPayload> {
     const now = deps.now();
     let down = false;
@@ -119,13 +121,15 @@ export function createProductsDirectory(deps: ProductsDeps) {
       products, issues
     };
   }
+  // Fresh for 5 s; then the last payload is served at once while one rebuild (a `git show` per
+  // registered project, ~0.8 s cold) runs behind the request (src/swr.ts). collect() never rejects.
+  // Nothing in this module writes what the payload shows (declarations are committed in the
+  // project repos), so there is no invalidation point; invalidate() is there for a caller that does.
+  const cache = swr(collect, { freshMs: deps.freshMs ?? 5000, maxStaleMs: deps.maxStaleMs ?? 600_000, now: () => deps.now() });
   return {
-    async read(): Promise<ProductsPayload> {
-      if (cached && deps.now() - cached.at < 5000) return cached.payload;
-      if (inflight) return inflight;
-      inflight = collect().then((payload) => { cached = { at: deps.now(), payload }; return payload; }).finally(() => { inflight = undefined; });
-      return inflight;
-    }
+    read(): Promise<ProductsPayload> { return cache.get(); },
+    invalidate: () => cache.invalidate(),
+    warm: () => cache.warm()
   };
 }
 

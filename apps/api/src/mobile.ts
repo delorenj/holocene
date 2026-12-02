@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FastifyInstance } from "fastify";
+import { swr } from "./swr.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -13,7 +14,7 @@ const HUB_DIR = process.env.MOBILE_DEPLOY_HUB_DIR ?? "/home/delorenj/code/mobile
 /** Headroom above the CLI's own 6000 ms collection deadline. */
 const READER_TIMEOUT_MS = 8_000;
 const READER_MAX_BUFFER = 4 * 1024 * 1024;
-/** Bounded cache: concurrent viewers share one in-flight read and a ~30 s TTL. */
+/** Fresh for ~30 s; then served stale (up to 10 min) while one read refreshes; viewers share one in-flight read. */
 const SNAPSHOT_TTL_MS = 30_000;
 const TEXT_MAX = 240;
 /**
@@ -449,23 +450,42 @@ function failedDetail(error: unknown): string {
 
 export function createMobileHub(deps: MobileDeps) {
   type Stored = { at: number; snapshot: FarmSnapshot };
+  // Kept apart from the swr value: invalidate() forgets that, but a failed rebuild still falls back
+  // to the last good snapshot (labelled stale), exactly as before.
   let lastGood: Stored | undefined;
-  let inflight: Promise<Stored> | undefined;
+  // Set by a failed rebuild (also a background one), cleared by the next good one.
+  let failure: { error: unknown } | undefined;
+  const ttl = deps.snapshotTtlMs ?? SNAPSHOT_TTL_MS;
 
   async function collect(): Promise<Stored> {
-    const raw = await deps.read();
-    // The same output bound applies to injected/equally authoritative readers.
-    if (Buffer.byteLength(raw) > READER_MAX_BUFFER) throw new Error("output_limit");
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error("malformed_output");
+      const raw = await deps.read();
+      // The same output bound applies to injected/equally authoritative readers.
+      if (Buffer.byteLength(raw) > READER_MAX_BUFFER) throw new Error("output_limit");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error("malformed_output");
+      }
+      const snapshot = projectSnapshot(parsed);
+      if (!snapshot) throw new Error("malformed_output");
+      const stored = { at: deps.now(), snapshot };
+      if (!lastGood || stored.at >= lastGood.at) lastGood = stored;
+      failure = undefined;
+      return stored;
+    } catch (error) {
+      failure = { error };
+      throw error;
     }
-    const snapshot = projectSnapshot(parsed);
-    if (!snapshot) throw new Error("malformed_output");
-    return { at: deps.now(), snapshot };
   }
+
+  // Past `ttl` the last snapshot is served at once while one reader run refreshes it behind the
+  // request (src/swr.ts); only a cold or 10-minute-old cache makes a poll wait for the reader
+  // (it spawns mise + node, a second or more). The farm only changes through the hub CLI, which
+  // this module never calls, so nothing here invalidates; invalidate() is there for a caller that
+  // does act on the farm.
+  const cache = swr(collect, { freshMs: ttl, maxStaleMs: Math.max(ttl, 600_000), now: () => deps.now() });
 
   function serve(stored: Stored, now: number, cached: boolean, detail?: string): MobilePayload {
     const ageSeconds = Math.max(0, Math.floor((now - stored.at) / 1000));
@@ -484,24 +504,16 @@ export function createMobileHub(deps: MobileDeps) {
   }
 
   async function read(): Promise<MobilePayload> {
-    const now = deps.now();
-    const ttl = deps.snapshotTtlMs ?? SNAPSHOT_TTL_MS;
-    if (lastGood && now - lastGood.at < ttl) return serve(lastGood, now, false);
-    // Concurrent requests share one in-flight read.
-    inflight ??= collect()
-      .then((stored) => {
-        lastGood = stored;
-        return stored;
-      })
-      .finally(() => {
-        inflight = undefined;
-      });
     try {
-      const stored = await inflight;
-      return serve(stored, deps.now(), false);
+      const stored = await cache.get();
+      const now = deps.now();
+      // A snapshot older than the TTL whose refresh failed keeps its observation age and is
+      // labelled cached/stale. One merely awaiting its background refresh is served as ok: its
+      // snapshotAt/ageSeconds say how old it is.
+      if (failure && now - stored.at >= ttl) return serve(stored, now, true, failedDetail(failure.error));
+      return serve(stored, now, false);
     } catch (error) {
-      // The last good snapshot keeps its observation age and is labelled cached/stale — never a
-      // healthy empty farm, and a reader that never worked is visibly down.
+      // Never a healthy empty farm, and a reader that never worked is visibly down.
       if (lastGood) return serve(lastGood, deps.now(), true, failedDetail(error));
       return {
         servedAt: new Date(deps.now()).toISOString(),
@@ -512,7 +524,7 @@ export function createMobileHub(deps: MobileDeps) {
     }
   }
 
-  return { read };
+  return { read, invalidate: () => cache.invalidate(), warm: () => cache.warm() };
 }
 
 export function registerMobileRoutes(app: FastifyInstance, hub: ReturnType<typeof createMobileHub>) {

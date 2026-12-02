@@ -1,4 +1,5 @@
 import { getFleetAgentRefs, type FleetAgentRef } from "./fleet.js";
+import { swr } from "./swr.js";
 
 // Read-only projection of the DeLoNET Director's portfolio state (HOLOC-8, Holocene half of DNET-5).
 // Upstream contract: delonet-company/docs/contracts/director-read-api-v1.md. The Director API is loopback-only
@@ -643,13 +644,11 @@ export function buildDirectorSnapshot(
 // ---------------------------------------------------------------------------------------------------------------------
 // Route entry point: short cache, concurrent callers share one fetch.
 
-let cached: { at: number; snapshot: DirectorSnapshot } | null = null;
-let inflight: Promise<DirectorSnapshot> | null = null;
-
-export async function getDirectorSnapshot(): Promise<DirectorSnapshot> {
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.snapshot;
-  if (inflight) return inflight;
-  inflight = (async () => {
+// Stale-while-revalidate (src/swr.ts): past the 10 s fresh window the last snapshot is served at once while one
+// rebuild runs behind it; concurrent callers share that build. 10 min max age: the snapshot is a dashboard view
+// of upstream fetches with no write path here, and a cold or expired cache still waits.
+const directorSwr = swr(
+  async (): Promise<DirectorSnapshot> => {
     const raw = await fetchDirectorRaw();
     let refs: FleetAgentRef[] | null;
     try {
@@ -657,11 +656,11 @@ export async function getDirectorSnapshot(): Promise<DirectorSnapshot> {
     } catch {
       refs = null;
     }
-    const snapshot = buildDirectorSnapshot(raw, refs, Date.now());
-    cached = { at: Date.now(), snapshot };
-    return snapshot;
-  })().finally(() => {
-    inflight = null;
-  });
-  return inflight;
+    return buildDirectorSnapshot(raw, refs, Date.now());
+  },
+  { freshMs: CACHE_TTL_MS, maxStaleMs: 600_000 }
+);
+
+export function getDirectorSnapshot(): Promise<DirectorSnapshot> {
+  return directorSwr.get();
 }

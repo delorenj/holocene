@@ -29,7 +29,9 @@ function setup() {
   let now = 1_800_000_000_000;
   let projects = [p("launch"), p("live"), p("steady")];
   const modes: Record<string, string> = { launch: "mode: launch", live: LIVE, steady: "mode: steady" };
-  const deps: ProductsDeps = { now: () => now, projects: async () => ({ projects }), declaration: async (p) => ({ raw: modes[p.id], commit: "a".repeat(40) }), receipt: async () => receipt() };
+  const deps: ProductsDeps = { now: () => now, projects: async () => ({ projects }), declaration: async (p) => ({ raw: modes[p.id], commit: "a".repeat(40) }), receipt: async () => receipt(),
+    // These tests step a fake clock and expect each step to be read through, so stale serving is off here; the swr tests below use the defaults.
+    maxStaleMs: 0 };
   return { deps, modes, directory: createProductsDirectory(deps), advance: () => { now += 6000; }, projects: (ps: ProjectRecord[]) => { projects = ps; } };
 }
 test("directory joins authoritative identity and links, promotion moves same ID and receipt changes do not replace identity", async () => {
@@ -304,4 +306,22 @@ test("read-only module route is no-store and allowlists response, no write endpo
     assert.equal((await app.inject({ method: "POST", url: "/api/modules/products" })).statusCode, 404);
     assert.ok(!r.body.includes("repoPath")); assert.ok(!r.body.includes("key_ref"));
   } finally { await app.close(); }
+});
+
+test("past its fresh window the last payload is served at once while one rebuild runs; invalidate waits", async () => {
+  let now = 1_800_000_000_000;
+  let calls = 0; let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let slow = false;
+  const deps: ProductsDeps = { now: () => now, projects: async () => ({ projects: [p("launch")] }),
+    declaration: async () => { calls++; if (slow) await gate; return { raw: "mode: launch", commit: "a".repeat(40) }; }, receipt: async () => receipt() };
+  const dir = createProductsDirectory(deps);
+  const first = await dir.read(); assert.equal(calls, 1);
+  now += 4000; assert.equal(await dir.read(), first); assert.equal(calls, 1);
+  now += 2000; slow = true;
+  assert.equal(await dir.read(), first, "stale payload served without waiting"); assert.equal(calls, 2);
+  assert.equal(await dir.read(), first); assert.equal(calls, 2, "one rebuild at a time");
+  release(); await new Promise((r) => setImmediate(r));
+  const next = await dir.read(); assert.notEqual(next, first); assert.equal(calls, 2);
+  dir.invalidate(); slow = false; const again = await dir.read(); assert.notEqual(again, next); assert.equal(calls, 3);
 });

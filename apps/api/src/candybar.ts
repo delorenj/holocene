@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { streamHeaders } from "./event-stream.js";
 import { fetchRegistry, lookupProject } from "./project-identity.js";
 import { parseDefinitionBody, parseRunnerRead } from "./candybar-definition.js";
+import { swr } from "./swr.js";
 
 // Projection of Candybar, the host's single clock for recurring work (HOLOC-24: Definitions and Schedule), plus the
 // row actions and HOLOC-79 definition adapter. Browser writes stay on the narrow Holocene proxies; Candybar owns execution.
@@ -589,6 +590,12 @@ type LastRunEntry = { at: number; value: LastRun | null | undefined; history: Ru
  */
 type RunnerEntry = { at: number; limitMs: number | null | undefined };
 const RUNNER_TTL_MS = 60_000;
+/**
+ * How old a served list may be before a poll waits for the rebuild. The page polls every 15 s, so this only matters
+ * after the tab sat idle; two minutes because the rows say what is running or stuck now, and a reopened tab should not
+ * paint minutes-old run state as current before the rebuild lands.
+ */
+const REQUEST_MAX_STALE_MS = 120_000;
 type ProfilesRead = { profiles?: Map<string, Profile>; error?: string; staleAt?: number };
 type TasksRead = { tasks?: Task[]; error?: string; staleAt?: number };
 
@@ -604,7 +611,13 @@ let tasksCache: Cached<TasksRead> | undefined;
 // the route), leaves the rows without them.
 let lastGoodProfiles: Cached<Map<string, Profile>> | undefined;
 let lastGoodTasks: Cached<Task[]> | undefined;
-let inflight: Promise<CandybarPayload> | undefined;
+/**
+ * The request-path layer (stale-while-revalidate, src/swr.ts): each registered app keeps its composed list payload and
+ * its definitions list there, and a write or steward fact drops them through this set. The TTL caches above stay the
+ * layer under it, so a background rebuild still reuses whatever they hold fresh.
+ */
+const requestCaches = new Set<() => void>();
+const dropRequestCaches = () => { for (const drop of requestCaches) drop(); };
 /** Bumped by every write; a read that began before one does not repopulate the caches it just invalidated. */
 let generation = 0;
 
@@ -618,7 +631,7 @@ export function resetCandybarCache() {
   tasksCache = undefined;
   lastGoodProfiles = undefined;
   lastGoodTasks = undefined;
-  inflight = undefined;
+  dropRequestCaches();
 }
 
 /**
@@ -631,7 +644,7 @@ function invalidateAfterWrite(opts: { schedule?: boolean } = {}) {
   profilesCache = undefined;
   tasksCache = undefined;
   if (opts.schedule) scheduleCache = undefined;
-  inflight = undefined;
+  dropRequestCaches();
 }
 
 /** What the schedule window depends on: a new, re-enabled or rescheduled candybar invalidates the cached window. */
@@ -1123,7 +1136,7 @@ function invalidateTasks() {
   generation += 1;
   profilesCache = undefined;
   tasksCache = undefined;
-  inflight = undefined;
+  dropRequestCaches();
 }
 
 export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?: Fetch; baseUrl?: string; pingMs?: number; registry?: () => Promise<unknown>; steward?: StewardFeed } = {}) {
@@ -1132,13 +1145,31 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
   const baseUrl = opts.baseUrl ?? CANDYBAR_API_URL;
   const pingMs = opts.pingMs ?? STREAM_PING_MS;
 
+  const payloadCache = swr(
+    async () => {
+      // A write that lands while a read is in flight must not be answered with that read: it began before the write.
+      // Read again (a few times at most) so the shared in-flight answer reflects it.
+      for (let attempt = 0; ; attempt++) {
+        const gen = generation;
+        const payload = await readCandybars(opts);
+        if (gen === generation || attempt >= 2) return payload;
+      }
+    },
+    { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS }
+  );
+  const definitionsCache = swr(() => readList(fetchImpl, baseUrl, Date.now()), { freshMs: LIST_TTL_MS, maxStaleMs: REQUEST_MAX_STALE_MS });
+  requestCaches.add(payloadCache.invalidate);
+  requestCaches.add(definitionsCache.invalidate);
+  app.addHook("onClose", async () => {
+    requestCaches.delete(payloadCache.invalidate);
+    requestCaches.delete(definitionsCache.invalidate);
+  });
+
   app.get("/api/modules/candybar/list", async (_request, reply) => {
     reply.header("Cache-Control", "no-store");
-    // Concurrent callers share one upstream read.
-    const read: Promise<CandybarPayload> = (inflight ??= readCandybars(opts).finally(() => {
-      if (inflight === read) inflight = undefined;
-    }));
-    return read;
+    // A payload under REQUEST_FRESH_MS is served as is; an older one (up to REQUEST_MAX_STALE_MS) is served at once while
+    // one rebuild runs behind it; concurrent callers share that one read. A write drops it, so the next read waits.
+    return payloadCache.get();
   });
 
   app.get("/api/modules/candybar/schedule", async (request, reply) => {
@@ -1146,7 +1177,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     const window = parseWindow(request.query as Record<string, unknown>);
     if ("error" in window) return reply.status(400).send({ error: window.error });
     // Archived candybars never show. Their ids come from the (cached) list; if it cannot be read, nothing is hidden.
-    const list = await readList(fetchImpl, baseUrl, Date.now());
+    const list = await definitionsCache.get();
     const hide = new Set(list.definitions.filter((d) => d.archived).map((d) => d.id));
     const zones = new Map(list.definitions.map((d) => [d.id, d.timezone] as const));
     const day = await readDaySchedule(window, { ...opts, hide, zones });
