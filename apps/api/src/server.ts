@@ -296,11 +296,12 @@ async function forwardClockAction(action: "in" | "out") {
   };
 }
 
-const CLOCK_STATE_TIMEOUT_MS = Number(process.env.CLOCK_STATE_TIMEOUT_MS ?? 8_000);
+const CLOCK_STATE_TIMEOUT_MS = Number(process.env.CLOCK_STATE_TIMEOUT_MS ?? 90_000);
 
 async function forwardClockState() {
   const url = `${N8N_WEBHOOK_BASE_URL}/webhook/clockstate`;
   // n8n can hang without answering; a bounded wait turns that into a 504 instead of a page stuck loading.
+// A healthy state read logs in to the portal through a browser, ~15-40 s, so the bound sits well above that.
   let res: Response;
   try {
     res = await fetch(url, {
@@ -374,8 +375,9 @@ app.post("/api/clock/out", async (_req, reply) => {
 
 app.get("/api/clock/state", async (_req, reply) => {
   const result = await forwardClockState();
-  if (!result.ok) {
-    return reply.status(result.status || 502).send({
+  // The workflow answers {success: false, error} when the portal refuses (e.g. a locked timesheet).
+  if (!result.ok || clockBodyFailed(result.body)) {
+    return reply.status(result.ok ? 502 : result.status || 502).send({
       success: false,
       error: clockErrorFromBody(result.body, "Upstream n8n call failed"),
       upstream: result.body
