@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { load } from "js-yaml";
 import { candystoreBaseUrl } from "./candystore-url.js";
+import { swr } from "./swr.js";
 
 const execFileAsync = promisify(execFile);
 const REGISTRY_PATH = process.env.HERMES_REGISTRY_PATH ?? "/home/delorenj/.hermes/agents-registry.yaml";
@@ -138,17 +139,32 @@ export function getFleetAgentRefs(): FleetAgentRef[] {
   }));
 }
 
-async function unitState(unit?: string): Promise<string> {
-  if (!unit) return "missing";
+/**
+ * ActiveState of many units in one `systemctl show` (the same words `is-active`
+ * prints: active, inactive, failed, activating...; a unit that does not exist is
+ * inactive). The fleet snapshot used to spawn `is-active` four times per agent in
+ * sequence, about 260 spawns and 1.3 s for 65 agents (2026-12-02).
+ */
+async function unitStates(units: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(units.filter(Boolean))];
+  if (!unique.length) return out;
   try {
-    const { stdout } = await execFileAsync("systemctl", ["--user", "is-active", unit], {
-      env: systemdEnv
+    const { stdout } = await execFileAsync("systemctl", ["--user", "show", "--property=Id,ActiveState", "--", ...unique], {
+      env: systemdEnv,
+      maxBuffer: 4 * 1024 * 1024
     });
-    return stdout.trim();
-  } catch (err: any) {
-    const out = (err?.stdout ?? "").toString().trim();
-    return out || "unknown";
+    // One block per unit, in argument order, separated by a blank line.
+    const blocks = stdout.split(/\n\s*\n/).filter((b) => b.trim());
+    blocks.forEach((block, i) => {
+      const state = /^ActiveState=(.*)$/m.exec(block)?.[1]?.trim();
+      if (unique[i] && state) out.set(unique[i], state);
+    });
+  } catch {
+    /* every unit reads as unknown below */
   }
+  for (const u of unique) if (!out.has(u)) out.set(u, "unknown");
+  return out;
 }
 
 function stringOrUndefined(value: unknown): string | undefined {
@@ -534,17 +550,27 @@ function sentinelTimerUnit(agentId: string, cfg: AgentCfg): string {
   return cfg.systemd?.continuous_ticket_sentinel_timer ?? `hermes-${agentId}-continuous-ticket-sentinel.timer`;
 }
 
-export async function getFleetSnapshot() {
+async function collectFleetSnapshot() {
   const agents = readRegistry();
   const out: FleetAgent[] = [];
+  const entries = Object.entries(agents);
+  const states = await unitStates(
+    entries.flatMap(([agent_id, cfg]) => [
+      cfg.systemd?.gateway_unit ?? "",
+      cfg.systemd?.consumer_unit ?? "",
+      sentinelServiceUnit(agent_id, cfg),
+      sentinelTimerUnit(agent_id, cfg)
+    ])
+  );
+  const stateOf = (unit?: string) => (unit ? states.get(unit) ?? "unknown" : "missing");
 
-  for (const [agent_id, cfg] of Object.entries(agents)) {
-    const gateway_status = await unitState(cfg.systemd?.gateway_unit);
-    const consumer_status = await unitState(cfg.systemd?.consumer_unit);
+  for (const [agent_id, cfg] of entries) {
+    const gateway_status = stateOf(cfg.systemd?.gateway_unit);
+    const consumer_status = stateOf(cfg.systemd?.consumer_unit);
     const sentinel_service_unit = sentinelServiceUnit(agent_id, cfg);
     const sentinel_timer_unit = sentinelTimerUnit(agent_id, cfg);
-    const sentinel_service_status = await unitState(sentinel_service_unit);
-    const sentinel_timer_status = await unitState(sentinel_timer_unit);
+    const sentinel_service_status = stateOf(sentinel_service_unit);
+    const sentinel_timer_status = stateOf(sentinel_timer_unit);
     const active_work = readActiveWork(agent_id, cfg);
 
     out.push({
@@ -579,6 +605,16 @@ export async function getFleetSnapshot() {
   };
 }
 
+/**
+ * The fleet snapshot every fleet view polls (/hq every few seconds, the fleet
+ * stream every 5 s per open tab). Fresh for 4 s; up to 10 min old it is served at
+ * once while it rebuilds behind the request (src/swr.ts), so a page never waits
+ * on it after the first load since the API started. Unit control drops it.
+ */
+const fleetSnapshot = swr(collectFleetSnapshot, { freshMs: 4_000, maxStaleMs: 600_000 });
+export const getFleetSnapshot = () => fleetSnapshot.get();
+export const warmFleetSnapshot = () => fleetSnapshot.warm();
+
 export async function restartGateways(agentIds?: string[]) {
   const agents = readRegistry();
   const target = Object.entries(agents)
@@ -591,6 +627,7 @@ export async function restartGateways(agentIds?: string[]) {
     await execFileAsync("systemctl", ["--user", "restart", t.unit as string], { env: systemdEnv });
     restarted.push(t.id);
   }
+  fleetSnapshot.invalidate();
   return { restarted };
 }
 
@@ -627,6 +664,7 @@ export async function controlAgentUnit(agentId: string, service: string, action:
   const unit = resolveServiceUnit(agentId, cfg, service as ServiceKind);
   try {
     await execFileAsync("systemctl", ["--user", action, unit], { env: systemdEnv });
+    fleetSnapshot.invalidate();
   } catch (err) {
     return {
       ok: false as const,

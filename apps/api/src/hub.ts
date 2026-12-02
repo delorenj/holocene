@@ -7,6 +7,7 @@ import { createClient } from "redis";
 import type { EventStore, CollectedEvent } from "./event-store.js";
 import { foldActivity, ownerResolver, type ActivityEvent } from "./agent-activity.js";
 import { avatarUrls } from "./avatars.js";
+import { swrPer } from "./swr.js";
 import { DONE_WINDOW_MS } from "./deckard-state.js";
 import {
   buildAgents,
@@ -357,66 +358,62 @@ function ticketOf(row: CollectedEvent): TicketEvent | undefined {
 // ---------------------------------------------------------------- assembly
 
 type Snapshot = { at: number; agents: ReturnType<typeof buildAgents>; routableIds: Set<string>; projects: ProjectRecord[]; tickets: ReturnType<typeof projectTickets>; sources: Source[] };
-let cached: Snapshot | undefined;
-let inflight: Promise<Snapshot> | undefined;
 
-async function snapshot(store: EventStore): Promise<Snapshot> {
-  if (cached && Date.now() - cached.at < 4000) return cached;
-  if (inflight) return inflight;
-  inflight = (async () => {
-    const registry = readRegistry();
-    const components = readComponents();
-    const extraPaths = [GOD_ROOT, ...registry.rows.map((r) => r.projectPath), ...components.map((c) => c.repoPath)].filter(Boolean);
-    const [projects, asm, gateways, scopes] = await Promise.all([readProjects(extraPaths), readAsm(), readGateways(), readWorkerScopes()]);
-    const agentIds = new Set(registry.rows.map((r) => r.agentId));
-    const invocations = store.recent(INVOCATION_TYPES, 2000).map((r) => invocationOf(r, agentIds)).filter((e): e is InvocationEvent => !!e);
-    const tickets = projectTickets(store.recent(TICKET_TYPES, 3000).map(ticketOf).filter((e): e is TicketEvent => !!e));
+// Stale-while-revalidate (swr.ts): a poll older than 4 s gets the last snapshot at once
+// and starts one rebuild, so no page poll waits on the ~0.2 s build after the first.
+const snapshots = swrPer(buildSnapshot, { freshMs: 4_000, maxStaleMs: 600_000 });
+const snapshot = (store: EventStore) => snapshots(store).get();
+export const warmHubSnapshot = (store: EventStore) => snapshots(store).warm();
 
-    // What each agent is doing: the collected events inside the window, folded the way Deckard folds them.
-    const nowMs = Date.now();
-    const sinceIso = new Date(nowMs - ACTIVITY_WINDOW_MS).toISOString();
-    const rows = store.activity(store.cursorAtOrAfter(sinceIso), ACTIVITY_TYPES);
-    // A manifest can declare a PM whose profile exists while provisioning never wrote its registry row.
-    const declared = declaredAgents(registry.rows, projects.projects).filter((r) => existsSync(join(PROFILES_DIR, r.agentId)));
-    const owned = [...registry.rows, ...declared];
-    const resolve = ownerResolver(owned.map((r) => ({ agentId: r.agentId, path: normalizePath(r.projectPath), role: r.role })));
-    const events: ActivityEvent[] = rows.map((r) => ({
-      id: r.id, type: r.type, atMs: Date.parse(r.time ?? "") || Date.parse(r.collectedAt), cli: r.cli, actorType: r.actorType,
-      actorAgent: r.actorAgent, producer: r.producer, correlationId: r.correlationId, cwd: r.cwd, pane: r.pane, session: r.session,
-      outcome: r.outcome, invocationId: r.invocationId, parentInvocationId: r.parentInvocationId, toolId: r.toolId
-    }));
-    const activity = foldActivity(events, resolve, nowMs);
-    const subagentEvents = new Set([...activity.values()].flatMap((a) => a.subagents.map((c) => c.eventId)));
-    const receipts = store.receiptsForEvents(subagentEvents, sinceIso);
+async function buildSnapshot(store: EventStore): Promise<Snapshot> {
+  const registry = readRegistry();
+  const components = readComponents();
+  const extraPaths = [GOD_ROOT, ...registry.rows.map((r) => r.projectPath), ...components.map((c) => c.repoPath)].filter(Boolean);
+  const [projects, asm, gateways, scopes] = await Promise.all([readProjects(extraPaths), readAsm(), readGateways(), readWorkerScopes()]);
+  const agentIds = new Set(registry.rows.map((r) => r.agentId));
+  const invocations = store.recent(INVOCATION_TYPES, 2000).map((r) => invocationOf(r, agentIds)).filter((e): e is InvocationEvent => !!e);
+  const tickets = projectTickets(store.recent(TICKET_TYPES, 3000).map(ticketOf).filter((e): e is TicketEvent => !!e));
 
-    const agents = buildAgents({
-      nowMs,
-      registry: registry.rows,
-      projects: projects.projects,
-      asm: asm.rows,
-      gateways,
-      invocations,
-      scopes,
-      tickets,
-      declared,
-      activity,
-      receipts
-    });
-    const lastEvent = store.lastEventAt;
-    const sources: Source[] = [
-      asm.source,
-      registry.source,
-      projects.source,
-      { name: "events", ...(lastEvent ? { ageSeconds: Math.max(0, Math.round((Date.now() - Date.parse(lastEvent)) / 1000)), maxSeconds: 120 } : { down: true, detail: "no events collected yet" }) }
-    ];
-    const routableIds = new Set(registry.rows.filter((r) => r.memoRoutable).map((r) => r.agentId));
-    const snap: Snapshot = { at: nowMs, agents, routableIds, projects: projects.projects, tickets, sources };
-    cached = snap;
-    return snap;
-  })().finally(() => {
-    inflight = undefined;
+  // What each agent is doing: the collected events inside the window, folded the way Deckard folds them.
+  const nowMs = Date.now();
+  const sinceIso = new Date(nowMs - ACTIVITY_WINDOW_MS).toISOString();
+  const rows = store.activity(store.cursorAtOrAfter(sinceIso), ACTIVITY_TYPES);
+  // A manifest can declare a PM whose profile exists while provisioning never wrote its registry row.
+  const declared = declaredAgents(registry.rows, projects.projects).filter((r) => existsSync(join(PROFILES_DIR, r.agentId)));
+  const owned = [...registry.rows, ...declared];
+  const resolve = ownerResolver(owned.map((r) => ({ agentId: r.agentId, path: normalizePath(r.projectPath), role: r.role })));
+  const events: ActivityEvent[] = rows.map((r) => ({
+    id: r.id, type: r.type, atMs: Date.parse(r.time ?? "") || Date.parse(r.collectedAt), cli: r.cli, actorType: r.actorType,
+    actorAgent: r.actorAgent, producer: r.producer, correlationId: r.correlationId, cwd: r.cwd, pane: r.pane, session: r.session,
+    outcome: r.outcome, invocationId: r.invocationId, parentInvocationId: r.parentInvocationId, toolId: r.toolId
+  }));
+  const activity = foldActivity(events, resolve, nowMs);
+  const subagentEvents = new Set([...activity.values()].flatMap((a) => a.subagents.map((c) => c.eventId)));
+  const receipts = store.receiptsForEvents(subagentEvents, sinceIso);
+
+  const agents = buildAgents({
+    nowMs,
+    registry: registry.rows,
+    projects: projects.projects,
+    asm: asm.rows,
+    gateways,
+    invocations,
+    scopes,
+    tickets,
+    declared,
+    activity,
+    receipts
   });
-  return inflight;
+  const lastEvent = store.lastEventAt;
+  const sources: Source[] = [
+    asm.source,
+    registry.source,
+    projects.source,
+    { name: "events", ...(lastEvent ? { ageSeconds: Math.max(0, Math.round((Date.now() - Date.parse(lastEvent)) / 1000)), maxSeconds: 120 } : { down: true, detail: "no events collected yet" }) }
+  ];
+  const routableIds = new Set(registry.rows.filter((r) => r.memoRoutable).map((r) => r.agentId));
+  const snap: Snapshot = { at: nowMs, agents, routableIds, projects: projects.projects, tickets, sources };
+  return snap;
 }
 
 export async function getHubAgents(store: EventStore) {

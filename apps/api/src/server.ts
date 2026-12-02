@@ -20,6 +20,7 @@ import {
   controlAgentUnit,
   getAgentLogTail,
   getFleetSnapshot,
+  warmFleetSnapshot,
   restartGateways,
   syncTemplateDefaults
 } from "./fleet.js";
@@ -29,7 +30,7 @@ import {
 } from "./containers.js";
 import { getDirectorSnapshot } from "./director.js";
 import { getOrgTree } from "./org.js";
-import { getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects, getProjectActivityProjects } from "./hub.js";
+import { warmHubSnapshot, getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects, getProjectActivityProjects } from "./hub.js";
 import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
@@ -295,15 +296,24 @@ async function forwardClockAction(action: "in" | "out") {
   };
 }
 
+const CLOCK_STATE_TIMEOUT_MS = Number(process.env.CLOCK_STATE_TIMEOUT_MS ?? 8_000);
+
 async function forwardClockState() {
   const url = `${N8N_WEBHOOK_BASE_URL}/webhook/clockstate`;
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      Authentication: N8N_WEBHOOK_AUTH_HEADER,
-      Accept: "application/json"
-    }
-  });
+  // n8n can hang without answering; a bounded wait turns that into a 504 instead of a page stuck loading.
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authentication: N8N_WEBHOOK_AUTH_HEADER,
+        Accept: "application/json"
+      },
+      signal: AbortSignal.timeout(CLOCK_STATE_TIMEOUT_MS)
+    });
+  } catch (err) {
+    return { ok: false, status: 504, body: { error: `n8n clockstate did not answer: ${(err as Error).message}` } as unknown };
+  }
 
   const text = await res.text();
   let body: unknown;
@@ -567,7 +577,14 @@ const host = process.env.HOST ?? "0.0.0.0";
 
 startToolingCollectors(app.log);
 
-app.listen({ port, host }).catch((err) => {
-  app.log.error(err);
-  process.exit(1);
-});
+app.listen({ port, host }).then(
+  () => {
+    // Build the polled snapshots before the first page asks, so a restart does not make it wait.
+    warmFleetSnapshot();
+    warmHubSnapshot(eventCollector.store);
+  },
+  (err) => {
+    app.log.error(err);
+    process.exit(1);
+  }
+);
