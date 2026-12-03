@@ -1,5 +1,12 @@
 # HOLOC-21 / DNET-5: one governed operator-control contract for Director-owned work (cancel first), used first by Holocene
 
+> **SUPERSEDED 2026-12-03 by I-15** (`33GOD/_bmad-output/planning-artifacts/architecture/architecture-33GOD-2026-12-03-operator-control/ARCHITECTURE-SPINE.md`). Three reasons:
+> - Direct HTTP control from Holocene is rejected; Holocene is a client and control goes over Bloodbank.
+> - The Director service is being retired (2 allocations ever, both its own).
+> - HOLOC-21 is now a Stop button that emits `agent.invocation.cancel` (BB-77).
+>
+> Kept for the evidence in section 1 only.
+
 **Belsky level.** Asked: Approve/cancel/escalate buttons on Holocene's Director page. One level up: *any operator decision on Director-owned work goes through one Director-owned, authenticated, receipted control contract that any operator surface (Holocene, Telegram HQ, a CLI) can call.* Holocene is the first caller. Not two levels up: no generic "control plane for all of 33GOD", no identity, board, lifecycle, model or memory authority moving into Holocene/DeLoHQ.
 
 - Status: Draft spec 2026-12-02. Started on Jarad's direct instruction (overrides the 2026-11-29 triage "keep in Backlog"). Blocked-by (owner side): the Director control contract and route in section 5.
