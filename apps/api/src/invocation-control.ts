@@ -79,8 +79,9 @@ export function cancelCommandId(invocationId: string): string {
 /** Only the hermes-gateway runs turns a cancel can stop; hook-hub subagent facts share the event types. */
 function gatewayAgent(env: Json, data: Json): string | null {
   const producer = typeof env.producer === "string" ? env.producer : "";
-  const fromGateway = env.source === GATEWAY_SOURCE || producer.startsWith("hermes-agent:");
-  if (!fromGateway) return null;
+  // The source is the proof. hermes-hooks publishes subagent facts with the same producer shape and a UUID
+  // invocation id, so the producer alone would turn those into runs the gateway cannot stop.
+  if (env.source !== GATEWAY_SOURCE) return null;
   return str(data.target_agent_id, 120) ?? (producer.startsWith("hermes-agent:") ? producer.slice("hermes-agent:".length) || null : null);
 }
 
@@ -149,16 +150,27 @@ export function gatewayRuns(events: CollectedEvent[], now = Date.now()): Map<str
   return runs;
 }
 
-export type RunSource = { cursor: number; recent(types: string[], limit?: number): CollectedEvent[] };
+export type RunSource = {
+  cursor: number;
+  recent(types: string[], limit?: number): CollectedEvent[];
+  /** Highest cursor among events whose type starts with the prefix: moves only when a run event arrives. */
+  latestCursorWithPrefix?(prefix: string): number;
+};
 
-/** The shared collection's gateway runs; re-folds only when the store moved (or a minute passed, for ageing). */
-export function runReader(store: RunSource | undefined): () => Map<string, GatewayRun> {
+const RUN_PREFIX = "bloodbank.agent.invocation.";
+
+/**
+ * The shared collection's gateway runs; re-folds only when a run event arrived (or a minute passed, for ageing).
+ * The store-wide cursor moves with every collected event, so it is not the memo key.
+ */
+export function runReader(store: RunSource | undefined, clock: () => number = Date.now): () => Map<string, GatewayRun> {
   let memo: { cursor: number; at: number; runs: Map<string, GatewayRun> } | undefined;
   return () => {
     if (!store) return new Map();
-    const now = Date.now();
-    if (!memo || memo.cursor !== store.cursor || now - memo.at > 60_000) {
-      memo = { cursor: store.cursor, at: now, runs: gatewayRuns(store.recent([...RUN_EVENT_TYPES], 3000), now) };
+    const now = clock();
+    const cursor = store.latestCursorWithPrefix ? store.latestCursorWithPrefix(RUN_PREFIX) : store.cursor;
+    if (!memo || memo.cursor !== cursor || now - memo.at > 60_000) {
+      memo = { cursor, at: now, runs: gatewayRuns(store.recent([...RUN_EVENT_TYPES], 3000), now) };
     }
     return memo.runs;
   };
@@ -212,7 +224,7 @@ export async function emitInvocationCancel(run: Pick<GatewayRun, "invocationId" 
 export type InvocationControlOptions = { emit?: EmitOptions; now?: () => number };
 
 export function registerInvocationControlRoutes(app: FastifyInstance, store: RunSource | undefined, options: InvocationControlOptions = {}) {
-  const read = runReader(store);
+  const read = runReader(store, options.now);
 
   // Every gateway run in flight (and those that finished in the last ten minutes), for any surface that lists them.
   app.get("/api/modules/agents/invocations", async (_req, reply) => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import Fastify from "fastify";
 import type { CollectedEvent } from "./event-store.js";
-import { cancelCommandId, gatewayRuns, registerInvocationControlRoutes, runsByAgent, uuid5, type RunSource } from "./invocation-control.js";
+import { cancelCommandId, gatewayRuns, registerInvocationControlRoutes, runReader, runsByAgent, uuid5, type RunSource } from "./invocation-control.js";
 
 const NOW = Date.parse("2026-12-03T17:10:00Z");
 const GW = "urn:33god:service:bloodbank-hermes-gateway";
@@ -74,6 +74,39 @@ test("gateway runs: cancel_rejected is the Stop's answer; a plain failure is not
   assert.deepEqual([...runsByAgent(gatewayRuns(newestFirst(gw("started")), NOW)).keys()], ["delonet-director"]);
 });
 
+test("gateway runs: the gateway source is the proof; a hermes-hooks fact with a hermes-agent producer and a uuid is not a run", () => {
+  const hook = { source: "urn:33god:agent:hermes", producer: "hermes-agent:green-in-between-pm" };
+  const runs = gatewayRuns(newestFirst(
+    evt("bloodbank.agent.invocation.started", { invocation_id: "25abcda6-bb17-4720-9450-7e3aadba2d8f" }, hook),
+    evt("bloodbank.agent.invocation.completed", { invocation_id: "25abcda6-bb17-4720-9450-7e3aadba2d8f" }, hook),
+    gw("started")
+  ), NOW);
+  assert.deepEqual([...runs.keys()], [INV]);
+});
+
+test("runReader: re-folds on a run event or after a minute, not when unrelated events move the store cursor; the clock is injected", () => {
+  let storeCursor = 1;
+  let runCursor = 1;
+  let reads = 0;
+  const events = [gw("started")];
+  const source: RunSource = { get cursor() { return storeCursor; }, latestCursorWithPrefix: () => runCursor, recent: () => (reads++, newestFirst(...events)) };
+  let clock = NOW;
+  const read = runReader(source, () => clock);
+  assert.equal(read().get(INV)?.state, "running");
+  storeCursor += 50;
+  read(); read();
+  assert.equal(reads, 1, "unrelated events must not re-fold");
+  runCursor += 1;
+  read();
+  assert.equal(reads, 2);
+  clock = NOW + 61_000;
+  read();
+  assert.equal(reads, 3, "a minute later it re-folds for ageing");
+  // Ageing follows the injected clock, not the wall clock: 7h on, the silent run is presumed lost.
+  clock = NOW + 7 * 60 * 60_000;
+  assert.equal(read().size, 0);
+});
+
 /** A fake bb-emit that records its argv and prints the --print-ids line. */
 async function fakeBbEmit(mode: "ok" | "fail" = "ok") {
   const dir = await mkdtemp(join(tmpdir(), "holocene-cancel-"));
@@ -94,7 +127,7 @@ test("POST cancel publishes one operator cancel with a deterministic id and retu
   const bb = await fakeBbEmit();
   t.after(() => rm(bb.dir, { recursive: true, force: true }));
   const app = Fastify();
-  registerInvocationControlRoutes(app, storeOf(gw("queued"), gw("started")), { emit: { executable: bb.executable } });
+  registerInvocationControlRoutes(app, storeOf(gw("queued"), gw("started")), { emit: { executable: bb.executable }, now: () => NOW });
   t.after(() => app.close());
   const first = await app.inject({ method: "POST", url: `/api/modules/agents/invocations/${INV}/cancel` });
   assert.equal(first.statusCode, 202, first.body);
@@ -120,7 +153,7 @@ test("POST cancel refuses a bad id (400), an unknown run (404) and a finished on
   t.after(() => rm(bb.dir, { recursive: true, force: true }));
   t.after(() => rm(broken.dir, { recursive: true, force: true }));
   const app = Fastify();
-  registerInvocationControlRoutes(app, storeOf(gw("started"), gw("completed")), { emit: { executable: bb.executable } });
+  registerInvocationControlRoutes(app, storeOf(gw("started"), gw("completed")), { emit: { executable: bb.executable }, now: () => NOW });
   t.after(() => app.close());
   assert.equal((await app.inject({ method: "POST", url: "/api/modules/agents/invocations/nope/cancel" })).statusCode, 400);
   const unknown = await app.inject({ method: "POST", url: "/api/modules/agents/invocations/33333333-3333-4333-8333-333333333333/cancel" });
@@ -132,7 +165,7 @@ test("POST cancel refuses a bad id (400), an unknown run (404) and a finished on
   assert.equal((await bb.calls()).length, 0);
 
   const app2 = Fastify();
-  registerInvocationControlRoutes(app2, storeOf(gw("started")), { emit: { executable: broken.executable } });
+  registerInvocationControlRoutes(app2, storeOf(gw("started")), { emit: { executable: broken.executable }, now: () => NOW });
   t.after(() => app2.close());
   const failed = await app2.inject({ method: "POST", url: `/api/modules/agents/invocations/${INV}/cancel` });
   assert.equal(failed.statusCode, 502);
@@ -143,7 +176,7 @@ test("GET runs lists gateway runs and publishes nothing (load and poll never wri
   const bb = await fakeBbEmit();
   t.after(() => rm(bb.dir, { recursive: true, force: true }));
   const app = Fastify();
-  registerInvocationControlRoutes(app, storeOf(gw("started")), { emit: { executable: bb.executable } });
+  registerInvocationControlRoutes(app, storeOf(gw("started")), { emit: { executable: bb.executable }, now: () => NOW });
   t.after(() => app.close());
   for (let i = 0; i < 3; i++) {
     const res = await app.inject({ method: "GET", url: "/api/modules/agents/invocations" });
