@@ -1,3 +1,4 @@
+import { runReader, runsByAgent, type GatewayRun } from "./invocation-control.js";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -416,11 +417,17 @@ async function buildSnapshot(store: EventStore): Promise<Snapshot> {
   return snap;
 }
 
+const runReaders = new WeakMap<EventStore, () => Map<string, GatewayRun>>();
+
 export async function getHubAgents(store: EventStore) {
   const snap = await snapshot(store);
   // Avatars are read per request (not cached with the snapshot) so a new one shows on the next poll.
   const avatars = avatarUrls();
-  const agents = snap.agents.agents.map((a) => (avatars.has(a.id) ? { ...a, avatar: avatars.get(a.id) } : a));
+  // Gateway runs too (HOLOC-21): a Stop's answer must show on the next poll, not after the snapshot's TTL.
+  let reader = runReaders.get(store);
+  if (!reader) runReaders.set(store, (reader = runReader(store)));
+  const runs = runsByAgent(reader());
+  const agents = snap.agents.agents.map((a) => ({ ...a, ...(avatars.has(a.id) ? { avatar: avatars.get(a.id) } : {}), runs: runs.get(a.id) ?? [] }));
   return { generatedAt: new Date(snap.at).toISOString(), sources: snap.sources, ...snap.agents, agents };
 }
 

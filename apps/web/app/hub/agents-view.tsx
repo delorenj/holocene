@@ -7,6 +7,7 @@ import { bySignal, directReports, heldTag } from "./inspector-model";
 import type { Agent, AgentsPayload, Contractor, Evidence, HubEvent, Signal } from "./types";
 import { projectHref } from "../projects/review-model";
 import { VoicePicker } from "./voice-picker";
+import { FleetRunsSection, RunsSection } from "./run-stop";
 
 type NodeKind = "ceo" | "director" | "pm" | "contractor" | "inactive";
 type LaidNode = { id: string; kind: NodeKind; x: number; y: number; w: number; h: number; agent?: Agent; contractor?: Contractor };
@@ -92,12 +93,15 @@ export function AgentsView({
   data,
   now,
   focus,
-  onFocus
+  onFocus,
+  onReload
 }: {
   data: AgentsPayload;
   now: number;
   focus?: string;
   onFocus: (id: string) => void;
+  /** Re-reads the payload now: a Stop calls it so its answer shows without waiting for the poll. */
+  onReload?: () => void;
 }) {
   const [openInactive, setOpenInactive] = useState(false);
   const [motion, setMotion] = useState(true);
@@ -209,13 +213,13 @@ export function AgentsView({
 
       <aside className="hub-inspector" aria-label="Selected agent">
         {selNode?.kind === "ceo" || sel === "ceo" ? (
-          <CeoPanel data={data} onFocus={onFocus} />
+          <CeoPanel data={data} now={now} onFocus={onFocus} onReload={onReload} />
         ) : sel === "inactive" ? (
           <InactivePanel inactive={laid.inactive} now={now} total={data.agents.length} />
         ) : selContractor ? (
           <ContractorPanel c={selContractor} parent={data.agents.find((a) => a.id === selContractor.parent)} now={now} onFocus={onFocus} />
         ) : selAgent ? (
-          <AgentPanel a={selAgent} data={data} now={now} onFocus={onFocus} />
+          <AgentPanel a={selAgent} data={data} now={now} onFocus={onFocus} onReload={onReload} />
         ) : (
           <p className="hub-note">Nothing selected.</p>
         )}
@@ -369,7 +373,7 @@ function TicketSection({ ticket }: { ticket: NonNullable<Agent["ticket"]> }) {
   );
 }
 
-function AgentPanel({ a, data, now, onFocus }: { a: Agent; data: AgentsPayload; now: number; onFocus: (id: string) => void }) {
+function AgentPanel({ a, data, now, onFocus, onReload }: { a: Agent; data: AgentsPayload; now: number; onFocus: (id: string) => void; onReload?: () => void }) {
   const boss = data.agents.find((x) => x.id === a.reportsTo);
   const kids = data.contractors.filter((c) => c.parent === a.id);
   const directs = directReports(data.agents, a.id);
@@ -402,6 +406,7 @@ function AgentPanel({ a, data, now, onFocus }: { a: Agent; data: AgentsPayload; 
         />
       </InspHead>
       {a.ticket ? <TicketSection ticket={a.ticket} /> : null}
+      <RunsSection runs={a.runs ?? []} now={now} onChanged={onReload} />
       <ProjectBlock label={a.role === "director" ? "Directs project" : "Attached to"} a={a} />
       <VoicePicker agent={a} />
       <InspSection label="Reports to">
@@ -536,7 +541,7 @@ function ContractorPanel({ c, parent, now, onFocus }: { c: Contractor; parent?: 
   );
 }
 
-function CeoPanel({ data, onFocus }: { data: AgentsPayload; onFocus: (id: string) => void }) {
+function CeoPanel({ data, now, onFocus, onReload }: { data: AgentsPayload; now: number; onFocus: (id: string) => void; onReload?: () => void }) {
   const ids = new Set(data.agents.map((a) => a.id));
   const direct = data.agents.filter((a) => (a.reportsTo === "ceo" || !ids.has(a.reportsTo)) && (a.active || a.role === "director")).sort(bySignal);
   const s = data.stats;
@@ -553,6 +558,7 @@ function CeoPanel({ data, onFocus }: { data: AgentsPayload; onFocus: (id: string
           ]}
         />
       </InspHead>
+      <FleetRunsSection agents={data.agents} now={now} onChanged={onReload} />
       <InspSection label="Reports to you" aside={<span className="insp-count">{direct.length}</span>}>
         {direct.map((a) => (
           <button key={a.id} type="button" className="hub-row" onClick={() => onFocus(a.id)}>

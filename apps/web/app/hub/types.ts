@@ -40,6 +40,26 @@ export type Agent = {
   tools?: number;
   turn?: number;
   evidence: Evidence[];
+  /** Gateway-run turns of this agent, in flight or finished in the last ten minutes (HOLOC-21). */
+  runs?: Run[];
+};
+
+/** One hermes-gateway turn (apps/api/src/invocation-control.ts GatewayRun). */
+export type Run = {
+  invocationId: string;
+  agentId: string;
+  correlationId: string | null;
+  state: "queued" | "running" | "completed" | "failed" | "cancelled";
+  startedAt: string;
+  lastAt: string;
+  ticketKey: string | null;
+  lane: string | null;
+  error: string | null;
+  stop:
+    | { state: "stopped"; at: string; detail: string | null }
+    | { state: "rejected"; at: string; reason: "already_terminal" | "unknown_invocation" | "unknown_target" | "other"; detail: string | null }
+    | null;
+  cancelCommandId: string;
 };
 
 export type Evidence = {

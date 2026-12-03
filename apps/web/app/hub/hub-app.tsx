@@ -218,7 +218,7 @@ export function HubApp() {
 
         {view === "agents" ? (
           <AgentsExperience agents={agents.data} focus={focus} focused={agents.data ?
-            <AgentsView data={agents.data} now={now} focus={focus} onFocus={focusIn} /> : <Placeholder error={agents.error} />} />
+            <AgentsView data={agents.data} now={now} focus={focus} onFocus={focusIn} onReload={agents.reload} /> : <Placeholder error={agents.error} />} />
         ) : projects.data ? (
           <ProjectsView data={projects.data} now={now} focus={focus} onFocus={focusIn} onOpenAgent={(id) => go("agents", id)} />
         ) : (

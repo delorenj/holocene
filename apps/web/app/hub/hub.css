@@ -1635,3 +1635,19 @@ html[data-hub-theme="ledger-night"] body {
 .hub-root .hub-video-placeholder { margin: 0; padding: 16px; color: #d8d2c8; font: 400 12px/18px var(--font-mono); text-align: center; }
 .hub-root .hub-video figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font: 400 12px/18px var(--font-mono); color: var(--ink-3); }
 .hub-root .hub-video figcaption a { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---------- gateway turns: Stop (HOLOC-21) ---------- */
+
+.hub-root .hub-run .row-meta {
+  margin-left: 0;
+  flex: 1 1 auto;
+}
+.hub-root .hub-btn.is-stop {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10px;
+  line-height: 20px;
+  border-color: var(--broken);
+  color: var(--broken);
+  box-shadow: 2px 2px 0 var(--broken);
+}

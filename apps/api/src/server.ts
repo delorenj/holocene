@@ -37,6 +37,7 @@ import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobi
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
 import { registerHttpPolicy } from "./http-policy.js";
+import { registerInvocationControlRoutes } from "./invocation-control.js";
 import {
   getToolingStat,
   getToolingStatDefinitions,
@@ -77,6 +78,8 @@ registerArtifactRoutes(app, artifactCatalog);
 await registerReviewRoutes(app, artifactCatalog);
 registerPadActivityRoute(app, () => getPadActivity(eventCollector.store));
 registerSessionFocusRoutes(app);
+// The Stop button on running gateway turns: Holocene's third and last command producer (HOLOC-21).
+registerInvocationControlRoutes(app, eventCollector.store);
 eventCollector.start();
 // Without retention the store grew ~0.9 GiB/day; prune hourly (HOLOCENE_RETENTION_* to tune, =off to disable).
 const stopRetention = startRetention(eventCollector.store, retentionFromEnv(), app.log);
