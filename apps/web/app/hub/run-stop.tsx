@@ -27,8 +27,13 @@ const REJECT_TEXT: Record<string, string> = {
 /** What a run row says, from the run's collected events plus a click this page made. */
 export function stopView(run: Run, click: { at: number; error?: string } | undefined, now: number): StopView {
   if (run.stop?.state === "stopped") return { label: "Stopped by you", signal: "cleared", canStop: false };
-  if (run.stop?.state === "rejected") return { label: `Not stopped: ${REJECT_TEXT[run.stop.reason] ?? REJECT_TEXT.other}`, signal: "stuck", canStop: false };
   const live = run.state === "queued" || run.state === "running";
+  // A rejection is final only for a finished run. On a run still live the gateway journals nothing for
+  // unknown_invocation/unknown_target, so a retry (a click after the rejection) is a real second attempt.
+  const rejected = run.stop?.state === "rejected" ? run.stop : null;
+  if (rejected && !(live && click && !click.error && click.at > Date.parse(rejected.at))) {
+    return { label: `Not stopped: ${REJECT_TEXT[rejected.reason] ?? REJECT_TEXT.other}`, signal: "stuck", canStop: live };
+  }
   if (!live) {
     const word = run.state === "completed" ? "Finished" : run.state === "cancelled" ? "Stopped" : `Failed${run.error ? `: ${run.error}` : ""}`;
     return { label: click && !click.error ? `${word} before the stop landed` : word, signal: run.state === "failed" ? "broken" : "cleared", canStop: false };

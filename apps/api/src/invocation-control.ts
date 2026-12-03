@@ -130,6 +130,8 @@ export function gatewayRuns(events: CollectedEvent[], now = Date.now()): Map<str
     else if ((action === "started" || action === "progressed" || action === "detached") && !terminal) {
       if (action === "started") run.startedAt = at;
       run.state = "running";
+      // A turn that (re)starts after a rejected Stop (e.g. redelivered after a gateway restart) is a fresh target.
+      if (action === "started" && run.stop?.state === "rejected") run.stop = null;
     } else if (action === "completed") run.state = "completed";
     else if (action === "failed") {
       if (data.error_code === "cancelled_by_operator") {

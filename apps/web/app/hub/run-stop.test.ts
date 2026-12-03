@@ -30,3 +30,11 @@ test("after a click: stopping, then the gateway's answer, else unconfirmed after
   assert.equal(failed.canStop, true);
   assert.match(failed.label, /Stop not sent: bb-emit failed/u);
 });
+
+test("a rejected Stop on a run still live can be retried; on a finished run it cannot", () => {
+  const rejected = { state: "rejected" as const, at: "2026-12-03T17:09:50Z", reason: "unknown_invocation" as const, detail: null };
+  const live = stopView(run({ stop: rejected }), { at: NOW - 15_000 }, NOW);
+  assert.deepEqual(live, { label: "Not stopped: the gateway does not know this turn", signal: "stuck", canStop: true });
+  assert.equal(stopView(run({ stop: rejected }), { at: NOW - 1_000 }, NOW).label, "Stopping…");
+  assert.equal(stopView(run({ state: "completed", stop: { ...rejected, reason: "already_terminal" } }), undefined, NOW).canStop, false);
+});

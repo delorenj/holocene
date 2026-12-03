@@ -204,3 +204,13 @@ test("emitInvocationCancel has exactly one call site: the Stop route", async () 
     assert.ok(!(await readFile(join(dir, f), "utf8")).includes("cmd.agent.invocation.cancel"), `${f} names the cancel command`);
   }
 });
+
+test("a turn that starts again after a rejected Stop is stoppable again", () => {
+  const runs = gatewayRuns(newestFirst(
+    gw("started"),
+    evt("bloodbank.agent.invocation.cancel_rejected", { invocation_id: INV, reason: "unknown_invocation" }, { producer: "bloodbank-hermes-gateway" }),
+    gw("started")
+  ), NOW);
+  assert.equal(runs.get(INV)?.state, "running");
+  assert.equal(runs.get(INV)?.stop, null);
+});
