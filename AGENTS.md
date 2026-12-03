@@ -4,8 +4,8 @@
 
 Holocene collects Bloodbank events and renders them through filters and read
 projections. Bloodbank owns event distribution; Holocene is a sink for events
-and publishes exactly two command types, both only on an explicit operator
-click and both through `bb-emit`:
+and publishes exactly three command types, each only on an explicit operator
+click and each through `bb-emit`:
 
 1. `bloodbank.audio.harvest.start` — the Transcripts tab's Harvest button
    (`POST /api/modules/transcripts/:id/harvest`).
@@ -19,6 +19,18 @@ click and both through `bb-emit`:
    and the exact command/routing identity before publication and reuses that
    identity across retries. Viewing, saving, closing and background refresh
    publish nothing.
+3. `bloodbank.agent.invocation.cancel` — the **Stop** button on a running
+   hermes-gateway turn (hub inspector: an agent's "Gateway turns" and the
+   operator panel's "Running turns"), `POST
+   /api/modules/agents/invocations/:invocationId/cancel`
+   (`apps/api/src/invocation-control.ts`, HOLOC-21 under 33GOD I-15). The
+   gateway owns the turn (BB-77): it stops it and answers with
+   `agent.invocation.failed error_code=cancelled_by_operator` or
+   `agent.invocation.cancel_rejected`, which the row reads back from the
+   shared collection. The command id is `uuid5(NAMESPACE_URL,
+   "bloodbank:agent.invocation.cancel:<invocation_id>")`, so a double click
+   or retry is one stop. Only gateway-produced runs get the button; a finished
+   or unknown run is refused locally (409/404) without publishing.
 
 It never publishes domain events, and no other command producer may be added
 without a further amendment here. The pilot-owned harvest worker (`px harvest
