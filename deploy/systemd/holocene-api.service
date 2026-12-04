@@ -1,0 +1,20 @@
+[Unit]
+Description=Holocene API
+# Source: holocene/deploy/systemd/holocene-api.service (symlinked into ~/.config/systemd/user).
+# No After=default.target: a unit WantedBy=default.target that also orders after it waits for
+# every other boot unit, so one slow unit (trinote-staging waiting on a vault unlock) held the
+# API down after the 2026-12-04 reboot.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/delorenj/code/33GOD/holocene/apps/api
+Environment=HOST=0.0.0.0
+Environment=PORT=4000
+Environment=HERMES_REGISTRY_PATH=/home/delorenj/.hermes/agents-registry.yaml
+Environment=PATH=/home/delorenj/.local/share/mise/installs/node/latest/bin:/home/delorenj/.local/share/mise/installs/pnpm/11.1.3:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/delorenj/.local/share/mise/installs/node/latest/bin/node /home/delorenj/code/33GOD/holocene/apps/api/dist/server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
