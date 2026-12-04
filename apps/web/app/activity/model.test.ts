@@ -66,3 +66,33 @@ test("width-aware groups keep every 44px hit target disjoint at phone/desktop an
   assert.equal(markerGroups(facts, axis, 0).length, 1);
   assert.equal(markerGroups([{ ...facts[0], at: "invalid" }, factAt("future", 100 * 3600000)], axis, 300).length, 0);
 });
+
+test("HOLOC-89: density totals use exact buckets, bins drop out-of-axis points, clusters merge near failures", async () => {
+  const { densityBins, failureClusters, windowTotals, densityPath, smooth, timeParts } = await import("./model");
+  const axis = { from: "2026-12-03T00:00:00Z", to: "2026-12-03T10:00:00Z" };
+  const buckets = [
+    { at: "2026-12-03T00:30:00Z", facts: 40, failed: 0 },
+    { at: "2026-12-03T05:00:00Z", facts: 10, failed: 3 },
+    { at: "2026-12-03T05:10:00Z", facts: 5, failed: 2 },
+    { at: "2026-12-03T09:00:00Z", facts: 7, failed: 1 },
+    { at: "2026-12-02T23:00:00Z", facts: 99, failed: 99 }
+  ];
+  const t = { axis, buckets, work: [] } as never;
+  assert.deepEqual(windowTotals({ buckets: buckets.slice(0, 4), work: [] } as never), { facts: 62, failed: 6 });
+  const bins = densityBins(t, 10);
+  assert.equal(bins.reduce((s, b) => s + b.facts, 0), 62, "the pre-axis bucket is dropped, not clamped");
+  assert.deepEqual(bins[0], { facts: 40, failed: 0 });
+  assert.deepEqual(bins[5], { facts: 15, failed: 5 });
+  const clusters = failureClusters(bins);
+  assert.equal(clusters.length, 2);
+  assert.deepEqual(clusters.map((c) => c.failed), [5, 1]);
+  assert.equal(clusters[0].at, 55);
+  // Without buckets, shown facts count for their whole sampled slice.
+  const sampled = { axis, work: [{ id: "a", at: "2026-12-03T01:00:00Z", outcome: "failed", represents: { facts: 20, failed: 4 } }] } as never;
+  assert.deepEqual(windowTotals(sampled), { facts: 20, failed: 4 });
+  const flat = densityPath([0, 0, 0], 100, 50);
+  assert.match(flat.ridge, /^M 0 50/);
+  assert.ok(!/NaN/.test(densityPath(smooth([1, 9, 2, 0, 5]), 960, 168, 22).area));
+  assert.equal(timeParts(null), undefined);
+  assert.ok(timeParts("2026-12-03T11:43:00Z")?.time);
+});

@@ -88,3 +88,79 @@ export function factTotals(facts: Fact[]) {
   }), { facts: 0, failed: 0 });
 }
 export const dateLabel = (at?: string | null) => at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString() : "Unknown timestamp";
+
+// ---------------------------------------------------------------- HOLOC-89 density view (Stitch "Project Activity")
+// Every number here is derived from the timeline payload: the server's exact per-slice buckets when present,
+// otherwise the shown facts (each counting for its whole slice). Nothing is estimated or interpolated into a count.
+
+export type Bin = { facts: number; failed: number };
+/** The window's exact totals: buckets are exact over every in-window fact, sampled or not (HOLOC-81). */
+export function windowTotals(t: Pick<Timeline, "buckets" | "work">): Bin {
+  if (t.buckets?.length) return t.buckets.reduce((s, b) => ({ facts: s.facts + b.facts, failed: s.failed + b.failed }), { facts: 0, failed: 0 });
+  return factTotals(t.work);
+}
+/** Fold the window into `n` equal time bins. Points outside the axis are dropped, never clamped onto an edge. */
+export function densityBins(t: Pick<Timeline, "buckets" | "work" | "axis">, n = 96): Bin[] {
+  const bins = Array.from({ length: n }, () => ({ facts: 0, failed: 0 }));
+  const points = t.buckets?.length ? t.buckets : t.work.map((f) => ({ at: f.at, facts: f.represents?.facts ?? 1, failed: f.represents?.failed ?? (f.outcome === "failed" ? 1 : 0) }));
+  for (const p of points) {
+    const x = position(p.at, t.axis);
+    if (x === undefined) continue;
+    const i = Math.min(n - 1, Math.floor(x / 100 * n));
+    bins[i].facts += p.facts; bins[i].failed += p.failed;
+  }
+  return bins;
+}
+/** A light Gaussian blur for the curve's shape only; counts and markers always use the raw bins. */
+export function smooth(values: number[], radius = 2): number[] {
+  if (radius <= 0) return [...values];
+  const weights = Array.from({ length: radius * 2 + 1 }, (_, k) => Math.exp(-((k - radius) ** 2) / (2 * (radius / 2 + 0.5) ** 2)));
+  return values.map((_, i) => {
+    let sum = 0, weight = 0;
+    weights.forEach((w, k) => { const j = i + k - radius; if (j >= 0 && j < values.length) { sum += values[j] * w; weight += w; } });
+    return weight ? sum / weight : 0;
+  });
+}
+/** A closed area path (and its ridge) through bin centres, as smooth cubic segments. Empty input is a flat baseline. */
+export function densityPath(values: number[], width: number, height: number, top = 8): { area: string; ridge: string } {
+  const max = Math.max(0, ...values);
+  const base = height;
+  const pts = values.map((v, i) => [values.length > 1 ? (i / (values.length - 1)) * width : width / 2, max > 0 ? base - (v / max) * (base - top) : base] as const);
+  if (!pts.length) return { area: `M 0 ${base} L ${width} ${base} Z`, ridge: `M 0 ${base} L ${width} ${base}` };
+  const f = (n: number) => Math.round(n * 10) / 10;
+  let ridge = `M ${f(pts[0][0])} ${f(pts[0][1])}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    // Catmull-Rom to Bezier, y clamped to the plot so the curve never overshoots below the baseline.
+    const c1y = Math.min(base, p1[1] + (p2[1] - p0[1]) / 6), c2y = Math.min(base, p2[1] - (p3[1] - p1[1]) / 6);
+    ridge += ` C ${f(p1[0] + (p2[0] - p0[0]) / 6)} ${f(c1y)}, ${f(p2[0] - (p3[0] - p1[0]) / 6)} ${f(c2y)}, ${f(p2[0])} ${f(p2[1])}`;
+  }
+  return { area: `M 0 ${base} L ${f(pts[0][0])} ${f(pts[0][1])}${ridge.slice(ridge.indexOf(" C") >= 0 ? ridge.indexOf(" C") : ridge.length)} L ${width} ${base} Z`, ridge };
+}
+export type FailureCluster = { from: number; to: number; at: number; failed: number; facts: number };
+/** Runs of bins holding explicit failures, merged across gaps of at most `gap` empty-of-failure bins. */
+export function failureClusters(bins: Bin[], gap = 1): FailureCluster[] {
+  const out: FailureCluster[] = [];
+  let quiet = Infinity;
+  bins.forEach((b, i) => {
+    if (!b.failed) { quiet++; return; }
+    const last = out.at(-1);
+    if (last && quiet <= gap) { last.to = i; last.failed += b.failed; last.facts += b.facts; }
+    else out.push({ from: i, to: i, at: i, failed: b.failed, facts: b.facts });
+    quiet = 0;
+  });
+  // Mark each cluster at its heaviest bin, positioned as a percentage of the axis at that bin's centre.
+  return out.map((c) => {
+    let at = c.from;
+    for (let i = c.from; i <= c.to; i++) if (bins[i].failed > bins[at].failed) at = i;
+    const pct = (i: number) => 100 * (i + 0.5) / bins.length;
+    return { ...c, from: pct(c.from), to: pct(c.to), at: pct(at) };
+  });
+}
+/** Short local time and date parts for the headline stats; unknown stays labelled, never a fabricated time. */
+export function timeParts(at?: string | null): { time: string; date: string } | undefined {
+  const ms = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(ms)) return;
+  const d = new Date(ms);
+  return { time: d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), date: d.toLocaleDateString() };
+}

@@ -47,3 +47,55 @@
 .activity-metadata-track span { position:absolute; transform:translateX(-50%); }
 @media(max-width:700px) { .activity-projects>li,.activity-summary { grid-template-columns:minmax(0,1fr); gap:12px; } .activity-projects>li { padding:16px 0; } .activity-axis time { font-size:10px; } .activity-detail dl { grid-template-columns:1fr; } .activity-detail dd { margin-bottom:8px; } }
 @media(prefers-reduced-motion:reduce) { .activity-panel *, .activity-tabs * { transition:none!important; animation:none!important; scroll-behavior:auto!important; } }
+
+/* HOLOC-89: the Stitch "Project Activity" layout. Hub tokens only, so Ledger day and night both apply. */
+.activity-home { --a-label: var(--ink-3,#57574f); --a-fail: var(--pop,#bb2d14); padding:clamp(16px,3vw,32px); }
+.activity-home .activity-label { display:block; font:700 11px/14px var(--font-sans,system-ui); letter-spacing:1.1px; text-transform:uppercase; color:var(--a-label); }
+.activity-home .activity-mono { font-family:var(--font-mono,ui-monospace); font-variant-numeric:tabular-nums; }
+.activity-home .activity-heading { align-items:center; }
+.activity-home .activity-heading h2 { margin:0; font:700 22px/28px var(--font-sans,system-ui); letter-spacing:-.15px; }
+.activity-controls { display:flex; align-items:center; gap:16px 24px; flex-wrap:wrap; }
+.activity-home .activity-windows { margin:0; gap:4px; }
+.activity-home .activity-windows button { font-family:var(--font-mono,ui-monospace); font-size:13px; border-color:transparent; border-radius:2px; color:var(--a-label); min-width:44px; }
+.activity-home .activity-windows button[aria-pressed=true] { color:var(--surface,#fbfaf7); }
+.activity-home .activity-refresh { border-color:transparent; font-size:13px; }
+.activity-home .activity-refresh:hover,.activity-home .activity-windows button:hover { background:var(--wash,rgba(18,18,16,.05)); }
+.activity-crank { display:inline-flex; align-items:center; gap:8px; font:400 13px/18px var(--font-mono,ui-monospace); }
+.activity-crank .activity-label { display:inline; }
+.activity-crank-dot { width:10px; height:10px; border-radius:50%; border:2px solid var(--line-strong,#23231f); }
+.activity-crank.is-open .activity-crank-dot { background:var(--ink,#121210); border-color:var(--ink,#121210); }
+.activity-crank.is-down .activity-crank-dot { border-style:dashed; }
+.activity-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:32px; padding:24px 0 28px; border-bottom:1px solid var(--line,#d3d2ca); }
+.activity-stats>div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.activity-home .activity-metric,.activity-stats .activity-mode { font:700 32px/38px var(--font-sans,system-ui); letter-spacing:-.5px; font-variant-numeric:tabular-nums; }
+.activity-stats .activity-mode small { font:400 13px/18px var(--font-sans,system-ui); letter-spacing:0; color:var(--a-label); margin-top:4px; }
+.activity-stats>div>span:not(.activity-label):not(.activity-mode) { font-size:13px; color:var(--a-label); }
+.activity-stats small { color:var(--a-label); margin-top:0; }
+.activity-home .activity-metric.is-failed { color:var(--a-fail); }
+.activity-density-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding-top:24px; }
+.activity-density-head h3 { margin:0; font:700 15px/20px var(--font-sans,system-ui); }
+.activity-range { font-size:11px; color:var(--a-label); }
+.activity-legend { display:flex; flex-wrap:wrap; gap:6px 20px; margin-left:auto; font-size:13px; }
+.activity-legend>span { display:inline-flex; align-items:center; gap:8px; }
+.activity-swatch { display:inline-block; width:28px; height:10px; border-radius:2px; }
+.activity-swatch.is-cool { width:44px; background:linear-gradient(90deg,#38bdf8,#2563eb 45%,#312e81); }
+.activity-swatch.is-hot { background:linear-gradient(90deg,#ef4444,#f97316); }
+.activity-swatch.is-unknown { background:repeating-linear-gradient(135deg,transparent 0 4px,#7778 4px 6px); border:1px solid var(--line,#d3d2ca); }
+.activity-density { margin:16px 0 0; }
+.activity-density svg { display:block; width:100%; height:auto; overflow:visible; }
+.activity-density-rule { stroke:var(--line,#d3d2ca); stroke-dasharray:2 4; }
+.activity-density-base { stroke:var(--line,#d3d2ca); stroke-width:1.5; }
+.activity-density-now { stroke:var(--ink,#121210); stroke-width:2; }
+.activity-density-hatch { stroke:var(--line,#d3d2ca); opacity:.55; }
+.activity-density-failure line { stroke:#ef4444; stroke-width:1.5; }
+.activity-density-failure rect,.activity-density-failure circle { fill:#ef4444; stroke:var(--surface,#fbfaf7); stroke-width:1.5; }
+.activity-home .activity-axis { margin:8px 0 16px; font-family:var(--font-mono,ui-monospace); color:var(--a-label); }
+.activity-home .activity-axis time:last-child { color:var(--ink,#121210); }
+.activity-track-caption { font-size:12px; color:var(--a-label); margin:0 0 6px; }
+.activity-home .activity-track { margin:0 0 8px; height:120px; }
+.activity-home .activity-metadata-track { margin:0; }
+.activity-facts-row { display:flex; flex-wrap:wrap; gap:16px 32px; margin:20px 0 4px; padding-top:16px; border-top:1px solid var(--line,#d3d2ca); }
+.activity-facts-row>div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.activity-facts-row dd { margin:0; font-size:13px; }
+@media(max-width:700px) { .activity-stats { grid-template-columns:minmax(0,1fr); gap:20px; } .activity-legend { margin-left:0; } .activity-controls { gap:12px; } .activity-home .activity-metric,.activity-stats .activity-mode { font-size:28px; line-height:34px; } }
+.activity-home .activity-cluster { width:auto; min-width:44px; padding:0 10px; border-radius:22px; white-space:nowrap; }
