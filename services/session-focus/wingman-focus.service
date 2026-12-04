@@ -1,4 +1,4 @@
-# Optional user-service template. Not installed or enabled by this candidate.
+# Wingman loopback session-focus scope for Holocene (HOLOC-36), linked into ~/.config/systemd/user.
 # Existing Wingman CLI resolves its existing sidecar credential through the op router in memory.
 [Unit]
 Description=Wingman loopback session-focus scope for Holocene

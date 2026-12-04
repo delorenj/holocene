@@ -1,4 +1,15 @@
-# HOLOC-36 publication handoff — NOT installed by the candidate
+# HOLOC-36 session focus: publication record
+
+**Installed 2026-12-04** (steps 2-5 below, except the Auto release, which waits on MOBI-54):
+- API env: `deploy/systemd/holocene-api.service.d/40-session-focus.conf`, linked into
+  `~/.config/systemd/user/holocene-api.service.d/` (op:// references only).
+- `wingman-focus.service`: this directory's unit, linked into `~/.config/systemd/user/` and enabled.
+- Ingress: `~/docker/core/traefik/traefik-data/dynamic/agent-pad-session-focus.yml`, exact paths and methods only.
+- Pad: `mise run pad:build`, so agent-pad.delo.sh serves the Wingman surface.
+
+Verified at the edge: anonymous and wrong-bearer requests get 401 with no ACAO, OPTIONS gets 405,
+unrouted paths and methods get 404, and the device bearer gets 200 with `cache-control: no-store`.
+
 
 This is Holocene's consumer of Wingman's `docs/session-focus.md`, not a new action
 producer. No events, dispatch, terminal access, duty starts, schedules or new
