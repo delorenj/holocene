@@ -10,7 +10,7 @@ import { Brand, ThemeToggle, useTheme } from "../hub/hub-app";
 import { CATALOG_ZONE, sandboxFor } from "../artifacts/navigator-model";
 import {
   anchorLabel, apiBase, BRIDGE_PREFIX, BRIDGE_VERSION, identityMessage, injectBridge, numbering, projectHref, readBridge,
-  restoreMessages, saveOutcome, canRetry, retryHint, sendTarget, shortHash, submissionLabel, type Annotation, type Project, type RevisionView, type SaveState, type Submission, type DeliveryMode
+  restoreMessages, saveOutcome, canRetry, retryHint, feedbackPollDelay, sendTarget, shortHash, submissionLabel, type Annotation, type Project, type RevisionView, type SaveState, type Submission, type DeliveryMode
 } from "./review-model";
 
 type Mode = "drag" | "pinpoint" | "interact";
@@ -42,7 +42,22 @@ function SendFeedback({ base, project, saved, drafts }: { base: string; project:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [delivery, setDelivery] = useState<DeliveryMode>();
-  useEffect(() => { void call(`${base}/feedback`, "GET").then((r) => { setList(r.body.submissions ?? []); setDelivery(r.body.delivery); }); }, [base]);
+  const load = useCallback(() => call(`${base}/feedback`, "GET").then((r) => {
+    if (r.status !== 200) return;
+    setList(r.body.submissions ?? []); setDelivery(r.body.delivery);
+  }), [base]);
+  useEffect(() => { void load(); }, [load]);
+  // The server folds Bloodbank's facts only when this list is read, so while a sent row can still be answered the
+  // open page re-reads it (a read: it never publishes). Hidden tabs wait, and catch up the moment they are shown.
+  useEffect(() => {
+    const delay = feedbackPollDelay(list, Date.now());
+    if (delay === null) return;
+    const tick = () => { if (document.visibilityState === "visible") void load(); };
+    const t = setTimeout(tick, delay);
+    const onShow = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", onShow);
+    return () => { clearTimeout(t); document.removeEventListener("visibilitychange", onShow); };
+  }, [list, load]);
   const target = sendTarget(project);
   const [retrying, setRetrying] = useState("");
   const keep = (sub: Submission, mode?: DeliveryMode) => { if (mode) setDelivery(mode); setList((l) => [sub, ...(l ?? []).filter((x) => x.submissionId !== sub.submissionId)]); };

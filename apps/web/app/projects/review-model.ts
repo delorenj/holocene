@@ -150,6 +150,23 @@ export function submissionLabel(s: Pick<Submission, "state" | "commandId" | "evi
  */
 export const canRetry = (s: Pick<Submission, "retryable">) => s.retryable === true;
 
+/**
+ * Rows whose fate Bloodbank may still record (the server's `projectable`): accepted or possibly accepted, not yet
+ * answered or failed. The server folds new facts only when the feedback list is read, so an open review re-reads
+ * while one of these is on screen; otherwise an answer that lands after the Send never shows until a reload.
+ */
+export const awaitingAnswer = (s: Pick<Submission, "state" | "commandId">) =>
+  !!s.commandId && (s.state === "published" || s.state === "queued" || s.state === "uncertain");
+
+/** How long until the open review re-reads its feedback: fast just after a Send, slower for a long turn, never when idle. */
+export function feedbackPollDelay(list: Pick<Submission, "state" | "commandId" | "createdAt">[] | undefined, now: number): number | null {
+  const waiting = (list ?? []).filter(awaitingAnswer);
+  if (!waiting.length) return null;
+  const newest = Math.max(...waiting.map((s) => Date.parse(s.createdAt) || 0));
+  const age = now - newest;
+  return age < 10 * 60_000 ? 5_000 : age < 6 * 60 * 60_000 ? 30_000 : 120_000;
+}
+
 /** Why an unfinished row has no Retry, in plain words; undefined where nothing needs saying. */
 export function retryHint(s: Pick<Submission, "state" | "retryable" | "evidence">, mode?: DeliveryMode): string | undefined {
   // A gateway closure explains itself in the row's detail: the owner decides, there is no Retry to wait for.

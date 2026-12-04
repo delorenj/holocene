@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { anchorLabel, galleryLink, identityMessage, latestLabel, projectHref, reviewHref, saveOutcome, sendTarget, submissionLabel, canRetry, retryHint } from "./review-model";
+import { anchorLabel, galleryLink, identityMessage, latestLabel, projectHref, reviewHref, saveOutcome, sendTarget, submissionLabel, canRetry, retryHint, awaitingAnswer, feedbackPollDelay } from "./review-model";
 
 test("the home URL is one canonical segment encoded once", () => {
   assert.equal(projectHref("greeninbetween"), "/projects/greeninbetween");
@@ -90,4 +90,22 @@ test("Send reaches exactly one registry PM, and a saved submission never claims 
   assert.equal(retryHint({ state: "saved", retryable: false }, "check"), undefined, "a validated row says so in its detail");
   assert.equal(retryHint({ state: "published", retryable: false }, "check"), undefined);
   assert.equal(retryHint({ state: "uncertain", retryable: false, evidence: { stage: "uncertain" } }, "check"), undefined, "a gateway closure is not waiting for live delivery");
+});
+
+test("an open review re-reads feedback only while a sent row can still be answered", () => {
+  const now = Date.parse("2026-12-04T14:00:00Z");
+  const at = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const row = (state: string, msAgo = 1000, commandId: string | null = "c") => ({ state, commandId, createdAt: at(msAgo) }) as never;
+  // The 2026-12-02 GIB Send: queued at 20:55:23, answered 21 s later, never shown because the page read once.
+  assert.equal(awaitingAnswer(row("queued")), true);
+  assert.equal(awaitingAnswer(row("published")), true);
+  assert.equal(awaitingAnswer(row("uncertain")), true);
+  assert.equal(awaitingAnswer(row("answered")), false);
+  assert.equal(awaitingAnswer(row("failed")), false);
+  assert.equal(awaitingAnswer(row("saved", 1000, null)), false, "an unsent row has nothing to wait for");
+  assert.equal(feedbackPollDelay(undefined, now), null);
+  assert.equal(feedbackPollDelay([row("answered")], now), null);
+  assert.equal(feedbackPollDelay([row("answered"), row("queued", 20_000)], now), 5_000);
+  assert.equal(feedbackPollDelay([row("queued", 30 * 60_000)], now), 30_000);
+  assert.equal(feedbackPollDelay([row("queued", 2 * 86_400_000)], now), 120_000);
 });
