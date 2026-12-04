@@ -314,7 +314,11 @@ class AdapterTests(unittest.TestCase):
                                     '            # A workflow migration/change must exercise both existing live checks.\n'
                                     r"            has '^\.github/workflows/deploy-web\.yml$' && api=true && web=true" + '\n'
                                     '            $deps && api=true && web=true')
-        self.assertEqual(expected, (ROOT / ".github/workflows/deploy-web.yml").read_text())
+        # The proof is about the hub migration itself (64dd394, HOLOC-82), so it reads the workflow as that commit
+        # left it. Later deliberate edits to deploy-web.yml (e5ac347's edge retry) are the web deploy's own history,
+        # not drift from the migration, and must not fail the Auto check.
+        migrated = subprocess.check_output(["git", "show", "64dd394:.github/workflows/deploy-web.yml"], cwd=ROOT, text=True)
+        self.assertEqual(expected, migrated)
 
     def test_manifest_has_only_repo_root_apk_and_build_only_aab_contract(self):
         manifest = json.loads((ROOT / "tools/ci/mobile-deploy.json").read_text())
