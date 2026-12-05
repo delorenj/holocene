@@ -38,7 +38,10 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
                 .header("Cache-Control", "no-store").method(method, payload)
             if (etag != null) builder.header("If-Match", etag)
             val call = http.newCall(builder.build())
-            synchronized(active) { if (!current()) return null; active.add(call) }
+            // No return inside synchronized: a non-local return out of a monitor compiles (release D8) to code ART's
+            // verifier rejects ("expected to be within a catch-all ... monitor is held"), which crashed 0.2.12 on launch.
+            val admitted = synchronized(active) { if (current()) { active.add(call); true } else false }
+            if (!admitted) return null
             try { call.execute().use { response ->
                 if (response.code in 300..399) return null
                 val stream = response.body ?: return null
