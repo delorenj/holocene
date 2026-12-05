@@ -14,6 +14,7 @@ import { PLAY_STRIKES, isFocusFailure, retryPlan, stopAckName } from './pace'
 import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_WAIT_MS, claimAnswer, confirmDue, holdDue, noteClaim, PHONE_RECHECK_MAX_MS, phoneRecheckDue, phoneStillHas, startPlan, startVerdict } from './claim'
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
+import { TileStability } from './tile-stability'
 import { WingmanSurface } from './wingman.tsx'
 import { surfaceFromSearch } from './wingman'
 
@@ -493,9 +494,28 @@ function App() {
   const [recording, setRecording] = useState(false)
   const [activitySnapshot, setActivitySnapshot] = useState<ActivitySnapshot | null>(null)
   const [activityClock, setActivityClock] = useState(() => performance.now())
+  const [tileTick, setTileTick] = useState(0)
+  const tileStability = useRef(new TileStability()).current
+  const tileTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tileTimerDue = useRef(0)
+  const refreshTiles = () => {
+    const due = tileStability.deadline
+    if (tileTimer.current !== null && tileTimerDue.current === due) return
+    if (tileTimer.current !== null) clearTimeout(tileTimer.current)
+    tileTimerDue.current = due
+    setTileTick((n) => n + 1)
+    tileTimer.current = setTimeout(() => {
+      tileTimer.current = null
+      setTileTick((n) => n + 1)
+    }, Math.max(0, due - performance.now()) + 1)
+  }
+  useEffect(() => () => { if (tileTimer.current !== null) clearTimeout(tileTimer.current) }, [])
   const activity = liveActivity(activitySnapshot, Math.max(activityClock, performance.now()))
   const orderedRef = useRef(agents)
-  const ordered = activityOrder(agents, activity, recording || phase === 'arming', orderedRef.current)
+  // Latest source activity remains live for status, but ranked placement waits until the last touch/scroll settles.
+  const ranked = activityOrder(agents, activity, recording || phase === 'arming', orderedRef.current)
+  const ordered = tileStability.order('agents', agents, ranked, recording || phase === 'arming', performance.now())
+  void tileTick
   orderedRef.current = ordered
   agentsRef.current = ordered
   const [lastReply, setLastReply] = useState<string | null>(null)
@@ -2125,6 +2145,21 @@ function App() {
     if (!recording && phase !== 'arming') applyRoster()
   }, [recording, phase, applyRoster])
 
+  const onTileClick = (id: string, detail: number) => {
+    const agent = detail === 0 ? tileStability.keyboard(id, membershipRef.current) :
+      tileStability.click(id, membershipRef.current, performance.now())
+    if (agent) chooseAgent(agent)
+    if (detail !== 0) refreshTiles()
+  }
+  const onTileScroll = () => { tileStability.scroll(performance.now()); refreshTiles() }
+  useEffect(() => {
+    const scroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.pad')) onTileScroll()
+    }
+    document.addEventListener('scroll', scroll, true)
+    return () => document.removeEventListener('scroll', scroll, true)
+  }, [])
   // Only an explicit tile/wheel choice scrolls to selection. Activity never pulls the viewport away from workers.
   useLayoutEffect(() => {
     if (!selectionScroll || host.driving || !selected) return
@@ -2156,7 +2191,11 @@ function App() {
   const canRecord = !!selected
   const label = (n: string) => limitLabel(n, host.maxLabel)
   const statusText = displayStatus(recording, selected?.name, status, host.maxLabel)
-  const tiles = !rosterReady ? [] : host.maxItems > 0 ? driveTiles(ordered, selected?.id, host.maxItems, speaking?.agent ?? workingAgent) : ordered
+  const surface = `visible:${host.driving}:${host.maxItems}`
+  tileStability.surface(surface)
+  const tiles = tileStability.visible(surface, agents,
+    !rosterReady ? [] : host.maxItems > 0 ? driveTiles(ordered, selected?.id, host.maxItems, speaking?.agent ?? workingAgent) : ordered,
+    recording || phase === 'arming', performance.now())
   const busyCount = ordered.filter((a) => activity?.get(a.id)?.working).length
   const hiddenBusy = hiddenWorking(ordered, visibleTileIds.map((id) => ({ id })), activity)
   const measureVisibleTiles = useCallback(() => {
@@ -2234,7 +2273,10 @@ function App() {
               aria-checked={on}
               className={`tile${on ? ' on' : ''}${speaking?.agent === a.id ? ' speaking' : ''}${activity?.get(a.id)?.working ? ' thinking' : ''}`}
               disabled={(recording || phase === 'arming') && !on}
-              onClick={() => chooseAgent(a)}
+              onPointerDown={(e) => { tileStability.down(a.id, e.pointerId, performance.now()); refreshTiles() }}
+              onPointerUp={(e) => { tileStability.up(e.pointerId, performance.now()); refreshTiles() }}
+              onPointerCancel={(e) => { tileStability.cancel(e.pointerId, performance.now()); refreshTiles() }}
+              onClick={(e) => onTileClick(a.id, e.detail)}
               style={{ ['--c' as string]: a.color }}
             >
               <Swatch a={a} />

@@ -159,7 +159,7 @@ test('UI wires offline clearing, independent per-agent cue, static restrictions 
   assert.match(source, /prefers-reduced-motion: reduce\).*?thinking-label/s)
   assert.match(source, /\.still \*.*?animation:none !important/s)
   assert.match(source, /const agent = selected/)
-  assert.match(source, /onClick=\{\(\) => chooseAgent\(a\)\}/)
+  assert.match(source, /onClick=\{\(e\) => onTileClick\(a\.id, e\.detail\)\}/)
   const proxy = readFileSync(new URL('../deploy/hub-agents.nginx.conf', import.meta.url), 'utf8')
   assert.match(proxy, /location = \/api\/pad\/activity/)
   assert.doesNotMatch(proxy, /\/api\/modules\/hub\/agents/)
