@@ -2153,6 +2153,25 @@ function App() {
   }
   const onTileScroll = () => { tileStability.scroll(performance.now()); refreshTiles() }
   useEffect(() => {
+    const release = (event: PointerEvent) => {
+      const tile = event.target instanceof Element ? event.target.closest<HTMLElement>('.tile[data-agent]') : null
+      tileStability.up(event.pointerId, performance.now(), tile?.dataset.agent ?? null)
+      refreshTiles()
+    }
+    const cancel = (event: PointerEvent) => { tileStability.cancel(event.pointerId, performance.now()); refreshTiles() }
+    const click = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.tile[data-agent]')) tileStability.discardClick()
+    }
+    document.addEventListener('pointerup', release, true)
+    document.addEventListener('pointercancel', cancel, true)
+    document.addEventListener('click', click, true)
+    return () => {
+      document.removeEventListener('pointerup', release, true)
+      document.removeEventListener('pointercancel', cancel, true)
+      document.removeEventListener('click', click, true)
+    }
+  }, [])
+  useEffect(() => {
     const scroll = (event: Event) => {
       const target = event.target
       if (target instanceof Element && target.closest('.pad')) onTileScroll()
@@ -2195,7 +2214,7 @@ function App() {
   tileStability.surface(surface)
   const tiles = tileStability.visible(surface, agents,
     !rosterReady ? [] : host.maxItems > 0 ? driveTiles(ordered, selected?.id, host.maxItems, speaking?.agent ?? workingAgent) : ordered,
-    recording || phase === 'arming', performance.now())
+    recording || phase === 'arming', performance.now(), host.maxItems, selected?.id, speaking?.agent ?? workingAgent)
   const busyCount = ordered.filter((a) => activity?.get(a.id)?.working).length
   const hiddenBusy = hiddenWorking(ordered, visibleTileIds.map((id) => ({ id })), activity)
   const measureVisibleTiles = useCallback(() => {
@@ -2274,8 +2293,6 @@ function App() {
               className={`tile${on ? ' on' : ''}${speaking?.agent === a.id ? ' speaking' : ''}${activity?.get(a.id)?.working ? ' thinking' : ''}`}
               disabled={(recording || phase === 'arming') && !on}
               onPointerDown={(e) => { tileStability.down(a.id, e.pointerId, performance.now()); refreshTiles() }}
-              onPointerUp={(e) => { tileStability.up(e.pointerId, performance.now()); refreshTiles() }}
-              onPointerCancel={(e) => { tileStability.cancel(e.pointerId, performance.now()); refreshTiles() }}
               onClick={(e) => onTileClick(a.id, e.detail)}
               style={{ ['--c' as string]: a.color }}
             >
