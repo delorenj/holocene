@@ -41,9 +41,9 @@ android {
         applicationId = "io.automaticai.holocene"
         minSdk = 32
         targetSdk = 35
-        versionCode = 16
+        versionCode = 17
         // HOLOC-82 adoption normalizes the suffix explicitly; no numeric version/code bump.
-        versionName = "0.2.14"
+        versionName = "0.2.15"
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
         buildConfigField("String", "DEVICE_ID", "\"${if (deviceSecret.isEmpty()) "" else deviceId}\"")
         buildConfigField("String", "DEVICE_SECRET", "\"$deviceSecret\"")
