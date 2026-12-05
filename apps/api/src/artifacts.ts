@@ -439,8 +439,10 @@ async function enrichMinio(items: Artifact[]) {
   }));
   return items;
 }
+/** The scoped mc alias (MinIO user artifact-agent: stage and read only). Story 5.5 moved listing off the root-bound `delo`. */
+export function artifactsAlias() { return process.env.ARTIFACTS_MC_ALIAS || "artifacts"; }
 export async function listMinio(bucket: "projects" | "share", listing = run) {
-  const output = await listing("mc", ["ls", "--json", "--recursive", `delo/${bucket}/`], 120000);
+  const output = await listing("mc", ["ls", "--json", "--recursive", `${artifactsAlias()}/${bucket}/`], 120000);
   const rows = output.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { status?: string; type?: string; key?: string; lastModified?: string });
   if (rows.some((r) => r.status === "error")) throw Error("Listing failed");
   return enrichMinio(normalizeMinio(bucket, rows.filter((r) => r.type === "file" && typeof r.key === "string").map((r) => ({ key: r.key!, modified: r.lastModified }))));

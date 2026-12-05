@@ -10,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import boto3
 from botocore.config import Config
 
-ITEM = "yd5qvshbstx2kfn2gualwm2jwa"
+# The read-only reader item ("Cloudflare R2 - video reader (agents)"), never the shared writer item that story 5.5
+# disabled. R2_VIDEO_READ_OP_ITEM overrides it; the R2_VIDEO_* env still wins per field.
+ITEM = os.environ.get("R2_VIDEO_READ_OP_ITEM", "3ntydxz0btynchuy8d55vcjovi")
 
 
 def secret(field):

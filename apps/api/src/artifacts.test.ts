@@ -187,7 +187,9 @@ test("recursive MinIO listing retains every object and isolates malformed option
   const keys = ["demo/day/a/report.html", "demo/day/b/broken.html", ...Array.from({ length: 1004 }, (_, i) => `demo/day/files/${i}.pdf`)];
   const lines = keys.map((key) => JSON.stringify({ type: "file", key, lastModified: "2026-11-20T12:00:00Z" })).join("\n");
   const result = await listMinio("projects", async (cmd, args) => {
-    assert.equal(cmd, "mc"); assert.ok(args.includes("--recursive")); return lines;
+    assert.equal(cmd, "mc"); assert.ok(args.includes("--recursive"));
+    assert.equal(args.at(-1), "artifacts/projects/", "lists through the scoped alias, never the root-bound delo");
+    return lines;
   });
   assert.equal(result.length, 1006);
   assert.equal(result.find((item) => item.originalUrl.endsWith("/report.html"))?.title, "Report title");
