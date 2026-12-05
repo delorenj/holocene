@@ -302,10 +302,11 @@ def build():
     if not apk.DEVICE_SECRET_PATTERN.fullmatch(device_secret):
         raise RuntimeError("the Holocene Auto device secret must resolve to a 32-256 character token")
 
-    def verify(_sdk):
+    def verify(sdk):
         # The hub's own key with its own pin answers to that pin; every other signing is the existing key.
         facts = inspect_bundle(artifact, expected, upload_pin, None if refs and upload_pin else release_pin,
                                forbidden=(device_secret,))
+        apk.refuse_duplicated_monitors_in_zip(sdk, artifact, "base/dex/")
         key = "hub bundle_signing references" if refs else "existing release signing item"
         print(f"HOLOCENE_AAB_SIGNER_VERIFIED sha256={facts['signer_sha256']} key={key}")
         if upload_pin:

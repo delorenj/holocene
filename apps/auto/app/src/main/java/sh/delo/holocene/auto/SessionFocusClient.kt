@@ -25,6 +25,12 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
         .callTimeout(12, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).build()
     private val active = mutableSetOf<Call>()
     fun cancel() { synchronized(active) { active.forEach { it.cancel() }; active.clear() } }
+    // Every monitor lives in these tiny helpers, never in request(): Kotlin copies finally blocks and inlined `use`
+    // to each return, and a monitor anywhere in that control flow compiles (release D8) to code ART's verifier
+    // rejects ("expected to be within a catch-all ... monitor is held"). That crashed 0.2.12 and 0.2.13 on launch.
+    private fun admit(call: Call, current: () -> Boolean): Boolean =
+        synchronized(active) { if (current()) { active.add(call); true } else false }
+    private fun release(call: Call) { synchronized(active) { active.remove(call) } }
     fun request(method: String, path: String, body: String?, etag: String?, current: () -> Boolean = { true }): FocusAnswer? {
         if (!allowed(method, path) || credential == null || (body?.toByteArray()?.size ?: 0) > 65536) return null
         if (method in setOf("PATCH", "PUT", "DELETE") && (etag == null || !Regex("\"[1-9][0-9]*\"").matches(etag))) return null
@@ -38,10 +44,7 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
                 .header("Cache-Control", "no-store").method(method, payload)
             if (etag != null) builder.header("If-Match", etag)
             val call = http.newCall(builder.build())
-            // No return inside synchronized: a non-local return out of a monitor compiles (release D8) to code ART's
-            // verifier rejects ("expected to be within a catch-all ... monitor is held"), which crashed 0.2.12 on launch.
-            val admitted = synchronized(active) { if (current()) { active.add(call); true } else false }
-            if (!admitted) return null
+            if (!admit(call, current)) return null
             try { call.execute().use { response ->
                 if (response.code in 300..399) return null
                 val stream = response.body ?: return null
@@ -58,7 +61,7 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
                 }
                 if (bytes.size > 1_048_576) return null
                 FocusAnswer(response.code, String(bytes, Charsets.UTF_8), response.header("ETag"))
-            } } finally { synchronized(active) { active.remove(call) } }
+            } } finally { release(call) }
         } catch (_: Exception) { null }
     }
 }

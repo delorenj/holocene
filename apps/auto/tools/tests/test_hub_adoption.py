@@ -450,7 +450,9 @@ class AdapterTests(unittest.TestCase):
                 root = Path(temp)
                 artifact = root / module.ARTIFACT
                 artifact.parent.mkdir(parents=True)
-                artifact.write_bytes(b"explicit fake APK fixture, not real build evidence")
+                import zipfile
+                with zipfile.ZipFile(artifact, "w") as fake_apk:  # explicit fake APK fixture, not real build evidence
+                    fake_apk.writestr("classes.dex", b"dex\n035\x00fixture")
                 keystores = []
                 gradle_homes = []
                 def vault(*args):
@@ -811,6 +813,11 @@ class BundleAdapterTests(unittest.TestCase):
             trap.write_text("#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$FIXTURE_CALLS/forbidden\"\nexit 99\n")
             trap.chmod(0o755)
         calls.mkdir()
+        # A fake SDK whose dexdump reports no methods: the monitor gate runs, the fixture dex is not real bytecode.
+        dexdump = root / "sdk/build-tools/35.0.0/dexdump"
+        dexdump.parent.mkdir(parents=True)
+        dexdump.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FIXTURE_CALLS/dexdump\"\n")
+        dexdump.chmod(0o755)
         tmp = root / "tmp"
         tmp.mkdir()
         # Hermetic: no hub variables and no real vault session reach the fixture (its op is fake).
@@ -818,7 +825,7 @@ class BundleAdapterTests(unittest.TestCase):
                if key not in HUB_PLAY_ENV and not key.startswith(("OP_", "BWS_", "BW_"))}
         env.update(PATH=f"{bindir}:{_JDK_BIN}:{os.environ['PATH']}", TMPDIR=str(tmp), FIXTURE=str(root),
                    FIXTURE_CALLS=str(calls), FIXTURE_KEYSTORE=str(self.release_jks), FIXTURE_PASSWORD=AAB_PASSWORD,
-                   FIXTURE_DEVICE=DEVICE_SECRET, JAVA_HOME=_JDK_HOME,
+                   FIXTURE_DEVICE=DEVICE_SECRET, JAVA_HOME=_JDK_HOME, ANDROID_HOME=str(root / "sdk"),
                    # A device secret in the caller's shell must still never reach the Play bundle.
                    HOLOCENE_AUTO_DEVICE_SECRET=DEVICE_SECRET, HOLOCENE_AUTO_DEVICE_ID="holocene-auto")
         return root, env, tmp
@@ -1033,6 +1040,43 @@ class BundleAdapterTests(unittest.TestCase):
 
 def snapshot_authority(root):
     return (root / AUTHORITY).read_bytes()
+class DexMonitorGateTests(unittest.TestCase):
+    """0.2.12 and 0.2.13 crashed on launch: a synchronized block copied into finally/use paths failed ART verify."""
+    DUMP = """
+  Virtual methods   -
+    #0              : (in Lsh/delo/holocene/auto/SessionFocusClient;)
+      name          : 'cancel'
+0001: monitor-enter v1
+0002: monitor-exit v1
+    #1              : (in Lsh/delo/holocene/auto/SessionFocusClient;)
+      name          : 'request'
+0003: monitor-enter v2
+0004: monitor-exit v2
+0005: monitor-enter v2
+    #2              : (in Lokhttp3/internal/Foo;)
+      name          : 'bar'
+0006: monitor-enter v0
+0007: monitor-enter v0
+"""
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location("hub_apk_dex", ROOT / EXPORT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_only_our_methods_with_copied_monitors_are_refused(self):
+        self.assertEqual(self.module().duplicated_monitors(self.DUMP),
+                         ["Lsh/delo/holocene/auto/SessionFocusClient;request"])
+
+    def test_a_single_lock_per_method_passes(self):
+        clean = self.DUMP.split("    #1")[0]
+        self.assertEqual(self.module().duplicated_monitors(clean), [])
+
+    def test_both_release_adapters_run_the_gate(self):
+        self.assertIn("refuse_duplicated_monitors_in_zip(sdk, artifact)", (ROOT / EXPORT).read_text())
+        self.assertIn('refuse_duplicated_monitors_in_zip(sdk, artifact, "base/dex/")',
+                      (ROOT / "apps/auto/tools/build_hub_aab.py").read_text())
 
 
 if __name__ == "__main__":

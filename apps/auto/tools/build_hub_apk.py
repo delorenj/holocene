@@ -25,6 +25,56 @@ REF = f"op://DeLoSecrets/{ITEM}"
 DEVICE_ID = "holocene-auto"
 DEVICE_REF = "op://DeLoSecrets/Holocene Auto digest device/secret"
 DEVICE_SECRET_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")
+# Our own code. A method here with more than one monitor-enter is a synchronized block that Kotlin copied into
+# finally/`use` paths; release D8 turns that into bytecode ART's verifier rejects at class load ("expected to be
+# within a catch-all ... monitor is held"). That crashed Auto 0.2.12 and 0.2.13 on launch while the build was green.
+OWN_CODE = "Lsh/delo/"
+
+
+def duplicated_monitors(dexdump_text):
+    """Methods of our own code holding more than one monitor-enter, from `dexdump -d` output."""
+    counts, owner, method = {}, None, None
+    for line in dexdump_text.splitlines():
+        found = re.match(r"\s+#\d+\s+: \(in (L[^;]+;)\)", line)
+        if found:
+            owner, method = found[1], None
+            continue
+        found = re.match(r"\s+name\s+: '([^']+)'", line)
+        if found:
+            method = found[1]
+            continue
+        if "monitor-enter" in line and owner and method and owner.startswith(OWN_CODE):
+            key = f"{owner}{method}"
+            counts[key] = counts.get(key, 0) + 1
+    return sorted(key for key, count in counts.items() if count > 1)
+
+
+def refuse_duplicated_monitors(sdk, dex_files):
+    """Refuse a release whose own code would fail ART verification at class load."""
+    dexdump = sdk / "build-tools/35.0.0/dexdump"
+    bad = []
+    for dex in dex_files:
+        bad += duplicated_monitors(subprocess.check_output([str(dexdump), "-d", str(dex)], text=True,
+                                                           stderr=subprocess.DEVNULL))
+    if bad:
+        raise RuntimeError("release dex would fail ART verification (a synchronized block copied into "
+                           "finally/use paths; move the lock into its own small function): " + ", ".join(bad))
+    print(f"HOLOCENE_DEX_MONITORS_VERIFIED files={len(dex_files)}")
+
+
+def refuse_duplicated_monitors_in_zip(sdk, archive, prefix=""):
+    """Extract classes*.dex under prefix (APK root, or base/dex/ for an AAB) and run the monitor gate."""
+    import zipfile
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(archive) as zf:
+        names = [n for n in zf.namelist() if re.fullmatch(re.escape(prefix) + r"classes\d*\.dex", n)]
+        if not names:
+            raise RuntimeError(f"no classes*.dex under '{prefix}' in {archive}")
+        paths = []
+        for name in names:
+            path = Path(tmp) / name.replace("/", "_")
+            path.write_bytes(zf.read(name))
+            paths.append(path)
+        refuse_duplicated_monitors(sdk, paths)
 
 
 def vault(*args):
@@ -227,6 +277,7 @@ def build():
         identity = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
         if not identity or identity.groups() != (PACKAGE, str(expected["android_code"]), expected["version"]):
             raise RuntimeError("built APK package/version/code does not match the Auto authority")
+        refuse_duplicated_monitors_in_zip(sdk, artifact)
         print(json.dumps({"artifact": ARTIFACT, "package": identity[1], **expected}))
 
     signed_gradle("assembleRelease", "release APK", signing, device_secret, verify, "auto:hub-apk")
