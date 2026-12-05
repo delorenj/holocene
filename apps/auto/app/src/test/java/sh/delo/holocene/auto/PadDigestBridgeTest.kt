@@ -119,4 +119,23 @@ class PadDigestBridgeTest {
         select(); bridge.summary("alpha", "s1", v, "nonce")
         assertTrue(tasks.isEmpty())
     }
+
+    /** 0.2.14 on the Honda simulator (API 33): the live digest service stamps sourceAt with "+00:00", and Android's
+     *  Instant.parse throws on it, so every available digest showed "Session summary unavailable". */
+    @Test fun anOffsetStampedDigestIsShownAsAvailable() {
+        result = result.copy(sourceAt = "2026-11-27T12:00:00.000000+00:00")
+        select()
+        assertEquals("available", shown.last()?.status)
+        assertEquals(java.time.Instant.parse("2026-11-27T12:00:00Z").toEpochMilli(), PadDigestBridge.epochMillis("2026-11-27T12:00:00+00:00"))
+        assertEquals(PadDigestBridge.epochMillis("2026-11-27T07:00:00-05:00"), PadDigestBridge.epochMillis("2026-11-27T12:00:00Z"))
+    }
+
+    /** The desktop JVM that runs these tests accepts offsets in Instant.parse; the car does not. Keep it out of main. */
+    @Test fun mainSourcesNeverUseInstantParse() {
+        val main = java.io.File("src/main/java")
+        assertTrue("run from apps/auto/app", main.isDirectory)
+        val offenders = main.walkTopDown().filter { it.extension == "kt" || it.extension == "java" }
+            .filter { it.readText().contains("Instant.parse(") }.map { it.name }.toList()
+        assertEquals(emptyList<String>(), offenders)
+    }
 }

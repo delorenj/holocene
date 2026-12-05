@@ -23,10 +23,16 @@ class PadDigestBridge(
     private var digest: PadDigestPayload? = null
     private var token = 0L
     private fun fresh(value: PadDigestPayload): Boolean = try {
-        val age = now() - java.time.Instant.parse(value.sourceAt).toEpochMilli()
-        age in -5000L until 7_200_000L && value.expiresAt > now() &&
-            value.expiresAt <= java.time.Instant.parse(value.sourceAt).toEpochMilli() + 7_200_000L
+        val source = epochMillis(value.sourceAt)
+        val age = now() - source
+        age in -5000L until 7_200_000L && value.expiresAt > now() && value.expiresAt <= source + 7_200_000L
     } catch (_: Exception) { false }
+
+    companion object {
+        /** ISO-8601 with `Z` or a numeric offset. Android's java.time (API 33 verified) makes Instant's parser
+         *  reject "...+00:00", the form the digest service sends, though desktop JVM 12+ accepts it. */
+        fun epochMillis(stamp: String): Long = java.time.OffsetDateTime.parse(stamp).toInstant().toEpochMilli()
+    }
 
     fun select(agent: String, nonce: String, refresh: Boolean = false) {
         if (!trusted(nonce) || !agent.matches(Regex("[a-z0-9][a-z0-9-]{0,63}")) || busy()) return
