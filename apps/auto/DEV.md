@@ -86,6 +86,12 @@ The utterance must be under 5 s (a longer one is refused). If the emulator proce
 
 ## Driving mode and the steering wheel
 
+> **Core requirement: nothing is parked-only** (Jarad, 2026-12-07; pillar `nothing-parked-only`, AGENTS.md).
+> Every feature has a driving path through speech, wheel/rotary keys, navigation and spoken feedback. The UX
+> restrictions below decide *how* a feature works while driving, never *whether* it does. The parked-only locks
+> this section still describes (hidden tab bar and Wingman, Diagnostics, the key inspector, RECORD_AUDIO asked only
+> while parked) are known violations tracked in HOLOC-94, not a pattern to copy.
+
 Agent Pad is never torn down for driving. `CarHost` (the only `android.car.*` file) hands the UX restrictions to
 `MainActivity` as a plain `HostUx`; `PadModes.of` turns that into PARKED or DRIVING and a car host that is not
 provably parked (or not connected yet) is DRIVING. Driving shows only the pad: tabs hidden, Diagnostics unreachable,

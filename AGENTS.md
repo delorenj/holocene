@@ -139,6 +139,22 @@ dispatch-only caller. They never deploy the web app or API. Web/API deploys are
 the main push above (`deploy-web.yml`), with `mise run deploy:web-api`,
 `deploy:api` and `deploy:web` for the by-hand cases.
 
+## Holocene Auto: nothing is parked-only
+
+Core requirement (Jarad, 2026-12-07; pillar `nothing-parked-only` in `PILLARS.md`): **nothing in
+Holocene Auto is locked behind a "parked-only" restriction.** For every feature there is a strategy of
+speech, navigation, steering-wheel buttons, rotary keys and spoken feedback that lets the driver use it
+safely while driving. This applies to the native app and to the Agent Pad and Wingman pages it hosts.
+
+- Honour the car's UX restrictions by replacing the restricted modality, not by removing the feature:
+  text becomes speech, typing becomes voice, a dialog becomes a spoken flow, a tap becomes a wheel key.
+- A new feature, tab, setting or control is not done until it has a driving path, and its tests and
+  evidence show that path in `PadMode.DRIVING` (Honda simulator with a Play-trusted install).
+- Never write `if (driving) hide/skip/return` for a feature without the driving counterpart in the same
+  change. Reviews reject a parked-only gate as a spec failure.
+- Existing parked-only locks (Wingman tab and tab bar, Diagnostics, the RECORD_AUDIO prompt, page
+  controls hidden in driving) are tracked in HOLOC-94.
+
 ## Repo hygiene
 
 The working tree may contain user or runtime changes unrelated to the current
