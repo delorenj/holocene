@@ -101,7 +101,12 @@ public class ReviewBoundaryProbe {
     }
     put(v.getArbiter(),"current",u);v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
     v.play(u);check(engine.spoken.size()==1,"first part not played");
-    android.os.SystemClock.now=11000;handler.delayed.get(0).run();
+    // The cut is proportional to the first part (HOLOC-95 N2): one millisecond before it the engine is still left to finish.
+    long budget=SpeechTail.INSTANCE.speechMaxMs(((SpeechPart.Say)parts.get(0)).getText().length(),SpeechTail.SPEECH_CAP_MS);
+    check(((SpeechPart.Say)parts.get(0)).getText().length()>100,"probe chunk too short to prove the flat 10 s cut");
+    android.os.SystemClock.now=11500;handler.delayed.get(0).run();check(!engine.stopped,"a long readback chunk was cut at the old flat 10 s (N2)");
+    android.os.SystemClock.now=1000+budget-1;handler.delayed.get(handler.delayed.size()-1).run();check(!engine.stopped,"cut before its proportional budget: "+budget);
+    android.os.SystemClock.now=1000+budget;handler.delayed.get(handler.delayed.size()-1).run();
     check(engine.stopped,"hard watchdog did not stop slow engine");check(engine.spoken.size()==1,"advanced over unconfirmed remainder");
     if(privateReadback)check(phases.equals(List.of("incomplete")),"unsupported completion: "+phases);
     check(v.getArbiter().getCurrent()!=u,"incomplete readback never ended failure");
@@ -340,7 +345,11 @@ public class ReviewBoundaryProbe {
       DriveResult cancel=c.onCommand(Keys.ESCAPE,t+1500);invoke(a,"perform",new Class[]{DriveResult.class},cancel);check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"mapped Cancel unavailable");
       for(int key:Keys.INSTANCE.getPROTECTED())check(!c.onCommand(key,t+2000).getConsumed(),"reserved swallowed");check(!c.onCommand(300,t+2200).getConsumed(),"unmapped swallowed");
     }
-    invoke(a,"executeAction",new Class[]{String.class},"reset-confirm");check(c.getMapping().equals(KeyMapping.Companion.getDEFAULT())&&stored.get("mapping").equals(KeyMapping.Companion.getDEFAULT().serialize()),"reset did not use operation-complete persistence");
+    invoke(a,"executeAction",new Class[]{String.class},"reset");check(((SpokenActions)get(a,"spokenActions")).getOpen(),"reset confirmation submenu not open");
+    invoke(a,"executeAction",new Class[]{String.class},"reset-confirm");
+    check(c.getMapping().equals(KeyMapping.Companion.getDEFAULT())&&settings.getMapping().equals(KeyMapping.Companion.getDEFAULT()),"reset did not restore operation-complete defaults");
+    check(!stored.containsKey("mapping"),"reset persisted a snapshot of today's defaults instead of removing the stored mapping (QR-3)");
+    check(!((SpokenActions)get(a,"spokenActions")).getOpen()&&!c.getNavigating(),"reset-confirm left the Diagnostics submenu open (R6)");
     System.out.println("PASS R2-S1 actual Activity remove/Learn/text-save/reset and preferences: retain entry/selection/Confirm/Cancel, prevent overwrites/MENU-only maps, real key/session controls remain operable with reserved/unmapped PASS");
   }
   static MainActivity pauseActivity(SpeechHost v,AgentPadHost p)throws Exception {
@@ -396,5 +405,109 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS R2-S3 FULL compiled Activity pause/result/resume: original dialog grant/deny+retry; cancelled/replaced/background consent ignored; arming/unowned pending discard; live native handoff exact bytes/summary once and closed resources; page Stop retained; no restart/redelivery/re-prompt");
   }
 
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();}
+  static void feedbackWith(DriveFeedback f,SpeechHost v,android.speech.tts.TextToSpeech engine,android.os.Handler handler)throws Exception {
+    put(f,"main",handler);put(f,"tts",engine);put(f,"ready",true);put(f,"queued",new ArrayList<>());put(f,"callbacks",new HashMap<>());put(f,"strictCallbacks",new HashSet<>());put(f,"unfocused",new HashSet<>());
+    put(f,"focus",alloc(android.media.AudioFocusRequest.class));put(f,"audio",new android.media.AudioManager());put(v,"feedback",f);
+  }
+  /** HOLOC-95 N1: a short heard cue whose end callback is lost (the permission window churn) is never followed by "Readback incomplete". */
+  static void shortCueEndLost()throws Exception {
+    SpeechHost v=voice();DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);
+    android.os.Handler handler=new android.os.Handler();android.speech.tts.TextToSpeech engine=new android.speech.tts.TextToSpeech();engine.speaking=false;
+    feedbackWith(f,v,engine,handler);
+    Utterance u=new Utterance("cue:denied",SpeechKind.CUE,List.of(new SpeechPart.Say(MicrophoneAccess.BLOCKED)),null,0,null,Long.MAX_VALUE,false,0,null,null,false);
+    put(v.getArbiter(),"current",u);v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
+    v.play(u);android.os.SystemClock.now=1000+SpeechTail.SPEECH_CHECK_MS;handler.delayed.get(0).run();
+    Utterance now=v.getArbiter().getCurrent();
+    check(now!=u,"short cue never ended");
+    check(now==null||!text(now).contains("Readback incomplete"),"heard short cue reported as incomplete readback (N1)");
+    check(v.getArbiter().getQueued().stream().noneMatch(q->text(q).contains("Readback incomplete")),"incomplete cue queued for a short cue (N1)");
+    System.out.println("PASS actual SpeechHost -> DriveFeedback: a short non-private cue whose end callback is lost ends quietly, no false Readback incomplete");
+  }
+  static long grantCues(SpeechHost v){
+    long n=0;Utterance c=v.getArbiter().getCurrent();if(c!=null&&text(c).equals(DriveSpeech.MIC_GRANTED_RETRY))n++;
+    for(Utterance q:v.getArbiter().getQueued())if(text(q).equals(DriveSpeech.MIC_GRANTED_RETRY))n++;return n;
+  }
+  /** HOLOC-95 SR-1: the grant cue is heard once whether the native result or the page event (or both) reports it. */
+  static void grantCueOnce()throws Exception {
+    List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);
+    invoke(b,"beginCapture",new Class[]{String.class,String.class},"sr1:a","Alpha");check(a.requests==1,"permission not dispatched");
+    invoke(a,"onPause",new Class[]{});a.permission=0;a.onRequestPermissionsResult(3,new String[]{"android.permission.RECORD_AUDIO"},new int[]{0});invoke(a,"onResume",new Class[]{});
+    check(grantCues(v)==1,"native grant cue not said exactly once: "+grantCues(v));
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
+    check(grantCues(v)==1,"grant cue spoken twice, native then the page event (SR-1): "+grantCues(v));
+    // The page event alone (no native cue before it) is still said once: the grant stays audible on either route.
+    List<Utterance> heard2=new ArrayList<>();SpeechHost v2=observedVoice(heard2,new ArrayList<>());AgentPadHost p2=readyPad(v2);MainActivity a2=pauseActivity(v2,p2);
+    invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
+    check(grantCues(v2)==1,"page-only grant cue lost: "+grantCues(v2));
+    // The native flag is consumed by exactly one page event, so a later grant is never swallowed by a stale flag.
+    check(Boolean.FALSE.equals(get(p,"grantCueSpoken"))&&Boolean.FALSE.equals(get(p2,"grantCueSpoken")),"grant flag left set after its page event");
+    System.out.println("PASS compiled Activity grant: native + page event speak the grant cue once; page-only route still audible");
+  }
+  /** HOLOC-95 QR-5: only the live WebView's page start ends the live attempt. */
+  static void pageStartedGuard()throws Exception {
+    SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);a.permission=0;
+    invoke(b,"beginCapture",new Class[]{String.class,String.class},"qr5:a","Alpha");
+    check("qr5:a".equals(get(p,"captureAttempt")),"attempt not owned");
+    invoke(p,"pageStarted",new Class[]{android.webkit.WebView.class},new android.webkit.WebView());
+    check("qr5:a".equals(get(p,"captureAttempt")),"a stale or foreign WebView's page start cancelled the live attempt (QR-5)");
+    invoke(p,"pageStarted",new Class[]{android.webkit.WebView.class},(android.webkit.WebView)get(p,"web"));
+    check(get(p,"captureAttempt")==null,"the live WebView's page start did not end its attempt");
+    System.out.println("PASS actual AgentPadHost.pageStarted: only the live WebView ends the live attempt");
+  }
+  /** HOLOC-95 SR-3: an already-incomplete stored mapping loads as the defaults and is dropped from storage. */
+  static void incompleteStoredMapping()throws Exception {
+    MainActivity a=(MainActivity)alloc(MainActivity.class);Map<String,String> stored=new HashMap<>();
+    DriveSettings settings=preferences(a,stored);
+    stored.put("mapping","MEDIA_NEXT=SELECT_NEXT;ENTER=TOGGLE_RECORD");
+    KeyMapping.Companion.Loaded loaded=settings.loadMapping();
+    check(loaded.getRepaired()&&loaded.getMapping().equals(KeyMapping.Companion.getDEFAULT()),"incomplete stored mapping loaded unvalidated (SR-3)");
+    check(!stored.containsKey("mapping"),"incomplete mapping left in storage");
+    stored.put("mapping",KeyMapping.Companion.getDEFAULT().bind(Keys.F7,DriveAction.TOGGLE_RECORD,false).serialize());
+    KeyMapping.Companion.Loaded fine=settings.loadMapping();
+    check(!fine.getRepaired()&&stored.containsKey("mapping"),"a complete custom mapping was repaired");
+    System.out.println("PASS actual DriveSettings.loadMapping: incomplete stored mapping repaired to defaults and dropped; complete custom mapping kept");
+  }
+  /** HOLOC-95 F-Q5: Cancel on an idle Wingman tab goes back to the radio; an open page menu, or an old page that never reports, keeps it ours. */
+  static void wingmanIdleCancel()throws Exception {
+    SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);preferences(a,new HashMap<>());put(a,"tab",PadTab.WINGMAN);put(a,"showingPad",true);
+    DriveControls c=(DriveControls)get(a,"controls");
+    invoke(a,"recomputeNavigation",new Class[]{});check(c.getNavigating()&&!c.getCancelIdle(),"a page that never reports must keep Cancel (older pad build)");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));
+    check(c.getNavigating()&&c.getCancelIdle(),"idle Wingman did not hand Cancel back");
+    c.setActive(true);check(!c.onCommand(Keys.MEDIA_STOP,60000).getConsumed(),"idle Wingman swallowed the radio's Stop");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","open"));
+    check(c.getNavigating()&&!c.getCancelIdle(),"an open Wingman menu lost Cancel");c.setActive(true);
+    check(c.onCommand(Keys.MEDIA_STOP,61000).getAction()==DriveAction.CANCEL,"open Wingman menu no longer cancels");
+    System.out.println("PASS compiled Activity Wingman: idle Cancel returns to the radio, open menu keeps Cancel, a page that never reports keeps the old routing");
+  }
+  /** HOLOC-95 F-Q3: the page is told whether the host spoke the capture state, so only one owner says it. */
+  static void focusStateOwner()throws Exception {
+    List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);
+    invoke(p,"focusCaptureState",new Class[]{String.class},"Focus saved.");
+    check(scripts(p).stream().anyMatch(x->x.contains("__hnFocusCaptureState(")&&x.endsWith(",true)")),"page not told the host spoke: "+scripts(p));
+    check(heard.size()+v.getArbiter().getQueued().size()>=1,"host did not speak the capture state");
+    put(p,"visible",false);
+    invoke(p,"focusCaptureState",new Class[]{String.class},"Focus hidden.");
+    check(scripts(p).stream().anyMatch(x->x.contains("Focus hidden.")&&x.endsWith(",false)")),"page not left to speak when the host stayed silent");
+    System.out.println("PASS actual AgentPadHost.focusCaptureState: the page is told whether the host spoke, one owner says each capture state");
+  }
+
+  /** HOLOC-95 F-Q7: a held Cancel with nothing open says so; spoken key inspection names a key once, not on every auto-repeat. */
+  static void idleCancelAndInspection()throws Exception {
+    List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);
+    preferences(a,new HashMap<>());put(a,"carHost",alloc(CarHost.class));put(a,"hostUx",HostUx.Companion.getUNKNOWN());
+    android.os.SystemClock.now=90000;
+    invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,null,Refusal.NOT_RECORDING));
+    check(heard.size()==1&&text(heard.get(0)).equals("Nothing to cancel."),"held Cancel with nothing open was silent: "+heard.size());
+    v.getArbiter().reset();heard.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;
+    put(a,"inspectingKeys",true);
+    invoke(a,"inspectKey",new Class[]{int.class,int.class,String.class,int.class},Keys.MEDIA_NEXT,android.view.KeyEvent.ACTION_DOWN,"activity",0);
+    check(heard.size()==1&&text(heard.get(0)).contains("MEDIA_NEXT"),"first press of an inspected key not spoken: "+heard.size());
+    v.getArbiter().reset();heard.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;
+    for(int repeat=1;repeat<=5;repeat++)invoke(a,"inspectKey",new Class[]{int.class,int.class,String.class,int.class},Keys.MEDIA_NEXT,android.view.KeyEvent.ACTION_DOWN,"activity",repeat);
+    check(heard.isEmpty()&&v.getArbiter().getQueued().isEmpty(),"key auto-repeats were each read out (F-Q7)");
+    System.out.println("PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats");
+  }
+
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
 }

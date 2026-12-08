@@ -101,9 +101,10 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         // The arming prompt plays under the recording's own exclusive focus (taken in arm()); everything else asks for
         // its own transient focus, and is not said at all when that is refused (a call, the car's assistant listening).
         val own = u.kind != SpeechKind.ARMING || !recordingFocus.held
-        // Only ARMING may deliberately fall back when the engine cannot confirm completion:
-        // the existing readiness contract must not strand capture. All readbacks require Done.
-        val confirmed = u.kind != SpeechKind.ARMING
+        // Only ARMING may deliberately fall back when the engine cannot confirm completion: the existing readiness
+        // contract must not strand capture. Every private or multi-part readback requires Done; a short cue does not
+        // (SpeechTail.confirmedCompletion), so a lost end callback never turns a heard cue into "Readback incomplete".
+        val confirmed = SpeechTail.confirmedCompletion(u.kind == SpeechKind.ARMING, u.privateReadback, u.parts.count { it is SpeechPart.Say })
         val next: (Boolean) -> Unit = { ok ->
             main.post {
                 if (token == step && arbiter.current?.id == u.id) {

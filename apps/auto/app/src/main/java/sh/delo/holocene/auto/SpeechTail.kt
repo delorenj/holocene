@@ -67,22 +67,46 @@ object SpeechTail {
     /** Then look again this often while the engine still speaks. */
     const val SPEECH_RECHECK_MS = 250L
     /**
-     * A phrase still being spoken after this long is cut (nothing the app says is that long; the engine is stuck). Under
-     * the 15 s arming watchdog, so a prompt whose end was lost still reaches the open mic instead of being disarmed.
+     * The floor of the "stuck engine" budget: a short phrase still being spoken after this long is cut (the engine is
+     * stuck). Under the 15 s arming watchdog, so a prompt whose end was lost still reaches the open mic instead of
+     * being disarmed. Longer phrases get a budget proportional to their length ([speechMaxMs]): the Honda sim speaks
+     * a 160-190 character readback in over 10 s, and a flat 10 s cut it mid-sentence and then reported it incomplete.
      */
     const val SPEECH_MAX_MS = 10_000L
+    /** Slack on top of the per-character allowance: engine start, the focus handover and a slow first word. */
+    const val SPEECH_SLACK_MS = 4_000L
+    /** About 10 characters a second: slower than the stock voice, so only a stuck engine ever reaches the cut. */
+    const val SPEECH_MS_PER_CHAR = 100L
+    /** No readback chunk may hold the queue longer than this, however long its text (UiReadback chunks are 160). */
+    const val SPEECH_CAP_MS = 30_000L
+    /** An arming prompt plays under the recording's focus and must stay below SpeechHost.ARM_MAX_MS (15 s). */
+    const val ARMING_SPEECH_CAP_MS = 14_000L
+
+    /** How long a phrase of [chars] characters may take before an engine that still speaks counts as stuck. */
+    fun speechMaxMs(chars: Int, cap: Long = SPEECH_CAP_MS): Long =
+        (SPEECH_SLACK_MS + chars.coerceAtLeast(0) * SPEECH_MS_PER_CHAR).coerceIn(SPEECH_MAX_MS, maxOf(SPEECH_MAX_MS, cap))
+
+    /**
+     * Whether the end of a spoken part must be confirmed by the engine ("Readback incomplete" when it is not).
+     * Only a readback is held to that: a private one, or a long one split into several parts. A short cue (a grant or
+     * denial, "Cancelled.", a selection) was heard whether or not the engine's end callback survived the system
+     * permission window churn, and must never be followed by a false "Readback incomplete" (HOLOC-95 N1). The arming
+     * prompt keeps its deliberate readiness fallback.
+     */
+    fun confirmedCompletion(arming: Boolean, privateReadback: Boolean, spokenParts: Int): Boolean =
+        !arming && (privateReadback || spokenParts > 1)
 
     enum class Guard { WAIT, DONE, CUT }
 
     /**
      * A phrase whose end the TTS engine did not report. A silent or broken engine must never hold the queue (or a mic
      * start) hostage: DONE. One that is still speaking must never have the next sound started over it: WAIT, and past
-     * [SPEECH_MAX_MS] CUT it (stop the engine first, then go on). The old rule moved on after 4 s whatever the engine
-     * did; on the sim a 4.45 s echo ("Holocene heard: Driving timing test, check the date with a") outlived it.
+     * [maxMs] (see [speechMaxMs]) CUT it (stop the engine first, then go on). The old rule moved on after 4 s whatever the
+     * engine did; on the sim a 4.45 s echo ("Holocene heard: Driving timing test, check the date with a") outlived it.
      */
-    fun speechGuard(elapsedMs: Long, speaking: Boolean): Guard = when {
+    fun speechGuard(elapsedMs: Long, speaking: Boolean, maxMs: Long = SPEECH_MAX_MS): Guard = when {
         !speaking -> Guard.DONE
-        elapsedMs >= SPEECH_MAX_MS -> Guard.CUT
+        elapsedMs >= maxMs -> Guard.CUT
         else -> Guard.WAIT
     }
 }

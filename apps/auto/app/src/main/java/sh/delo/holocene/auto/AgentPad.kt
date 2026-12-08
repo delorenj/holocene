@@ -172,6 +172,8 @@ class AgentPadHost(
     private data class ConsentPage(val request: MicrophoneConsent.Request, val page: WebView, val nonce: String)
     private var nativeConsentPage: ConsentPage? = null
     private var consentPaused = false
+    /** The grant cue was said natively for the attempt that is waiting for its page `ready` event (see [takeGrantCueSpoken]). */
+    private var grantCueSpoken = false
     private var deferredConsent: Pair<MicrophoneConsent.Request, Boolean>? = null
     private val cancelledAttempts = LinkedHashSet<String>()
     private var announcing = false
@@ -263,9 +265,12 @@ class AgentPadHost(
      * delivers nothing and the surface's typed fallback serves.
      */
     private fun focusCaptureState(message: String) {
-        js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)})")
+        // One owner speaks: when the host says this message natively, the page is told so and does not say its note again
+        // (HOLOC-95 F-Q3). A message the host does not speak (the capture is listening, or the page is hidden) is left to the page.
+        val hostSpeaks = !capture.active && visible
+        js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)},$hostSpeaks)")
         onPadEvent?.invoke(PadEvent(if (capture.active) "focus_recording" else "focus_idle"))
-        if (!capture.active && visible) speakUi(message)
+        if (hostSpeaks) speakUi(message)
     }
     private val capture = FocusCapture(activity.applicationContext, speech, ::focusCaptureState) { text ->
         onPadEvent?.invoke(PadEvent("focus_idle"))
@@ -340,6 +345,7 @@ class AgentPadHost(
         captureAttempt = null
         nativeConsentPage = null
         consentPaused = false
+        grantCueSpoken = false
         deferredConsent = null
         announcing = false
         state.reset()
@@ -371,6 +377,24 @@ class AgentPadHost(
         deferredConsent = null
         if (result != null) completeNativeConsent(result.first, result.second)
         consentPaused = false
+    }
+
+    /**
+     * A new page started loading in the live WebView: everything bound to the old page identity ends (its attempt, its
+     * consent claim, its private readbacks, its digest nonce). Only the WebView on screen counts: a stale or torn-down
+     * view's late callback must not cancel the live page's attempt (HOLOC-95 QR-5). Its own method so the boundary probe
+     * drives the real code.
+     */
+    private fun pageStarted(view: WebView) {
+        if (view !== web) return
+        captureAttempt?.let { cancelNativeAttempt(it) }
+        nativeConsentPage = null
+        digestFocused = false
+        speech.clearPrivate()
+        focusBridge.interrupt()
+        digestPageNonce = java.util.UUID.randomUUID().toString()
+        digestBridge.interrupt()
+        speech.stopSummary()
     }
 
     /** Only the exact dispatched consent request/page may survive a temporary permission overlay. */
@@ -418,9 +442,16 @@ class AgentPadHost(
         nativePermissionAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        if (granted) speakUi("Microphone granted. Ready; explicitly retry recording.")
+        if (granted) { grantCueSpoken = true; speakUi(DriveSpeech.MIC_GRANTED_RETRY) }
         startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
+
+    /**
+     * True once if the native grant cue was already said for the page's `ready / permission_granted_retry` event, so the
+     * activity speaks that cue exactly once (HOLOC-95 SR-1). False when the page route is the only one that spoke: then the
+     * activity says it, so the grant stays audible on either path.
+     */
+    fun takeGrantCueSpoken(): Boolean { val was = grantCueSpoken; grantCueSpoken = false; return was }
 
     fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
 
@@ -568,6 +599,7 @@ class AgentPadHost(
         }
         captureAttempt = attempt
         correlatedCapture = correlated
+        grantCueSpoken = false
         capture.cancel("recording")
         digestBridge.interrupt()
         speech.stopSummary()
@@ -584,6 +616,9 @@ class AgentPadHost(
             nativePermissionAttempt = attempt
             nativeConsentPage = ConsentPage(checkNotNull(microphoneConsent.pending), checkNotNull(web), digestPageNonce)
             activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_NATIVE_MIC)
+            // The system dialog is now the driver's to answer, not a start that went quiet: the page suspends its start
+            // watchdog (HOLOC-95 SR-2). Native still ends the attempt: a result, Cancel, teardown or a real background.
+            if (correlated) js("window.__hnCapturePermission&&window.__hnCapturePermission(${org.json.JSONObject.quote(attempt)},'pending')")
         }
     }
 
@@ -816,16 +851,7 @@ class AgentPadHost(
         }
         addJavascriptInterface(NativeBridge(), "HoloceneNative")
         webViewClient = object : WebViewClient() {
-            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                captureAttempt?.let { cancelNativeAttempt(it) }
-                nativeConsentPage = null
-                digestFocused = false
-                speech.clearPrivate()
-                focusBridge.interrupt()
-                digestPageNonce = java.util.UUID.randomUUID().toString()
-                digestBridge.interrupt()
-                speech.stopSummary()
-            }
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { pageStarted(view) }
             override fun onPageFinished(view: WebView, url: String?) { if (view === web) pushHost() }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
