@@ -29,9 +29,9 @@ class DriveSettings(context: Context) {
 
     var mapping: KeyMapping
         get() = KeyMapping.fromStored(prefs.getString("mapping", null))
-        set(v) { prefs.edit().putString("mapping", v.serialize()).apply() }
+        set(v) { require(v.operationComplete()) { "Mapping must retain menu entry, selection, Confirm and Cancel" }; prefs.edit().putString("mapping", v.serialize()).apply() }
 
-    fun resetMapping() { prefs.edit().remove("mapping").apply() }
+    fun resetMapping() { check(KeyMapping.DEFAULT.operationComplete()); prefs.edit().remove("mapping").apply() }
 }
 
 /**

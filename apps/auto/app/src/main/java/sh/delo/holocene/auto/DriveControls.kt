@@ -6,6 +6,7 @@ enum class DriveAction(val js: String) {
     SELECT_NEXT("select_next"),
     TOGGLE_RECORD("toggle_record"),
     CANCEL("cancel"),
+    MENU("menu"),
 }
 
 /** Android keycodes this feature cares about (plain ints so the logic stays JVM-testable). */
@@ -32,6 +33,7 @@ object Keys {
     const val MEDIA_PLAY = 126
     const val MEDIA_PAUSE = 127
     const val MEDIA_RECORD = 130
+    const val F2 = 132
     const val F7 = 137
     const val NUMPAD_ENTER = 160
     const val VOLUME_MUTE = 164
@@ -48,7 +50,7 @@ object Keys {
         "ENTER" to ENTER, "HEADSETHOOK" to HEADSETHOOK, "MEDIA_PLAY_PAUSE" to MEDIA_PLAY_PAUSE, "MEDIA_STOP" to MEDIA_STOP,
         "MEDIA_NEXT" to MEDIA_NEXT, "MEDIA_PREVIOUS" to MEDIA_PREVIOUS, "MEDIA_REWIND" to MEDIA_REWIND,
         "MEDIA_FAST_FORWARD" to MEDIA_FAST_FORWARD, "ESCAPE" to ESCAPE, "MEDIA_PLAY" to MEDIA_PLAY, "MEDIA_PAUSE" to MEDIA_PAUSE,
-        "MEDIA_RECORD" to MEDIA_RECORD, "F7" to F7, "NUMPAD_ENTER" to NUMPAD_ENTER, "NAVIGATE_PREVIOUS" to NAVIGATE_PREVIOUS,
+        "MEDIA_RECORD" to MEDIA_RECORD, "F2" to F2, "F7" to F7, "NUMPAD_ENTER" to NUMPAD_ENTER, "NAVIGATE_PREVIOUS" to NAVIGATE_PREVIOUS,
         "NAVIGATE_NEXT" to NAVIGATE_NEXT, "VOLUME_UP" to VOLUME_UP, "VOLUME_DOWN" to VOLUME_DOWN,
         "VOICE_ASSIST" to VOICE_ASSIST, "CALL" to CALL, "ENDCALL" to ENDCALL,
     )
@@ -74,6 +76,43 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
     private val long = longMap.toSortedMap()
 
     fun short(code: Int): DriveAction? = short[code]
+    /** Escape uses only an already mapped selection key. Prefer Previous; otherwise use Next.
+     * Explicit long bindings remain on release; with no explicit MENU, an extended hold opens navigation.
+     * Removing an entry really unmaps that key; updates with no reachable escape are refused by the host.
+     */
+    private fun escapeKeys(): Set<Int> {
+        val previous = short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_PREV }.keys
+        return previous.ifEmpty { short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_NEXT }.keys }
+    }
+    fun navigationHold(code: Int): Boolean = code in escapeKeys()
+    // A Next-only custom map keeps its original immediate short press. The two-second escape
+    // may follow that one selection; it never suppresses/steals an explicit long binding.
+    fun immediateEscape(code: Int): Boolean = navigationHold(code) && short[code] == DriveAction.SELECT_NEXT && long[code] == null
+    fun hold(code: Int): DriveAction? = long[code] ?: if (navigationHold(code) && !immediateEscape(code)) DriveAction.MENU else null
+    fun escapeHold(code: Int): Boolean = navigationHold(code) && long[code] != null && !explicitMenu()
+    private fun explicitMenu(): Boolean = short.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU } ||
+        long.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }
+    fun navigationReachable(): Boolean = explicitMenu() || escapeKeys().isNotEmpty()
+    /** Entry alone is insufficient: settings must remain operable and escapable without touch. */
+    fun operationComplete(): Boolean {
+        val actions = (short.filterKeys { it !in Keys.PROTECTED }.values + long.filterKeys { it !in Keys.PROTECTED }.values)
+        return navigationReachable() && actions.any { it == DriveAction.SELECT_PREV || it == DriveAction.SELECT_NEXT } &&
+            DriveAction.TOGGLE_RECORD in actions && DriveAction.CANCEL in actions
+    }
+    fun navigationGuidance(): String {
+        // Wheel-first: Honda intercepts F2. Prefer the already delivered Previous escape if present.
+        escapeKeys().sortedBy { when (it) { Keys.MEDIA_PREVIOUS -> 0; Keys.NAVIGATE_PREVIOUS -> 1; else -> 2 } }.firstOrNull { short[it] == DriveAction.SELECT_PREV && (hold(it) == DriveAction.MENU || escapeHold(it)) }?.let { code ->
+            return "Hold ${Keys.name(code)}${if (escapeHold(code)) " for two seconds" else ""} to open navigation."
+        }
+        short.entries.firstOrNull { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }?.let {
+            return "Press ${Keys.name(it.key)}${if (it.key == Keys.F2) " if delivered by the host" else ""} to open navigation."
+        }
+        long.entries.firstOrNull { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }?.let {
+            return "Hold ${Keys.name(it.key)} to open navigation."
+        }
+        val code = escapeKeys().firstOrNull() ?: return "No mapped navigation route. Restore defaults from Diagnostics."
+        return "Hold ${Keys.name(code)}${if (long[code] != null || immediateEscape(code)) " for two seconds" else ""} to open navigation."
+    }
     fun long(code: Int): DriveAction? = long[code]
     val shortEntries: Map<Int, DriveAction> get() = short
     val longEntries: Map<Int, DriveAction> get() = long
@@ -125,12 +164,15 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
                 Keys.NUMPAD_ENTER to DriveAction.TOGGLE_RECORD,
                 Keys.MEDIA_FAST_FORWARD to DriveAction.TOGGLE_RECORD,
                 // Stop is only swallowed while a note is being recorded.
+                Keys.F2 to DriveAction.MENU,
                 Keys.MEDIA_STOP to DriveAction.CANCEL,
                 Keys.ESCAPE to DriveAction.CANCEL,
             ),
             mapOf(
                 // The < > rocker is the only Android-visible wheel control on the Civic: hold > to record.
                 Keys.MEDIA_NEXT to DriveAction.TOGGLE_RECORD,
+                Keys.MEDIA_PREVIOUS to DriveAction.MENU,
+                Keys.NAVIGATE_PREVIOUS to DriveAction.MENU,
                 // Hold play/pause to throw the note away (a deliberate gesture; a tap just toggles).
                 Keys.MEDIA_PLAY_PAUSE to DriveAction.CANCEL,
                 Keys.HEADSETHOOK to DriveAction.CANCEL,
@@ -192,6 +234,8 @@ data class DriveResult(val consumed: Boolean, val action: DriveAction? = null, v
 class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     /** Pad is in the foreground on the Agent Pad tab with wheel control switched on. */
     var active = false
+    /** Menu confirmation must not arm the recorder; Cancel belongs to the app while a flow is open. */
+    var navigating = false
 
     /** Mirrors the page: a note is being captured. */
     var recording = false
@@ -200,6 +244,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     private class Press(val downAt: Long) {
         var done = false
+        var escapeDone = false
     }
 
     private val pressed = HashMap<Int, Press>()
@@ -214,8 +259,9 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     fun onPadEvent(type: String) {
         when (type) {
-            "recording" -> { recording = true; armingUntil = 0L }
-            "stopped", "cancelled", "failed", "refused", "silent" -> { recording = false; armingUntil = 0L }
+            "navigation" -> { armingUntil = 0L }
+            "recording", "focus_recording" -> { recording = true; armingUntil = 0L }
+            "stopped", "cancelled", "failed", "refused", "silent", "focus_idle", "ready" -> { recording = false; armingUntil = 0L }
         }
     }
 
@@ -229,18 +275,30 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     fun onKeyDown(code: Int, repeat: Int, now: Long): DriveResult {
         if (!active || code in Keys.PROTECTED) return DriveResult.PASS
         val short = mapping.short(code)
-        val long = mapping.long(code)
+        val long = mapping.hold(code)
         if (short == null && long == null) return DriveResult.PASS
+        if (repeat == 0 && mapping.navigationHold(code) && (short == DriveAction.SELECT_PREV || mapping.long(code) == null) && locked(now)) {
+            pressed[code] = Press(now).also { it.done = true }
+            return fire(short!!, now)
+        }
         if (repeat > 0) {
             val p = pressed[code] ?: return DriveResult.PASS // a repeat of a key we never took: not ours
-            if (long != null && !p.done && now - p.downAt >= LONG_MS) {
+            if (mapping.immediateEscape(code) && !p.escapeDone && now - p.downAt >= NAVIGATION_ESCAPE_MS) {
+                p.escapeDone = true
+                return fire(DriveAction.MENU, now)
+            }
+            if (mapping.escapeHold(code) && !p.done && now - p.downAt >= NAVIGATION_ESCAPE_MS) {
+                p.done = true
+                return fire(DriveAction.MENU, now)
+            }
+            if (long != null && !mapping.escapeHold(code) && !p.done && now - p.downAt >= LONG_MS) {
                 p.done = true
                 return fire(long, now)
             }
             return DriveResult.SWALLOW
         }
         // Stop-type keys belong to the radio unless a note is actually being recorded.
-        if (long == null && short == DriveAction.CANCEL && !recording) return DriveResult.PASS
+        if (long == null && short == DriveAction.CANCEL && !locked(now) && !navigating) return DriveResult.PASS
         val p = Press(now)
         pressed[code] = p
         if (long != null) return DriveResult.SWALLOW // short vs hold is decided on release
@@ -250,12 +308,14 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     fun onKeyUp(code: Int, now: Long): DriveResult {
         val p = pressed.remove(code) ?: return DriveResult.PASS
+        if (mapping.immediateEscape(code) && !p.escapeDone && now - p.downAt >= NAVIGATION_ESCAPE_MS) return fire(DriveAction.MENU, now)
         if (p.done) return DriveResult.SWALLOW
-        val long = mapping.long(code)
+        val long = mapping.hold(code)
         // No repeat ever arrived, so only arrival time says "held". That clock includes head-unit lag (a tap whose UP
         // showed up 700 ms late was read as a hold and toggled the mic), so a release-only hold needs a long margin;
         // a real hold produces repeat events and fires from onKeyDown at LONG_MS.
-        val action = if (long != null && now - p.downAt >= LONG_UP_ONLY_MS) long else mapping.short(code)
+        val action = if (mapping.escapeHold(code) && now - p.downAt >= NAVIGATION_ESCAPE_MS) DriveAction.MENU
+            else if (long != null && now - p.downAt >= LONG_UP_ONLY_MS) long else mapping.short(code)
         return if (action == null) DriveResult.SWALLOW else fire(action, now)
     }
 
@@ -289,18 +349,20 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
             arming(now) -> DriveResult(true, refusal = Refusal.DEBOUNCED)
             else -> {
                 lastToggleAt = now
-                if (!recording) armingUntil = now + ARMING_MAX_MS
+                if (!recording && !navigating) armingUntil = now + ARMING_MAX_MS
                 DriveResult(true, action)
             }
         }
+        DriveAction.MENU -> if (locked(now)) DriveResult(true, refusal = Refusal.RECORDING_LOCKED)
+            else DriveResult(true, action)
         DriveAction.CANCEL -> when {
-            !recording -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
-            now - lastToggleAt < TOGGLE_DEBOUNCE_MS -> DriveResult(true, refusal = Refusal.DEBOUNCED)
+            !locked(now) && !navigating -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
             else -> { lastToggleAt = now; DriveResult(true, action) }
         }
     }
 
     companion object {
+        const val NAVIGATION_ESCAPE_MS = 2000L
         const val LONG_MS = 600L
         const val LONG_UP_ONLY_MS = 1100L
         const val SELECT_DEBOUNCE_MS = 150L
@@ -322,15 +384,25 @@ object DriveSpeech {
     /** Spoken for the event itself. Recording start is announced before the mic opens (see [recordingStart]). */
     fun forEvent(e: PadEvent): String? = when (e.type) {
         "selected" -> e.name.ifBlank { null }
-        // The instant ack was said at "stopped"; a send that only went through on a later retry is news of its own.
-        "sent" -> if (e.reason == "retry") "Sent to ${e.name}".trim() else null
+        // Acceptance is announced only after upload succeeds, including a later retry.
+        "sent" -> "Sent to ${e.name}".trim()
         "queued" -> "Not sent. Saved, will retry."
         "rejected" -> if (e.name.isBlank()) "Not sent. The agent can't be reached." else "Not sent. ${e.name} can't be reached."
         "silent" -> "Nothing heard, not sent."
+        "capture_advisory" -> "Microphone levels report silence. Sending for server validation, not yet accepted."
         "cancelled" -> "Cancelled."
-        // The instant ack (no server): said the moment the note ends, so the driver knows it went.
-        "stopped" -> if (e.reason == "auto") "Recording stopped. ${ack(e.name)}" else ack(e.name)
-        "failed" -> if (e.reason.startsWith("permission")) "Microphone permission needed. Open Holocene Auto when parked." else "Microphone unavailable."
+        // Stop is not successful delivery; silence/refusal can still be the outcome.
+        "stopped" -> "Recording stopped. Checking audio before sending."
+        "ready" -> "Microphone granted. Ready; explicitly retry recording."
+        "sound" -> when (e.reason) {
+            "native_ready" -> "Native reply sound is ready. Browser audio unlock is not required."
+            "unlocked" -> "Reply sound unlocked."
+            "already_ready" -> "Reply sound is already ready."
+            "held" -> "Reply sound is held during a call. Retry after the call."
+            "busy" -> "Reply sound is busy. Retry after recording or playback finishes."
+            else -> "Reply sound is still locked. Use Enable reply sound and confirm again."
+        }
+        "failed" -> if (e.reason.startsWith("permission")) "Microphone not granted. Use the microphone access action and retry. Nothing recorded." else "Microphone unavailable. Nothing recorded."
         "refused" -> when (e.reason) {
             "recording" -> "Recording. Stop first."
             "no_agent" -> "Pick an agent first."

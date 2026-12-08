@@ -49,7 +49,7 @@ class AgentPadPolicyTest {
 
     @Test fun hostJsonCarriesLayoutAndRestrictions() {
         assertEquals(
-            "{\"driving\":false,\"noVideo\":false,\"noText\":false,\"maxLabel\":0,\"maxItems\":0,\"mask\":0}",
+            "{\"driving\":false,\"noVideo\":false,\"noText\":false,\"maxLabel\":0,\"maxItems\":0,\"mask\":0,\"noKeyboard\":false,\"noSetup\":false}",
             AgentPadPolicy.hostJson(PadMode.PARKED, HostUx.PARKED),
         )
         val json = AgentPadPolicy.hostJson(PadMode.DRIVING, HostUx(true, HostUx.FULLY_RESTRICTED, 120, 6, 3))

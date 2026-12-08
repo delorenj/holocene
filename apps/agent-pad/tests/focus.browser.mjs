@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve, extname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright-core')
-const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.PAD_TEST_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const server = createServer(async (req, res) => {
   try {
     const path = resolve(dist, '.' + new URL(req.url, 'http://fixture').pathname.replace(/^\/$/, '/index.html'))
@@ -40,13 +40,16 @@ await page.addInitScript(roster => {
   const interval = window.setInterval
   window.setInterval = (fn, ms, ...rest) => { if (ms === 60000) window.__refreshDigest = fn; return interval(fn, ms, ...rest) }
   window.HoloceneNative = {
+      hostState: () => JSON.stringify({ driving: false, noText: false, noVideo: false, noKeyboard: false, noSetup: false }),
     selectDigest: (...args) => window.__calls.push(['select', ...args]),
     refreshDigest: (...args) => window.__calls.push(['refresh', ...args]),
     playSummary: (...args) => window.__calls.push(['summary', ...args]),
     clearDigest: (...args) => window.__calls.push(['clear', ...args]),
     interruptSummary: (...args) => window.__calls.push(['interrupt', ...args]),
-    startFor: name => window.__calls.push(['record', name]),
-    stop: () => window.__calls.push(['stop']),
+    captureVersion: () => 2,
+    beginCapture: (id, name) => { window.__attempt = id; window.__calls.push(['record', name]) },
+    cancelCapture: id => window.__hnCaptureCancelled(id),
+    stopCapture: () => window.__calls.push(['stop']),
     padEvent: event => window.__calls.push(['event', JSON.parse(event)]),
   }
 }, roster)
@@ -134,10 +137,10 @@ try {
   assert.equal(await count('summary'), prior, 'late digest cannot speak during mic startup')
   assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c[0] === 'record')), [['record', 'ALPHA']])
   assert.equal(await page.locator('.back').isDisabled(), true)
-  await page.evaluate(() => window.__hnStarted(true, '')); await page.waitForFunction(() => document.querySelector('.rec')?.textContent.includes('Stop'))
+  await page.evaluate(() => window.__hnCaptureStarted(window.__attempt, true, '')); await page.waitForFunction(() => document.querySelector('.rec')?.textContent.includes('Stop'))
   await page.evaluate(() => window.__hnControl({ action: 'select_next' }))
   assert.equal(await page.locator('.focus-head strong').innerText(), 'ALPHA')
-  await page.evaluate(() => window.__hnStopped('', 'audio/ogg'))
+  await page.evaluate(() => window.__hnCaptureStopped(window.__attempt, '', 'audio/ogg'))
   await page.waitForFunction(() => !document.querySelector('.rec')?.textContent.includes('Stop'))
   assert.deepEqual(uploads, [], 'empty fixture never sends or makes a fake reply')
   assert.deepEqual(errors, [])

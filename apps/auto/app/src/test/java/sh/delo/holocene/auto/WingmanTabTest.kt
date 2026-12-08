@@ -17,9 +17,9 @@ class WingmanTabTest {
         }
     }
 
-    @Test fun diagnosticsStaysParkedOnly() {
+    @Test fun diagnosticsHasANonvisualDrivingStrategy() {
         assertTrue(PadTabs.allowed(PadTab.DIAGNOSTICS, PadMode.PARKED))
-        assertFalse(PadTabs.allowed(PadTab.DIAGNOSTICS, PadMode.DRIVING))
+        assertTrue(PadTabs.allowed(PadTab.DIAGNOSTICS, PadMode.DRIVING))
     }
 
     @Test fun tabBarIsHiddenWhileDriving() {

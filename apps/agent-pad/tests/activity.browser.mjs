@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright-core')
-const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.PAD_TEST_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const server = createServer(async (req, res) => {
   try {
     const path = resolve(dist, `.${new URL(req.url, 'http://localhost').pathname === '/' ? '/index.html' : req.url}`)
@@ -142,7 +142,7 @@ try {
   await page.evaluate(() => window.__hnHost({ driving: true, noVideo: true, noText: false, maxItems: 0, maxLabel: 0 }))
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.status')).display !== 'none')
   console.log('PASS driving status visible without NO_TEXT, hidden with NO_TEXT, restored when cleared')
-  assert.deepEqual(await cues(), Array.from({ length: 3 }, () => ({ animation: 'thinking-pulse', label: 'Thinking', visible: true })))
+  assert.deepEqual(await cues(), Array.from({ length: 3 }, () => ({ animation: 'none', label: 'Thinking', visible: true })))
   // Exercise the real cascade without playing audio or beginning a recording.
   const otherAnimations = await page.evaluate(() => {
     const tile = document.querySelector('.tile'); tile.classList.add('speaking')
@@ -153,11 +153,11 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.ok((await cues()).every((cue) => cue.animation === 'none' && cue.label === 'Thinking' && cue.visible))
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  console.log('PASS all 3 driving thinking cues pulse; reply/record remain still; reduced-motion labels remain static')
+  console.log('PASS NO_VIDEO keeps all 3 driving thinking cues and reply/record static; reduced-motion labels remain static')
 
   working = ['a08', 'a10']; await refresh(); await status('2 thinking')
   assert.equal(await page.locator('.tile.thinking').count(), 2)
-  assert.ok((await cues()).every((cue) => cue.animation === 'thinking-pulse'))
+  assert.ok((await cues()).every((cue) => cue.animation === 'none'))
   working = []; await refresh(); await status('0 thinking')
   assert.equal(await page.locator('.thinking-label').count(), 0, 'all settled removes all thinking cues')
   working = agents.slice(0, 7).map((a) => a.id); await refresh()

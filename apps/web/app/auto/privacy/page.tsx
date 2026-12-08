@@ -38,7 +38,7 @@ export default function PrivacyPage() {
             keeps a Diagnostics screen for microphone and speech pipeline
             verification. While the vehicle is moving, Agent Pad switches to an
             eyes-free driving mode controlled by steering-wheel buttons and spoken
-            feedback; Diagnostics is available only while parked. This policy does
+            feedback; Diagnostics replaces its visual controls with spoken navigation under driving restrictions. This policy does
             not cover third-party speech providers.
           </p>
         </section>
@@ -129,7 +129,7 @@ export default function PrivacyPage() {
             speech-recognition transcript text and text-to-speech acknowledgement
             text. Spoken words and transcripts may contain personal information.
             The one exception is the steering-wheel key inspector in
-            Diagnostics, available only while the car is parked: it records
+            Diagnostics: it records
             which keys and rotary or media-session inputs the app receives
             (key codes, names, timing and the input device name; never audio or
             text) in a small log file in the app&apos;s private storage and

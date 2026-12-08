@@ -28,6 +28,9 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     private var streamStarted = false
     /** Which arm() is the live one: a delayed mic open or watchdog from an earlier one does nothing. */
     private var armSeq = 0
+    private val privateAdmission = PrivateAdmission()
+    private var admissionSeq = 0
+    var onPrivatePhase: ((String, String) -> Unit)? = null
     /** The emulator's host audio path adds latency its HAL does not report (SpeechTail.micSettleMs). */
     private val emulator = Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"
 
@@ -42,6 +45,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     private val recordingFocus = RecordingFocus(context, main)
 
     init {
+        arbiter.privateAllowed = { privateAdmission.allows(System.currentTimeMillis()) }
         player.onPhase = { id, phase, detail -> onClip(id, phase, detail) }
         // A call (or the car's own assistant) took the focus a phrase was spoken under: that utterance ends now, through
         // the queue, instead of talking over it. A heard echo comes back once if the focus returns within
@@ -89,15 +93,32 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
 
     private fun runParts(u: Utterance, token: Int, i: Int) {
         if (token != step || arbiter.current?.id != u.id) return
-        if (i >= u.parts.size) { arbiter.finished(u.id); return }
+        if (u.privateReadback && !arbiter.privateAllowed()) { arbiter.privacyChanged(); return }
+        if (i >= u.parts.size) {
+            if (u.privateReadback) onPrivatePhase?.invoke(u.id, "ended")
+            arbiter.finished(u.id); return
+        }
         // The arming prompt plays under the recording's own exclusive focus (taken in arm()); everything else asks for
         // its own transient focus, and is not said at all when that is refused (a call, the car's assistant listening).
         val own = u.kind != SpeechKind.ARMING || !recordingFocus.held
+        // Only ARMING may deliberately fall back when the engine cannot confirm completion:
+        // the existing readiness contract must not strand capture. All readbacks require Done.
+        val confirmed = u.kind != SpeechKind.ARMING
         val next: (Boolean) -> Unit = { ok ->
-            main.post { if (ok) runParts(u, token, i + 1) else if (token == step && arbiter.current?.id == u.id) arbiter.finished(u.id, "error:focus_denied") }
+            main.post {
+                if (token == step && arbiter.current?.id == u.id) {
+                    if (ok) runParts(u, token, i + 1)
+                    else {
+                        if (u.privateReadback) onPrivatePhase?.invoke(u.id, "incomplete")
+                        arbiter.finished(u.id, if (confirmed) "error:readback_incomplete" else "error:focus_denied")
+                        if (confirmed && !u.id.startsWith("incomplete:") && (!u.privateReadback || arbiter.privateAllowed())) cue("incomplete:${u.id}", SpeechKind.CUE,
+                            listOf(SpeechPart.Say("Readback incomplete. Retry to hear it again.")), 5000L, deferrable = false)
+                    }
+                }
+            }
         }
         when (val p = u.parts[i]) {
-            is SpeechPart.Say -> feedback.say(p.text, own, next)
+            is SpeechPart.Say -> feedback.say(p.text, own, next, strict = confirmed)
             is SpeechPart.Tone -> feedback.tone(p.tone, own, next)
             // A clip is always the last part: the player's phase callback ends the utterance.
             is SpeechPart.Clip -> player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,
@@ -133,6 +154,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         step++
         if (u.chunks > 0 || u.parts.any { it is SpeechPart.Clip }) player.stop() else feedback.stop()
         if (u.kind == SpeechKind.REPLY) onReplyPhase?.invoke(u.id, "deferred", reason)
+        if (u.privateReadback) onPrivatePhase?.invoke(u.id, if (reason == "privacy_hold") "held" else "cancelled")
     }
 
     override fun decision(d: SpeechDecision) {
@@ -147,9 +169,31 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
 
     // ---- what the rest of the app asks for ----
 
-    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null) {
+    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false) {
         if (parts.isEmpty()) return
-        arbiter.offer(Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note))
+        val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note)
+        if (replaceCurrentGroup) arbiter.offerReplacingCue(u) else arbiter.offer(u)
+    }
+
+    fun updatePrivateAdmission(ready: Boolean, allowed: Boolean, transitions: List<PrivateAdmission.Transition>) {
+        privateAdmission.update(ready, allowed, transitions)
+        arbiter.privacyChanged()
+        val seq = ++admissionSeq
+        transitions.filter { it.at > System.currentTimeMillis() }.forEach { edge ->
+            main.postDelayed({ if (seq == admissionSeq) arbiter.privacyChanged() }, edge.at - System.currentTimeMillis())
+        }
+    }
+
+    fun privateReadback(id: String, text: String) {
+        if (!arbiter.privateAllowed()) return
+        arbiter.offer(Utterance(id, SpeechKind.CUE, UiReadback.parts(text), group = "private-ui",
+            privateReadback = true, deferrable = false))
+    }
+    fun cancelPrivate(id: String) = arbiter.cancel(id)
+    fun clearPrivate() {
+        arbiter.current?.takeIf { it.privateReadback }?.let { arbiter.cancel(it.id) }
+        arbiter.queued.filter { it.privateReadback }.forEach { arbiter.cancel(it.id) }
+        updatePrivateAdmission(false, false, emptyList())
     }
 
     /** Short, non-deferrable selected-session summary in the same queue as replies and recording. */

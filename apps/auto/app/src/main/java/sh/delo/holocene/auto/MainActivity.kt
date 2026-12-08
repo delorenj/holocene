@@ -26,8 +26,6 @@ import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -38,7 +36,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -70,12 +67,22 @@ class MainActivity : Activity() {
     private var lastWheelAt = 0L
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
-    private var askedMic = false
+    private val microphoneConsent = MicrophoneConsent()
+    private val spokenActions = SpokenActions()
+    private var learnHold = false
+    private var pendingLearn: Pair<Int, DriveAction>? = null
+    private var inspectingKeys = false
+    private var pageMenu = false
+    private var pageTextFocus = false
+    private var diagnosticArming = false
+    private var diagnosticStartToken = 0
+    private var diagnosticAckId: String? = null
+    private var privacyReadToken = 0
+    private var actionSpeechSeq = 0L
     private var inspectorLog: TextView? = null
     private var inspectorInfo: TextView? = null
     private var recognizer: SpeechRecognizer? = null
     private var recorder: AudioRecord? = null
-    private var speech: TextToSpeech? = null
     @Volatile private var capturing = false
     private var audio: AudioManager? = null
     private var focus: AudioFocusRequest? = null
@@ -95,7 +102,7 @@ class MainActivity : Activity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val devUrl = AgentPadPolicy.devPadUrlOrNull(intent.getStringExtra(EXTRA_PAD_URL), debuggable)
         voice = SpeechHost(this)
-        pad = AgentPadHost(this, content, devUrl, voice)
+        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
         controls.mapping = settings.mapping
         inspector = KeyInspector(this).also {
@@ -154,13 +161,19 @@ class MainActivity : Activity() {
         showView(PadTab.PAD)
     }
 
-    private fun mode(): PadMode = PadModes.of(carHost != null, hostUx)
+    private fun mode(): PadMode = PadModes.of(packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE), hostUx)
 
     private fun showView(destination: PadTab) {
-        // Diagnostics (probes, key inspector, settings) are for a parked car or a desk phone only;
-        // Wingman goes everywhere the pad goes (the same WebView, its ?surface=wingman URL).
+        if (controls.locked(SystemClock.uptimeMillis()) || pad.recordingLive()) {
+            sayAction("Recording. Stop or cancel before changing surface."); return
+        }
         if (!PadTabs.allowed(destination, mode())) return
+        spokenActions.close()
+        recomputeNavigation()
         tab = destination
+        privacyReadToken++
+        pageMenu = false
+        pageTextFocus = false
         showingPad = destination != PadTab.DIAGNOSTICS
         syncWheel()
         if (showingPad) {
@@ -182,9 +195,10 @@ class MainActivity : Activity() {
 
     /** Parked shows the tabs; driving shows only the pad. */
     private fun applyMode() {
-        val driving = mode() == PadMode.DRIVING
+        if (mode() == PadMode.DRIVING) pageTextFocus = false
         tabs.visibility = if (PadTabs.barVisible(mode())) android.view.View.VISIBLE else android.view.View.GONE
-        if (driving && tab != PadTab.PAD) showView(PadTab.PAD)
+        // Mode changes never navigate, reload, or retarget a recording.
+        if (!showingPad) render()
         syncWheel()
     }
 
@@ -227,9 +241,10 @@ class MainActivity : Activity() {
         Log.i(TAG, "event=$event t=${SystemClock.elapsedRealtime()} gen=${session.generation} $detail".trim())
     }
 
-    private fun report(message: String) {
+    private fun report(message: String, driverMessage: String = message) {
         Log.i(TAG, message)
-        status.text = message
+        status.text = if (mode() == PadMode.DRIVING && hostUx.noText) "" else if (hostUx.maxLabel > 0) message.take(hostUx.maxLabel) else message
+        if (!showingPad && mode() == PadMode.DRIVING) sayAction(driverMessage)
     }
 
     @Suppress("DEPRECATION") // The int-flags overload also works on the Honda's Android 12L.
@@ -242,6 +257,11 @@ class MainActivity : Activity() {
 
     private fun render() {
         body.removeAllViews()
+        if (mode() == PadMode.DRIVING) {
+            status = label("", 18f) // no restricted detail, editor, keyboard, or animation
+            if (!spokenActions.open && !showingPad) openDiagnostics()
+            return
+        }
         label("Holocene Auto · FIXTURE", 26f)
         label("Emulator diagnostic only · no live agents · not driving approved")
         val hostConnected = carHost?.connected == true
@@ -279,7 +299,7 @@ class MainActivity : Activity() {
 
     private fun openPrivacyPolicy() {
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) && !unrestricted) {
-            report("Blocked while driving")
+            sayAction(AUTO_PRIVACY_NOTICE)
             return
         }
         try {
@@ -292,7 +312,8 @@ class MainActivity : Activity() {
     private fun connectHost() {
         if (!CarHost.isCarHostAvailable(this)) {
             carHost = null
-            unrestricted = false
+            hostUx = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) HostUx.UNKNOWN else HostUx.PARKED
+            unrestricted = hostUx.unrestricted
             status.text = "Not a car host; fixture availability shown read-only, diagnostics disabled"
             render()
             return
@@ -300,27 +321,31 @@ class MainActivity : Activity() {
         val host = CarHost(
             onUnrestrictedChange = { free ->
                 unrestricted = free
-                if (!free) {
-                    session.restricted()
-                    releaseAll("Host restricted; stopped")
-                }
+                // A UX transition changes modality, not consent, identity, or an active capture.
                 render()
                 applyMode()
                 refreshPad()
             },
-            onStatus = { message -> if (::status.isInitialized) report(message) },
+            onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
             onUx = { ux -> hostUx = ux },
         )
         carHost = host
         host.connect(this, main)
     }
 
-    private fun hasMicPermission(): Boolean {
-        if (!unrestricted) return false
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
-        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-        report("Microphone permission requested; explicitly retry after grant")
-        return false
+    private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
+
+    /** Called only by a deliberate menu/probe/access action, never by resume. */
+    private fun hasMicPermission(): Boolean = when (microphoneConsent.request(REQUEST_PREGRANT_MIC, "diagnostics",
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, hostUxForPermission().noSetup)) {
+        MicrophoneConsent.Step.READY -> true
+        MicrophoneConsent.Step.REQUEST -> {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_PREGRANT_MIC)
+            sayAction("Microphone permission requested. Grant consent, then explicitly retry.")
+            false
+        }
+        MicrophoneConsent.Step.PENDING -> { sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes."); false }
+        MicrophoneConsent.Step.BLOCKED -> { sayAction(MicrophoneAccess.BLOCKED); false }
     }
 
     private fun requestFocus(gain: Int, usage: Int, content: Int, stopsOnLoss: Boolean): Boolean {
@@ -337,7 +362,10 @@ class MainActivity : Activity() {
     }
 
     private fun beginDiagnostic(): Int? {
-        val token = session.begin(unrestricted)
+        if (pad.recordingLive() || voice.arbiter.mic != SpeechArbiter.Mic.IDLE) {
+            report("Microphone busy. Stop or cancel first."); return null
+        }
+        val token = session.begin(true)
         if (token == null) {
             probe("begin_refused", "phase=${session.phase} unrestricted=$unrestricted")
             report("Diagnostic busy or host restricted; use Cancel first")
@@ -347,6 +375,8 @@ class MainActivity : Activity() {
             cancelDiagnostic("Capture focus denied", "focus-denied")
             return null
         }
+        voice.recordingStarted()
+        controls.onPadEvent("focus_recording")
         return token
     }
 
@@ -465,7 +495,7 @@ class MainActivity : Activity() {
                     val ack = session.accept(token, text)
                     releaseAll("ASR final result accepted=${ack != null}; diagnostic only", clearPreview = ack == null)
                     if (ack != null) {
-                        status.text = "Actual provider transcript: $text\n${preview.state}"
+                        report("Actual provider transcript: $text; ${preview.state}")
                         speakAcknowledgement(token, ack)
                     }
                 }
@@ -484,90 +514,25 @@ class MainActivity : Activity() {
 
     private fun speakAcknowledgement(token: Int, ack: Acknowledgement) {
         if (!session.isAcknowledging(token)) return
-        probe("ack_requested", "label=\"${ack.label}\" text=\"${ack.spoken}\"")
-        if (!requestFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, AudioAttributes.USAGE_ASSISTANT, AudioAttributes.CONTENT_TYPE_SPEECH, true)) {
-            finishAcknowledgement(token, "Playback focus denied; no acknowledgement")
-            return
-        }
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(applicationContext) { initStatus ->
-            main.post {
-                val current = engine
-                if (current == null || !session.isAcknowledging(token) || speech !== current) {
-                    probe("tts_init_ignored", "status=$initStatus")
-                    current?.shutdown()
-                    return@post
-                }
-                if (initStatus != TextToSpeech.SUCCESS) {
-                    probe("tts_init_failed", "status=$initStatus")
-                    finishAcknowledgement(token, "TTS init failed; no acknowledgement")
-                    return@post
-                }
-                val language = current.setLanguage(Locale.US)
-                val boundEngine = boundTtsEngine(current)
-                probe("tts_ready", "bound_engine=$boundEngine default_preference=${current.defaultEngine} language_result=$language available=${current.engines.joinToString(",") { it.name }}")
-                if (language < TextToSpeech.LANG_AVAILABLE) {
-                    finishAcknowledgement(token, "TTS en-US voice unavailable ($language); no acknowledgement")
-                    return@post
-                }
-                current.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                current.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        main.post {
-                            if (!session.isAcknowledging(token) || speech !== current) { probe("tts_start_ignored"); return@post }
-                            probe("tts_start", "utterance=$utteranceId")
-                            report("Platform-local diagnostic acknowledgement playing (not Vox, not an agent reply)")
-                        }
-                    }
-                    override fun onDone(utteranceId: String?) {
-                        main.post {
-                            if (!session.isAcknowledging(token) || speech !== current) { probe("tts_done_ignored"); return@post }
-                            probe("tts_done", "utterance=$utteranceId")
-                            finishAcknowledgement(token, "Acknowledgement finished; nothing published")
-                        }
-                    }
-                    @Deprecated("Required by UtteranceProgressListener")
-                    override fun onError(utteranceId: String?) { onError(utteranceId, -1) }
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        main.post {
-                            if (!session.isAcknowledging(token) || speech !== current) { probe("tts_error_ignored", "code=$errorCode"); return@post }
-                            probe("tts_error", "code=$errorCode")
-                            finishAcknowledgement(token, "TTS error=$errorCode; no acknowledgement")
-                        }
-                    }
-                })
-                val queued = current.speak(ack.spoken, TextToSpeech.QUEUE_FLUSH, null, "holoc10-ack-$token")
-                probe("tts_speak_queued", "result=$queued")
-                if (queued != TextToSpeech.SUCCESS) finishAcknowledgement(token, "TTS speak rejected; no acknowledgement")
-            }
-        }
-        speech = engine
-        timers.postDelayed({
-            if (session.isAcknowledging(token) && speech === engine) {
-                probe("tts_timeout", "bound_ms=$TTS_BOUND_MS")
-                cancelDiagnostic("TTS 10-second timeout; acknowledgement cancelled", "tts-timeout")
-            }
-        }, TTS_BOUND_MS)
-    }
-
-    private fun finishAcknowledgement(token: Int, reason: String) {
-        if (!session.completeAcknowledgement(token)) return
-        releaseAll(reason)
-    }
-
-    private fun boundTtsEngine(engine: TextToSpeech): String = try {
-        engine.javaClass.getMethod("getCurrentEngine").invoke(engine) as String? ?: "none"
-    } catch (error: Exception) {
-        "unreported"
+        // Diagnostic feedback is not an agent reply and shares the one arbiter.
+        val id = "diagnostic-ack:$token"
+        diagnosticAckId = id
+        voice.cue(id, SpeechKind.CUE, listOf(SpeechPart.Say(ack.spoken)), SpeechArbiter.CUE_WAIT_MS, deferrable = false)
+        session.completeAcknowledgement(token)
     }
 
     private fun cancelDiagnostic(reason: String, source: String) {
         val wasActive = session.cancel()
+        diagnosticAckId?.let { voice.arbiter.cancel(it) }
+        diagnosticAckId = null
         probe("cancel", "source=$source was_active=$wasActive")
         releaseAll(reason)
     }
 
     private fun releaseAll(reason: String, clearPreview: Boolean = true) {
+        val hadCapture = diagnosticArming || capturing || recognizer != null || recorder != null
+        diagnosticArming = false
+        diagnosticStartToken++
         capturing = false
         timers.removeCallbacksAndMessages(null)
         recorder?.let {
@@ -578,11 +543,7 @@ class MainActivity : Activity() {
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
-        speech?.let {
-            it.stop()
-            it.shutdown()
-        }
-        speech = null
+        if (hadCapture) { voice.recordingEnded(); controls.onPadEvent("focus_idle") }
         focus?.let { audio?.abandonAudioFocusRequest(it) }
         focus = null
         if (clearPreview) preview.cancel()
@@ -594,14 +555,20 @@ class MainActivity : Activity() {
         packageManager.getInstallSourceInfo(packageName).installingPackageName ?: "none"
     } catch (e: Exception) { "unknown" }
 
-    /** Wheel control is live only while Agent Pad itself is in front. */
+    /** Foreground activity input survives switching surfaces and disabling the optional media route. */
+    private fun recomputeNavigation() {
+        controls.navigating = spokenActions.open || pageMenu || tab == PadTab.WINGMAN || learning != null || pendingLearn != null
+    }
+
     private fun syncWheel() {
         if (!::settings.isInitialized) return
-        val on = settings.wheelControl && tab == PadTab.PAD && resumed
+        // The activity route is always available, even after MediaSession has been switched off.
+        val on = DriveRoutes.activity(resumed)
         if (controls.active != on) controls.reset()
         controls.active = on
+        recomputeNavigation()
         // The MediaSession is the price of getting media keys on a car that routes them there: held only in front.
-        val wantSession = settings.wheelControl && resumed && carHost != null && tab != PadTab.WINGMAN
+        val wantSession = DriveRoutes.media(resumed, settings.wheelControl, CarHost.isCarHostAvailable(this))
         if (wantSession) {
             val s = wheelSession ?: WheelSession(this, ::sessionKey, ::sessionCallback).also { wheelSession = it }
             s.acquire()
@@ -613,7 +580,7 @@ class MainActivity : Activity() {
 
     private fun wheelRecent() = SystemClock.elapsedRealtime() - lastWheelAt < WHEEL_RECENT_MS
 
-    private fun speaking() = DriveSpeech.shouldSpeak(settings.spokenFeedback, carHost != null, wheelRecent())
+    private fun speaking() = mode() == PadMode.DRIVING || DriveSpeech.shouldSpeak(settings.spokenFeedback, carHost != null, wheelRecent())
 
     private fun describe(r: DriveResult): String? = when {
         r.action != null -> r.action.name
@@ -626,7 +593,13 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val now = SystemClock.uptimeMillis()
-        val typing = textFieldFocused()
+        val typing = mode() == PadMode.PARKED && (textFieldFocused() || pageTextFocus)
+        if (typing) return super.dispatchKeyEvent(e)
+        inspectKey(e.keyCode, e.action, "activity")
+        if (learning != null && e.keyCode == Keys.ESCAPE) {
+            if (e.action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
+            return true
+        }
         val target = learning
         if (target != null && !typing && e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0 && e.keyCode !in Keys.PROTECTED) {
             inspector.key(e, "learn", target.name)
@@ -670,7 +643,13 @@ class MainActivity : Activity() {
 
     /** MediaSession media-button route: same state machine, same swallow rules. */
     private fun sessionKey(code: Int, action: Int, repeat: Int, ev: KeyEvent): Boolean {
+        if (mode() == PadMode.PARKED && (textFieldFocused() || pageTextFocus)) return false
         val now = SystemClock.uptimeMillis()
+        inspectKey(code, action, "MediaSession")
+        if (learning != null && code == Keys.ESCAPE) {
+            if (action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
+            return true
+        }
         val target = learning
         if (target != null && action == KeyEvent.ACTION_DOWN && repeat == 0 && code !in Keys.PROTECTED) {
             inspector.key(ev, "session-learn", target.name)
@@ -694,15 +673,41 @@ class MainActivity : Activity() {
     private fun sessionCallback(name: String, code: Int?) {
         inspector.session(name, code)
         if (!showingPad) inspector.scheduleAutoUpload()
-        if (code == null) return
+        if (code == null || mode() == PadMode.PARKED && (textFieldFocused() || pageTextFocus)) return
+        inspectKey(code, KeyEvent.ACTION_DOWN, "MediaSession callback")
+        val target = learning
+        if (target != null && code !in Keys.PROTECTED) { learnKey(code, target); return }
         val r = controls.onCommand(code, SystemClock.uptimeMillis())
         if (r.consumed) perform(r)
     }
 
     private fun perform(r: DriveResult) {
+        try { performInput(r) } finally { recomputeNavigation() }
+    }
+
+    private fun performInput(r: DriveResult) {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
+            if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
+                cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
+            }
+            if (action == DriveAction.MENU) {
+                if (pad.recordingLive()) { sayAction("Microphone busy. Stop or cancel first."); return }
+                openActions(); return
+            }
+            if (inspectingKeys && action != DriveAction.CANCEL) return
+            if (spokenActions.open) {
+                when (action) {
+                    DriveAction.SELECT_PREV -> sayAction(spokenActions.move(-1))
+                    DriveAction.SELECT_NEXT -> sayAction(spokenActions.move(1))
+                    DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
+                    DriveAction.TOGGLE_RECORD -> executeAction(spokenActions.selected?.id ?: return)
+                    else -> Unit
+                }
+                return
+            }
+            if (!showingPad) { openDiagnostics(); return }
             pad.control(action, "wheel")
             return
         }
@@ -713,8 +718,158 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hostUxForPermission() = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) hostUx else HostUx.PARKED
+
+    private fun sayAction(text: String) {
+        voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true)
+    }
+
+    private fun readPrivacyPolicy() {
+        val token = ++privacyReadToken
+        sayAction("Reading the current privacy policy.")
+        thread(name = "holocene-privacy-read") {
+            val text = try {
+                val connection = java.net.URL(PRIVACY_POLICY_URL).openConnection() as java.net.HttpURLConnection
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                connection.instanceFollowRedirects = false
+                try {
+                    check(connection.responseCode == 200)
+                    val html = connection.inputStream.bufferedReader().use { reader ->
+                        val out = StringBuilder()
+                        val buffer = CharArray(4096)
+                        while (out.length < 131072) {
+                            val n = reader.read(buffer, 0, minOf(buffer.size, 131072 - out.length))
+                            if (n < 0) break
+                            out.append(buffer, 0, n)
+                        }
+                        out.toString()
+                    }
+                    check(html.contains("</main>"))
+                    val mainText = html.substringAfter("<main", "").substringAfter('>').substringBefore("</main>")
+                    check(mainText.isNotBlank())
+                    val withoutScripts = mainText.replace(Regex("<(script|style)\\b[^>]*>.*?</\\1>",
+                        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+                    android.text.Html.fromHtml(withoutScripts, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+                } finally { connection.disconnect() }
+            } catch (_: Exception) {
+                "Full policy unavailable. Summary only: $AUTO_PRIVACY_NOTICE"
+            }
+            main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayAction(text) }
+        }
+    }
+
+    private fun enterActions(items: List<SpokenActions.Item>) {
+        val label = spokenActions.enter(items)
+        recomputeNavigation()
+        sayAction(label + ". Previous or next to choose, confirm to apply, Cancel to leave.")
+    }
+
+    private fun openActions() {
+        learning = null; pendingLearn = null; inspectingKeys = false
+        enterActions(PadTabs.ALL.map { SpokenActions.Item("tab:${it.name}", PadTabs.title(it)) } + listOf(
+            SpokenActions.Item("page", "Current page actions"),
+            SpokenActions.Item("microphone", "Microphone access and retry"),
+            SpokenActions.Item("reload", "Retry unreachable page")
+        ))
+    }
+
+    private fun openDiagnostics() = enterActions(DrivingDiagnostics.items +
+        controls.mapping.shortEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:press", "Remove ${Keys.name(code)} press binding for ${action.name}") } +
+        controls.mapping.longEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:hold", "Remove ${Keys.name(code)} hold binding for ${action.name}") })
+
+    private fun inspectKey(code: Int, action: Int, route: String) {
+        if (inspectingKeys && action == KeyEvent.ACTION_DOWN) {
+            sayAction("$route. ${Keys.name(code)}. " + if (code in Keys.PROTECTED) "Reserved for the host."
+                else "Press ${controls.mapping.short(code)?.name ?: "unmapped"}. Hold ${controls.mapping.long(code)?.name ?: "unmapped"}.")
+        }
+    }
+
+    private fun executeAction(id: String) {
+        try { executeSelectedAction(id) } finally { recomputeNavigation() }
+    }
+
+    private fun executeSelectedAction(id: String) {
+        if (id.startsWith("tab:")) {
+            val destination = PadTab.valueOf(id.substringAfter(':'))
+            showView(destination)
+            if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
+            return
+        }
+        if (id.startsWith("unbind-confirm:")) {
+            val parts = id.split(':')
+            if (!applyMapping(controls.mapping.unbind(parts[1].toInt(), parts[2] == "hold"))) return
+            spokenActions.close(); recomputeNavigation()
+            sayAction("Binding removed. Other bindings unchanged. ${controls.mapping.navigationGuidance()}")
+            return
+        }
+        if (id.startsWith("unbind:")) {
+            val binding = id.substringAfter(':')
+            enterActions(listOf(SpokenActions.Item("unbind-confirm:$binding", "Confirm remove binding $binding"), SpokenActions.Item("diagnostics", "Cancel removing binding")))
+            return
+        }
+        if (id.startsWith("learn:")) {
+            val parts = id.split(':')
+            learning = DriveAction.valueOf(parts[1]); learnHold = parts[2] == "hold"
+            spokenActions.close(); recomputeNavigation()
+            sayAction("Press the key to bind ${learning?.name}, ${parts[2]}. Escape cancels. Reserved keys stay with the car. ${controls.mapping.navigationGuidance()}")
+            return
+        }
+        when (id) {
+            "learn-confirm" -> confirmLearn()
+            "learn-cancel" -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
+            "page" -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            "microphone" -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
+            "reload" -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
+            "inspect" -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
+            "recent-keys" -> sayAction(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
+            "capabilities" -> {
+                val roles = getSystemService(RoleManager::class.java)
+                sayAction("Assistant role available ${roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)}, held ${roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)}. No role change. Recognition available ${SpeechRecognizer.isRecognitionAvailable(this)}, on-device available ${SpeechRecognizer.isOnDeviceRecognitionAvailable(this)}. ${recognitionProvider()}")
+            }
+            "mapping" -> sayAction(controls.mapping.serialize())
+            "reset" -> enterActions(listOf(SpokenActions.Item("reset-confirm", "Confirm reset mapping to defaults"), SpokenActions.Item("diagnostics", "Cancel reset")))
+            "reset-confirm" -> { if (applyMapping(KeyMapping.DEFAULT)) sayAction("Mapping reset to defaults.") }
+            "feedback" -> { settings.spokenFeedback = !settings.spokenFeedback; sayAction("Drive feedback ${if (settings.spokenFeedback) "on" else "off"}. Menu feedback remains available."); render() }
+            "media" -> { settings.wheelControl = !settings.wheelControl; syncWheel(); sayAction("Media session ${if (settings.wheelControl) "on" else "off"}. Activity navigation remains available."); render() }
+            "upload" -> inspector.upload { result -> sayAction(result) }
+            "host" -> sayAction("${inspectorInfoText()}. Host mask ${hostUx.mask}. Text restricted ${hostUx.noText}. Video restricted ${hostUx.noVideo}. Setup restricted ${hostUx.noSetup}. Maximum items ${hostUx.maxItems}. Label length ${hostUx.maxLabel}.")
+            "fixtures" -> sayAction(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
+            "preview" -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayAction("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
+            "mic-probe", "asr-probe" -> {
+                spokenActions.close(); recomputeNavigation()
+                if (!hasMicPermission()) return
+                // Use the same pre-capture drain and readiness tone as notes, then acquire the probe mic.
+                diagnosticArming = true
+                val token = ++diagnosticStartToken
+                controls.onPadEvent("focus_recording")
+                voice.arm(listOf(SpeechPart.Say("Opening diagnostic microphone. Nothing sent."), SpeechPart.Tone(DriveSpeech.Tone.START))) {
+                    if (diagnosticArming && diagnosticStartToken == token && resumed && tab == PadTab.DIAGNOSTICS) {
+                        diagnosticArming = false
+                        voice.recordingEnded()
+                        controls.onPadEvent("focus_idle")
+                        if (id == "mic-probe") microphoneProbe() else recognitionProbe()
+                    }
+                }
+            }
+            "cancel-probe" -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
+            "privacy" -> readPrivacyPolicy()
+            "diagnostics" -> openDiagnostics()
+        }
+    }
+
     private fun onPadEvent(ev: PadEvent) {
-        controls.onPadEvent(ev.type)
+        if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
+        if (ev.type == "menu_state") {
+            pageMenu = ev.reason == "open"
+            controls.onPadEvent("navigation")
+            recomputeNavigation()
+            syncWheel()
+            return
+        }
+        if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
+        if (ev.type == "failed" && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return // already spoken by the permission owner; state/lock still updated
         if (!speaking()) return
         val parts = ArrayList<SpeechPart>()
         DriveSpeech.toneFor(ev)?.let { parts += SpeechPart.Tone(it) }
@@ -734,6 +889,7 @@ class MainActivity : Activity() {
                 voice.cue("ack:$id", SpeechKind.ACK, parts, if (note != null) SpeechArbiter.SENT_WAIT_MS else SpeechArbiter.ACK_WAIT_MS, note = note)
             }
             // A newer selection replaces an older one that has not been said yet; a stale name is dropped.
+            "sound" -> voice.cue("cue:$id", SpeechKind.CUE, parts, SpeechArbiter.CUE_WAIT_MS, group = "sound-status")
             "selected" -> voice.cue("cue:$id", SpeechKind.CUE, parts, SpeechArbiter.SELECT_WAIT_MS, group = "select")
             // "Recording. Stop first." belongs to the moment; it is never said into or after the note.
             "refused" -> voice.cue("cue:$id", SpeechKind.CUE, parts, 2_000L, group = "refused", deferrable = ev.reason != "recording")
@@ -753,11 +909,32 @@ class MainActivity : Activity() {
 
     private fun learnKey(code: Int, action: DriveAction) {
         learning = null
-        controls.mapping = controls.mapping.bind(code, action)
-        settings.mapping = controls.mapping
+        pendingLearn = code to action
+        enterActions(listOf(SpokenActions.Item("learn-confirm", "Confirm ${Keys.name(code)} ${if (learnHold) "hold" else "press"} for ${action.name}"),
+            SpokenActions.Item("learn-cancel", "Cancel binding, keep mapping")))
+    }
+
+    /** Every settings path uses the same reachability invariant before persisting a destructive update. */
+    private fun applyMapping(next: KeyMapping): Boolean {
+        if (!next.operationComplete()) {
+            sayAction("Binding unchanged: keep menu entry, selection, Confirm and Cancel bindings. ${controls.mapping.navigationGuidance()}")
+            return false
+        }
+        controls.mapping = next
+        settings.mapping = next
+        recomputeNavigation()
+        return true
+    }
+
+    private fun confirmLearn() {
+        val (code, action) = pendingLearn ?: return
+        pendingLearn = null
+        spokenActions.close()
+        if (!applyMapping(controls.mapping.bind(code, action, learnHold))) return
         inspector.note("learned ${KeyEvent.keyCodeToString(code)} -> ${action.name}")
         render()
         report("${KeyEvent.keyCodeToString(code)} now means ${action.name}")
+        sayAction("${Keys.name(code)} ${if (learnHold) "hold" else "press"} now means ${action.name}.")
         inspector.scheduleAutoUpload()
     }
 
@@ -817,15 +994,13 @@ class MainActivity : Activity() {
         addView(editor)
         addView(btn("Save mapping text (KEY=ACTION, L prefix = hold)") {
             val parsed = KeyMapping.parse(editor.text.toString())
-            controls.mapping = parsed.mapping
-            settings.mapping = parsed.mapping
+            if (!applyMapping(parsed.mapping)) return@btn
             inspector.note("mapping saved")
             render()
             report(if (parsed.errors.isEmpty()) "Mapping saved" else "Mapping saved; skipped: ${parsed.errors.joinToString("; ")}")
         })
         addView(btn("Reset mapping to defaults") {
-            settings.resetMapping()
-            controls.mapping = KeyMapping.DEFAULT
+            if (!applyMapping(KeyMapping.DEFAULT)) return@btn
             render()
             report("Mapping reset")
         })
@@ -842,7 +1017,7 @@ class MainActivity : Activity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (StopKeys.isStop(keyCode)) {
+        if (StopKeys.isStop(keyCode) && session.phase in listOf(DiagnosticPhase.CAPTURING, DiagnosticPhase.ACKNOWLEDGING)) {
             probe("key_stop", "key=${KeyEvent.keyCodeToString(keyCode)} simulated_diagnostic=true")
             cancelDiagnostic("Stopped by key ${KeyEvent.keyCodeToString(keyCode)}; nothing published", "key")
             return true
@@ -857,18 +1032,14 @@ class MainActivity : Activity() {
         refreshPad()
         syncWheel()
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
-        // Permission prompts are "setup": ask once while parked so a first recording never needs one while driving.
-        if (carHost != null && mode() == PadMode.PARKED && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            askedMic = true
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_PREGRANT_MIC)
-        }
+        // Consent is explicit-only. Resume, denial and host changes never request a dialog.
+
     }
 
     override fun onPause() {
         resumed = false
         syncWheel() // hands the media keys back to the radio
         voice.dropFeedback()
-        pad.interruptStart()
         // Leaving the screen (a wheel "Source" key opening the car's own UI, say) must not strand the lines just
         // pressed: send them now instead of waiting for a timer that onPause would cancel.
         inspector.cancelAutoUpload()
@@ -878,9 +1049,17 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        // A permission overlay may pause us without stopping us. True background/departure invalidates its page claim.
+        pad.onStop()
+        super.onStop()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         pad.onPermissionsResult(requestCode, grantResults)
+        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available.")
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.

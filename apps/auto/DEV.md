@@ -86,91 +86,138 @@ The utterance must be under 5 s (a longer one is refused). If the emulator proce
 
 ## Driving mode and the steering wheel
 
-> **Core requirement: nothing is parked-only** (Jarad, 2026-12-07; pillar `nothing-parked-only`, AGENTS.md).
-> Every feature has a driving path through speech, wheel/rotary keys, navigation and spoken feedback. The UX
-> restrictions below decide *how* a feature works while driving, never *whether* it does. The parked-only locks
-> this section still describes (hidden tab bar and Wingman, Diagnostics, the key inspector, RECORD_AUDIO asked only
-> while parked) are known violations tracked in HOLOC-94, not a pattern to copy.
+> **Core requirement: nothing is parked-only** (pillar `nothing-parked-only`). Replace the
+> restricted modality, not the feature. Candidate implementation/evidence: `evidence/holoc-94/`.
+> Source/browser/JVM checks are not moving-Honda or installed-native acceptance.
 
-Agent Pad is never torn down for driving. `CarHost` (the only `android.car.*` file) hands the UX restrictions to
-`MainActivity` as a plain `HostUx`; `PadModes.of` turns that into PARKED or DRIVING and a car host that is not
-provably parked (or not connected yet) is DRIVING. Driving shows only the pad: tabs hidden, Diagnostics unreachable,
-the page switches to the same compact, scrollable agent grid and normal-sized record toggle in driving
-mode (`window.__hnHost`, or `?driving=1` in a normal browser). Every agent stays available unless the host
-sets `maxItems`; host `maxLabel` limits displayed labels and statuses. Driving keeps the selected tile
-highlighted and suppresses the mic meter and reply/record animation. Restricted text (NO_TEXT)
-remains hidden; only the labelled thinking cue may pulse in driving, even under NO_VIDEO, unless
-reduced-motion is requested. Non-driving NO_VIDEO still disables all animation.
+`CarHost` supplies `HostUx`; an automotive device whose host is unknown, unavailable or disconnected remains
+DRIVING, including when its optional car library cannot load. A mode change never forces Agent Pad, reloads
+Wingman, changes the selected identity or retargets a live capture. Text/transcriptions and editors are hidden
+under NO_TEXT/NO_KEYBOARD; the driving Wingman view exposes one bounded action label. NO_VIDEO suppresses
+all motion, including thinking cues. Genuine `maxItems` and `maxLabel` bounds remain authoritative; the spoken
+cursor can reach entries outside a visual list cap without displaying extra items.
 
-`MainActivity` carries `<meta-data android:name="distractionOptimized" android:value="true"/>`, which is the only
-reason the OS keeps it in front while the car moves. AAOS honours the tag only for apps installed by a trusted source
-(Honda: `allowedAppInstallSources = [com.android.vending]`), so:
+### Driving input sequences (native and hosted)
 
-- **Sideloaded builds are not DO.** On the Honda image they get "Unavailable, for your safety" once the car moves. The
-  tab bar shows an orange `SIDELOAD` badge when the install source is not Play, Diagnostics prints the source.
-- To exercise the real path on the sim: `adb -s emulator-5554 install -r -i com.android.vending <apk>` (the
-  `auto:dev` script installs with plain `adb install`).
-- **Play policy:** a non-driving-category app with a DO activity is rejected in open testing and production
-  (quality criteria DD-2/DD-3). Keep this on the internal (or closed) track only; drop the meta-data before any wider release.
-- RECORD_AUDIO is asked once while parked (NO_SETUP), never while driving.
-
-### Wheel / rotary control (`DriveControls`, pure and JUnit-tested)
-
-| input | default action |
+| Input | Operation |
 | --- | --- |
-| MEDIA_NEXT / MEDIA_PREVIOUS (Honda `<` `>`), DPAD_RIGHT/LEFT, NAVIGATE_NEXT/PREVIOUS, rotary clockwise/counter-clockwise | next / previous agent (wraps) |
-| hold MEDIA_NEXT (600 ms) | toggle recording |
-| MEDIA_PLAY_PAUSE, HEADSETHOOK, PLAY, PAUSE, RECORD, F7 (Honda source), DPAD_CENTER, ENTER, FAST_FORWARD | toggle recording |
-| hold MEDIA_PLAY_PAUSE / HEADSETHOOK, MEDIA_STOP, ESC while recording | cancel (discard) the note |
+| wheel-first default: hold MEDIA_PREVIOUS (repeat after 600 ms); NAVIGATE_PREVIOUS where delivered | Native spoken navigation menu (custom maps: see recovery rules below). Honda consumes F2; do not rely on it there. |
+| short previous/next or rotary | Select agent, or choose an action in the open spoken menu |
+| play/pause, Enter, centre, F7, etc. | Start/stop note, or confirm the selected menu action |
+| hold play/pause / headset, Stop or Escape during capture/flow | Cancel; discard an active capture |
+| Native menu → Agent Pad / Wingman / Diagnostics → confirm | Switch surface after capture is stopped/cancelled |
+| Native menu → Current page actions → confirm | Hosted Pad actions or Wingman's editor/actions |
 
-Never mapped or swallowed: volume, HOME, BACK, CALL/ENDCALL, VOICE_ASSIST (the car keeps them). Unmapped keys are never
-consumed; a consumed press swallows both DOWN and UP. Selection changes are debounced (150 ms), record toggles
-400 ms, auto-repeats are ignored. Switching agent while recording or while the mic is starting is refused ("Recording.
-Stop first."). The page stays the source of truth: native calls `window.__hnControl({action})`; the page reports
-`selected / recording / stopped / sent / queued / silent / cancelled / failed / refused` through
-`HoloceneNative.padEvent(json)`.
+Native menu: previous/next chooses, confirm applies, Cancel exits. Wingman always uses its spoken action
+cursor. Record focus, stop, read back the verbatim draft, choose projects explicitly in priority order, then
+Save. Amend/replace/end open a frozen-revision editor; each mutation requires its own confirmation. An
+unresolved project mention has its own Record/readback/Add actions; speech never guesses a project ID.
+Cancel discards capture or editing, and a late result from a cancelled capture is ignored. Pending-save
+recovery still re-reads and reuses the retained UUID and exact draft; no silent mutation retries.
 
-Inputs arrive two ways, both feed the same state machine: `dispatchKeyEvent` / `dispatchGenericMotionEvent`
-(AXIS_SCROLL, rotary) in the foreground activity, and an optional `MediaSession` ("Wheel control + media session"
-in Diagnostics, default ON) for cars that route media keys to the active media-button session instead of the
-window. **Trade-off:** while Holocene Auto is in front, Next/Previous/Play-Pause go to Agent Pad instead of the
-radio; the session is released in `onPause`, so backgrounding the app gives the radio its keys back. It never
-plays audio and is not a media source. Which route the real Civic uses is exactly what the key inspector answers.
+Diagnostics uses the same spoken menu for host/installer/restrictions, key inspection, binding readback,
+Learn/rebind (press or hold), remove binding, reset, optional feedback and MediaSession toggles, key-log
+upload, fixture/preview readback, mic/ASR probes, cancellation and privacy readback. Learn first captures a
+candidate key, then asks for confirmation or cancellation before changing its binding. Escape cancels the
+learning step. Reserved host keys are never learned/swallowed; unmapped keys still pass through. Key
+inspection speaks the route, code and mapping without executing the inspected mapped action. The ordinary
+parked visual inspector and mapping editor remain available. **MediaSession OFF does not disable the
+activity input route**; the optional session is held in front on all three surfaces and released on pause.
 
-Spoken feedback (`DriveFeedback`, Diagnostics toggle, default ON in a car, or after wheel use anywhere): the agent's
-name on each selection, "Recording for Holocene" + a rising beep and only then the mic opens (so the announcement is
-never in the memo), a falling beep on stop, "Sent to Holocene", "Not sent. Saved, will retry.", "Nothing heard, not
-sent.", "Cancelled.". Local Android TTS and generated earcons, `USAGE_ASSISTANT`, `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`
-per phrase, no standing focus. Replies still play through the WebView `<audio>` (media usage); moving them to a
-native assistant-usage player is a follow-up.
+Pad page actions include All agents, Replay summary (same selected agent/session/digest and assigned voice),
+Record, Cancel, interface-state readback, reply sound unlock, future reply scope (`mine` / `all`, the existing
+query preference), and send/discard of a silent note retained before a mode change. Capture target is still
+snapshotted at Record; neither a ranking update nor mode change can turn A's recording into B's.
 
-### Key inspector (Diagnostics, parked): find the real Civic buttons
+Native replies use the existing assistant-usage player and speech arbiter, not an independent WebView player.
+Browser audio unlock can be retried by a real navigation key (F2 opens page actions in a normal browser) while
+the driving layout is active. The unlock clip's media events are isolated from actual reply receipts. Opening
+cues finish before the microphone opens; stop says audio is being checked, not that an agent has accepted it.
+Send/queue/reject/silence/cancel outcomes replace hidden notices. Optional routine feedback can be toggled;
+explicit menu readback and essential driving outcomes remain available. No reply voices are assigned here.
+Call/privacy holds, selected-agent summary validation, claim/ledger ownership and the one speech arbiter remain.
 
-Parked, open Diagnostics and press every steering-wheel button once. Every KeyEvent (code, name, scancode, source,
-device, repeat, long press, which mapping it hit), scroll/rotary value and MediaSession callback is shown, logged to
-logcat (`adb logcat -s HoloceneKeys`), appended to `files/wheel-keys.log` and uploaded 6 s after the last press
-(`event=wheel_keys` to `/upload/client-event`; no audio). Read the answer with:
+### Review-repair compatibility and privacy boundaries
 
-```bash
-docker logs agent-pad-upload 2>&1 | grep wheel_key
-```
+Existing nonblank custom key maps are not replaced with defaults. Navigation is derived only from an
+already mapped selection key: prefer Previous, otherwise Next. Previous with no explicit long action
+opens navigation on hold. With no explicit MENU anywhere, an existing explicit long selection-key
+binding is deferred to release for a shorter hold; a deliberate two-second hold opens navigation instead.
+A Next-only map without a long binding keeps its immediate short selection; continuing to hold that same
+mapped key for two seconds then opens navigation (after the one selection). Stored bindings are unchanged.
+Removing MENU removes that explicit entry, not the derived escape. Fully unmapping a key really makes
+it unmapped/PASS. All removal, Learn, text-save and reset persistence paths require an operation-complete map: menu entry
+(explicit or legacy derived hold), a mapped selection route, Confirm/TOGGLE_RECORD and Cancel; they preserve the old map and speak the reason. Recovery guidance prefers mapped MEDIA_PREVIOUS, then another usable mapped Previous, before actual mapping-aware fallback. Honda VehicleInputService consumed F2 in the parent's rejected-debug check; an F2-only binding is conditional on host delivery, never a Honda promise. No reserved or arbitrary unmapped key is captured to manufacture navigation.
+Native menu/page/learn transitions recompute the same navigation state; Wingman confirmations never
+pretend to arm the Agent Pad mic.
 
-`route=activity` lines are keys that reached the window; `route=session` lines came through the MediaSession. Use
-"Learn: ..." to bind the next button you press to an action, or edit the mapping text (`KEY=ACTION`, `L` prefix for a
-hold; saved in SharedPreferences `drive`/`mapping`, "Reset" restores the defaults).
+Native recording protocol **v2** correlates start, cancellation, stop and completion with an attempt id.
+A cancellation discards even a mic that started before its JS acknowledgement, then acknowledges closure.
+The page keeps its attempt/input lock until that acknowledgement; stale acknowledgements/cancels cannot
+change a newer capture. The five-minute native duration listener carries its original attempt through
+host completion, delivering bytes and summary once; a queued/released recorder A cannot stop/deliver B.
+Legacy start/cancelStart/stop cannot invalidate, stop or deliver a v2 attempt, but legacy cancelStart still
+discards its own live-before-ack recorder. Permission dialogs remain owned by the original attempt until
+Android answers, even after cancellation/teardown; an intervening start is refused with retry, never joined
+to that old grant. Consent/denial resolves only the original request; neither implicitly records.
+Updated Pad refuses native capture on an older/unsupported/incomplete v2 host rather than falling back to
+uncorrelated recording. Parent delivery must pair the reviewed Pad and hub native candidate. This is a
+coordinated source-delivery requirement, **not proof of installed parity**, and authorizes no manual install.
 
-### Smoke on the sim
+The existing `/upload/operator` and `/upload/events` observer now has one shared owner for Pad and Wingman,
+using the unchanged `callhold.ts` trust, fail-open and car-presence policy. Private focus/original/mention/
+project/monitoring text and spoken action labels wait for boot observation and are not handed to playback
+while held. Native queue admission carries exact policy transitions and is checked again between Say parts;
+a new call or an expired exemption cuts/holds readback. A hang-up resumes under the same rules. The
+restricted Wingman button is a generic bounded cue, never the private spoken label.
 
-```bash
-mise run auto:dev                          # build + install + start
-apps/auto/tools/sim_drive.sh drive         # car starts moving: UX fully restricted, the pad stays, tabs vanish
-apps/auto/tools/sim_drive.sh key next      # via CarInputService + Honda VehicleInputService (the wheel path)
-apps/auto/tools/sim_drive.sh hwkey playpause
-apps/auto/tools/sim_drive.sh rotary 2
-apps/auto/tools/sim_drive.sh park
-```
+Readback parts preserve the exact text and word boundaries. The ten-second TTS hard stop is still a safety
+bound, not evidence the part completed: watchdog/error/missing completion is **incomplete**, never permission
+to advance over the unconfirmed suffix. The private Wingman request remains available via **Retry incomplete
+readback**, even after other spoken menu selections. Public/native UI and privacy-policy readbacks use
+the same confirmed-Done rule, stop on the unconfirmed part and report incomplete/retry; reselect their
+original action to retry the full readback. The failure cue does not recursively retry itself. Only the
+existing arming/readiness contract deliberately retains its cut-and-drain fallback so an unavailable TTS
+engine does not silently remove the capture path. No speaking-rate constant is treated as a proof.
+Compiled-framework-stub and browser tests establish these boundaries, not real Honda audio or Play trust.
 
-Remember a sideloaded build is swapped for the system blocking activity while moving; use the Play installer trick above.
+### Microphone consent: restriction is not permission
+
+Consent is **explicit-only**: startup, resume, denial and host changes never request RECORD_AUDIO. One
+MicrophoneConsent instance is shared by Activity menu/diagnostics access, native note, Wingman focus and
+WebView acquisition. It records asked/denied/pending and the original request owner. Cancellation does not
+free an outstanding platform dialog for reuse; another surface gets a retry outcome until the original
+answer. A denied request is retried only by a new explicit action with NO_SETUP absent. A grant is consent,
+not Record. An old WebView page's answer is denied rather than attributed to its successor.
+
+A granted mic works in DRIVING, even with NO_SETUP. An explicit microphone-access action can request the
+system consent dialog only when NO_SETUP is absent (also true for a permitted restricted host). Permission
+grants do not silently start a new capture: explicitly retry. Denied/revoked permission is rechecked on each
+attempt, and a cancelled/stale permission result cannot record into a different page. Acquire permission
+explicitly before a NO_SETUP restriction, then use the same driving Record path. A fresh/revoked no-grant
+moving host that forbids setup is **BLOCKED by the platform**, not a fixture pass and not a solved consent
+bypass. Parent host acceptance must show earlier acquisition followed by actual moving capture, and retain
+that blocked case separately.
+
+### Distribution and the Honda sideload gate (separate from feature paths)
+
+The existing `distractionOptimized` declaration remains unchanged. The Honda image has been observed to
+replace sideloaded builds with “Unavailable, for your safety” while moving; the installer/source badge and
+host diagnostics distinguish that platform launch limitation from a missing application driving path.
+This candidate did not install or exercise the shared rig, so current moving launch is **UNPROVEN** here.
+
+An `adb install -i com.android.vending` attribution is **simulated installer metadata**, not a genuine Play
+install, Play trust, policy acceptance, or proof the moving OS permits launch. Do not use it as AC7 evidence.
+Use a genuinely Play-delivered candidate through the approved mobile-deploy-hub delivery process, record its
+version/build/installer and actual restrictions, then exercise each audit row with wheel/rotary/speech and
+capture the audible outcome. No wider track release is authorized by HOLOC-94.
+
+Do **not** unconditionally remove `distractionOptimized` for a wider release: that removes the launch
+capability rather than providing a compliant driving product. A wider distribution strategy must establish
+an eligible automotive category/surface and satisfy its applicable distraction-optimization review and
+current Play requirements while preserving every driving counterpart. Keep the current controlled lane
+until that eligibility and policy approval are evidenced. This document claims neither wider-track
+eligibility nor policy approval, and authorizes no installer/security workaround.
 
 ## What is debug-only
 
@@ -209,8 +256,8 @@ and 150 ms on hardware (`SpeechTail`).
   `Corked: yes`, emulator log: `pulseaudio: pa_simple_read failed / Bad state`), so the guest mic records dither
   only, even with `hostmicon`. Confirm with `mise run auto:sim:mic-check`; fix with
   `mise run auto:sim:stop && mise run auto:sim`. Agent Pad now shows a live level meter while recording and
-  refuses to upload a recording that stayed under -60 dBFS ("No sound reached the microphone"), so you see it
-  immediately instead of a failed memo a minute later.
+  holds a silent recording while parked (with a send-anyway counterpart), and while driving uploads reported silence
+  as an explicit advisory for server validation. The spoken result never calls an unaccepted note sent.
 - Always `adb -s emulator-5554`. A physical phone is usually on adb too; bare `adb` commands are
   ambiguous or hit the wrong device. `auto:dev` and `pad:dev` honor `ANDROID_SERIAL` but default to the simulator and refuse any non-`emulator-*` serial unless `ALLOW_PHYSICAL_DEVICE=1`; `auto:sim`/`auto:sim:stop` always target `emulator-5554`.
 - `pad:dev` refuses to run unless the installed app is a debuggable build (release builds ignore the dev URL); `auto:dev` installs one.
@@ -239,3 +286,48 @@ is never committed or handed to the WebView/JS:
 - Unset (CI, a plain `auto:dev`), both fields are empty and live reads stay off. To carry it in a debug install, export
   `HOLOCENE_AUTO_DEVICE_SECRET="$(op read 'op://DeLoSecrets/Holocene Auto digest device/secret')"` in that shell first.
 - The server side is `JEV_DIGEST_DEVICES` on `jev-rollup serve` (loopback 8768), keyed by the same device id.
+
+### Parent Honda findings S4–S7: source repairs, not acceptance
+
+The parent report `evidence/holoc-94/honda-driving-check-candidate-8ddc454.md` describes rejected 8ddc454,
+local Vite and a debug APK with **simulated installer attribution**, not genuine Play delivery or served
+Pad parity. Its measured denial/re-prompt and routing/feedback defects informed these source changes:
+
+- Native recovery cues are wheel-first. Default gestures were not changed; keyboard F2 remains usable
+  only on hosts delivering it. No promise is made that Honda forwards F2.
+- Explicit **Enable reply sound** answers once: native ready without a browser unlock requirement (not
+  speaker proof), real-browser unlocked after awaited play, already ready, still locked, call-held or busy.
+  Mount and automatic key-unlock attempts remain silent. No audio unlock/play is attempted during call,
+  arming, capture or reply playback. Native status uses the existing pad-event/single-arbiter cue; busy
+  feedback waits for the microphone to close instead of being recorded into the memo.
+- Recent-key speech is a bounded route/key/press-or-release/action-or-refusal summary. Exact raw logs,
+  parked inspection and upload remain unchanged. Host callbacks log exact masks/diagnostics but speak a
+  concise restriction/availability cue; ordinary user outcomes are not blanket-suppressed.
+- Deliberate menu/navigation cues replace only ordinary public UI in the same navigation group, then
+  respect the existing speaker-tail drain. They never cut private readback, agent replies or arming safety.
+- A blocked note's native permission owner speaks the authoritative NO_SETUP message. Its correlated
+  failure is annotated as already announced; page error state and native input-lock release still occur,
+  without a second failure cue. Other permission denials retain their normal feedback.
+
+Compiled framework-stub checks and fresh built Chromium regressions cover these paths. Genuine Play,
+actual Honda wheel/permission/speaker acceptance and served/hub-installed parity remain parent-owned,
+UNPROVEN. Moving NO_SETUP without an earlier grant remains BLOCKED.
+
+### Round-two lifecycle corrections (source candidate only)
+
+Settings validation protects the whole spoken operation, not just menu entry: removing or overwriting
+final Confirm, selection or Cancel is refused before persistence. MENU-only text is invalid. Default reset
+uses the same validated path. Existing stored legacy maps are read without arbitrary remapping; no
+unmapped/protected key is captured to invent missing actions.
+
+Wingman Cancel closes and clears the shared navigator's executable selection, including capture Cancel.
+The next Confirm when closed only reopens/announces the initial action; it does not execute stale Save,
+amend, replace, end or an ordinary action. A subsequent deliberate confirmation/reselection is required.
+
+A native permission overlay may temporarily pause the Activity without discarding its original consent
+result. The host retains only the exact dispatched shared consent-request object, attempt, WebView and
+page generation; a nativePending flag alone is insufficient. Result feedback is deferred until that
+still-current page resumes, and always asks for an explicit retry—grant never opens the mic. Explicit
+Cancel, page replacement, finishing/configuration departure, or true background onStop invalidates that
+claim. Pending/arming starts are discarded on departure. Established live native/page notes retain their existing Stop & Send pause handoff, close the microphone, and never restart on resume.
+These are executable source/fixture guarantees, not a physical Android dialog or genuine Play/Honda proof.

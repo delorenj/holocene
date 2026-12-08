@@ -53,6 +53,7 @@ object PadModes {
     fun of(isCarHost: Boolean, ux: HostUx): PadMode =
         if (!isCarHost || ux.unrestricted) PadMode.PARKED else PadMode.DRIVING
 
-    /** Diagnostics (probes, key inspector, settings) are for a stopped car or a desk phone only. */
-    fun diagnosticsAllowed(mode: PadMode): Boolean = mode == PadMode.PARKED
+    /** Restricted Diagnostics uses SpokenActions, not the visual editor. */
+    @Suppress("UNUSED_PARAMETER")
+    fun diagnosticsAllowed(mode: PadMode): Boolean = true
 }

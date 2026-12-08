@@ -15,6 +15,10 @@ import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_W
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
+import { ActionNavigator, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo } from './driving'
+import { rosterDb } from './pad-store'
+import { getOperatorObserver } from './operator'
+import { sayPrivateUi } from './private-speech'
 import { WingmanSurface } from './wingman.tsx'
 import { surfaceFromSearch } from './wingman'
 
@@ -98,6 +102,18 @@ function startAnalyser(stream: MediaStream, onLevel: (l: number) => void): { sto
   } catch {
     return null
   }
+}
+
+// A non-empty, bounded silent clip. A zero-frame WAV can end after pump() claims a reply,
+// misattributing the unlock's ended event to that unheard reply.
+function silentUnlockClip(): string {
+  const bytes = new Uint8Array(844), data = new DataView(bytes.buffer)
+  const text = (at: number, value: string) => bytes.set(new TextEncoder().encode(value), at)
+  text(0, 'RIFF'); data.setUint32(4, 836, true); text(8, 'WAVEfmt '); data.setUint32(16, 16, true)
+  data.setUint16(20, 1, true); data.setUint16(22, 1, true); data.setUint32(24, 8000, true)
+  data.setUint32(28, 16000, true); data.setUint16(32, 2, true); data.setUint16(34, 16, true)
+  text(36, 'data'); data.setUint32(40, 800, true)
+  return 'data:audio/wav;base64,' + btoa(String.fromCharCode(...bytes))
 }
 
 // ---- memo id: the same uuid5(URL, "s3://holocene-auto/<key>") the proxy and the watcher derive ----
@@ -229,22 +245,6 @@ const outboxDel = (key: string) => idbRun('readwrite', (s) => s.delete(key))
 
 // The last good roster, in its own database (never in the outbox's store, which is read whole as pending uploads).
 // IndexedDB is what survives a cold start in the car: localStorage is emptied and the native prefs take one key.
-function rosterDb<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open('agentpad-roster', 1)
-      req.onupgradeneeded = () => req.result.createObjectStore('kv')
-      req.onerror = () => resolve(null)
-      req.onsuccess = () => {
-        try {
-          const r = fn(req.result.transaction('kv', mode).objectStore('kv'))
-          r.onsuccess = () => resolve(r.result)
-          r.onerror = () => resolve(null)
-        } catch { resolve(null) }
-      }
-    } catch { resolve(null) }
-  })
-}
 const rosterDbGet = async () => {
   const raw = await rosterDb<unknown>('readonly', (s) => s.get('roster'))
   const list = normRoster(raw)
@@ -341,27 +341,6 @@ function renderedAt(key: string): number {
 // window.__hnControl({action}) (wheel / rotary) and learns what happened through HoloceneNative.padEvent(json),
 // which it speaks ("Holocene", "Recording for Holocene", "Sent to Holocene"). Every call is feature-detected:
 // in a normal browser or an old host nothing here does anything.
-type HostInfo = { driving: boolean; noVideo: boolean; noText: boolean; maxLabel: number; maxItems: number }
-const PARKED_HOST: HostInfo = { driving: false, noVideo: false, noText: false, maxLabel: 0, maxItems: 0 }
-function normHost(h: unknown): HostInfo {
-  const o = (h || {}) as Partial<HostInfo>
-  return {
-    driving: !!o.driving, noVideo: !!o.noVideo, noText: !!o.noText,
-    maxLabel: typeof o.maxLabel === 'number' ? o.maxLabel : 0,
-    maxItems: typeof o.maxItems === 'number' ? o.maxItems : 0,
-  }
-}
-function readHost(): HostInfo {
-  try {
-    const raw = (window as any).HoloceneNative?.hostState?.()
-    if (raw) return normHost(JSON.parse(raw))
-  } catch { /* old host or bad json */ }
-  try {
-    // ?driving=1 previews the driving layout in a normal browser.
-    if (new URLSearchParams(location.search).get('driving') === '1') return { driving: true, noVideo: true, noText: true, maxLabel: 0, maxItems: 0 }
-  } catch { /* no location */ }
-  return PARKED_HOST
-}
 type PadEventMsg = { t: string; id?: string; name?: string; reason?: string }
 function emitHost(e: PadEventMsg) {
   try { (window as any).HoloceneNative?.padEvent?.(JSON.stringify(e)) } catch { /* host bridge absent */ }
@@ -448,6 +427,7 @@ function Swatch({ a }: { a: Agent }) {
 }
 
 function App() {
+  const [operatorCalls] = useState(getOperatorObserver)
   const [cachedRoster] = useState(rosterGet)
   const [agents, setAgents] = useState<Agent[]>(() => cachedRoster || FALLBACK_AGENTS)
   const [rosterReady, setRosterReady] = useState(!!cachedRoster)
@@ -487,6 +467,11 @@ function App() {
   drivingRef.current = host.driving
   const [phase, setPhase] = useState<PadPhase>('idle')
   const arming = useRef(false)
+  const captureEpoch = useRef(0)
+  const nativeAttempt = useRef<string | null>(null)
+  const cancellingCapture = useRef(false)
+  const actionNavigator = useRef(new ActionNavigator()).current
+  const closeActions = () => { actionNavigator.close(); emitHost({ t: 'menu_state', reason: 'closed' }) }
   const discardRef = useRef(false)
   const selectedRef = useRef<Agent | null>(null)
   const recordingRef = useRef(false)
@@ -536,6 +521,7 @@ function App() {
   const recStart = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const unlockedRef = useRef(false)
+  const unlockingRef = useRef(false)
   const stopEmitted = useRef(false) // the host heard 'stopped' for the current note
   const flight = useRef(new InFlight()).current
 
@@ -649,7 +635,7 @@ function App() {
   const onCallNow = () => holding(callState.current, Date.now(), HOST_KIND === 'car')
   const applyCallRef = useRef<(next: CallState) => void>(() => {})
   // A push `call` event or an on_call refusal: newer than any endpoint read sent before it (askOperator)
-  const callEvent = (next: CallState) => { callEventAt.current = Date.now(); applyCallRef.current(next) }
+  const callEvent = (next: CallState) => { callEventAt.current = Date.now(); operatorCalls.acceptState(next); applyCallRef.current(next) }
   const holdFor = (key: string): Promise<ClaimAnswer> => {
     const cur = holdInflight.current.get(key)
     if (cur) return cur
@@ -1376,58 +1362,56 @@ function App() {
     else { setStatus('call ended'); pump.current() }
   }
   applyCallRef.current = (next: CallState) => { callState.current = next; evalCall() }
-  const askOperator = async () => {
-    const asked = callAsked.current = Date.now()
-    try {
-      const info = await fetchWithin('/upload/operator', CALL_FETCH_MS, async (r) => parseCall(await r.json()), { cache: 'no-store' })
-      // In order: a push event or a claim refusal that landed while this read was out is newer than its answer, and so
-      // is a read sent after this one that already answered. Two reads overlapping (hello, resync, the recheck) are
-      // ordered by when they were sent, not by which landed first.
-      if (info && asked >= callEventAt.current && asked > callReadAsked.current) {
-        callReadAsked.current = asked
-        applyCallRef.current(noteCall(callState.current, info, Date.now()))
-      }
-    } catch { /* fail-open: an older proxy (404) or no answer changes nothing; a believed call fades after CALL_TRUST_MS */ }
-  }
+  const askOperator = async () => { await operatorCalls.refresh(); applyCallRef.current(operatorCalls.state) }
   const askOperatorRef = useRef(askOperator)
   askOperatorRef.current = askOperator
-  // Once at boot, then every few seconds: re-read while a call is believed (a missed hang-up event, a proxy gone quiet),
-  // and while the push stream is not live (its `call` event cannot arrive: the read is what catches a call starting).
-  useEffect(() => {
-    void askOperatorRef.current()
-    const t = window.setInterval(() => {
-      const now = Date.now()
-      if (recheckDue(callState.current, callAsked.current, now, pushLive(push.current.heardAt, push.current.nats, now))) void askOperatorRef.current().then(() => applyCallRef.current(callState.current))
-      else applyCallRef.current(callState.current)
-    }, 2_500)
-    return () => window.clearInterval(t)
-  }, [])
+  useEffect(() => operatorCalls.subscribe(() => applyCallRef.current(operatorCalls.state)), [operatorCalls])
 
   // Unlock audio on first user gesture (browser autoplay policy)
-  const unlockAudio = useCallback(async () => {
-    if (!audioRef.current || nativeReply()) return
+  const unlockAudio = useCallback(async (explicit = true) => {
+    const outcome = (reason: keyof typeof SOUND_STATUS) => {
+      if (!explicit) return
+      setStatus(SOUND_STATUS[reason])
+      if ((window as any).HoloceneNative) emitHost({ t: 'sound', reason }) // existing single native arbiter, including mic-safe queueing
+      else sayUi(SOUND_STATUS[reason])
+    }
+    if (onCallNow()) { outcome('held'); return }
+    if (recordingRef.current || arming.current || playingKey.current || unlockingRef.current) { outcome('busy'); return }
+    if (nativeReply()) { unlockedRef.current = true; setSoundUnlocked(true); outcome('native_ready'); pump.current(); return }
+    if (unlockedRef.current) { outcome('already_ready'); return }
+    const el = audioRef.current
+    if (!el) { outcome('locked'); return }
+    unlockingRef.current = true
+    let cleanup = () => {}
     try {
-      audioRef.current.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAAAA='
-      await audioRef.current.play()
+      // Do not claim a reply until the unlock's media events have all been dispatched.
+      const ended = new Promise<void>((resolve) => {
+        const done = () => resolve()
+        const timer = window.setTimeout(done, 3000)
+        el.addEventListener('ended', done, { once: true })
+        cleanup = () => { window.clearTimeout(timer); el.removeEventListener('ended', done) }
+      })
+      el.src = silentUnlockClip()
+      await el.play() // initiated synchronously inside the allowed physical input
+      await ended
+      el.pause()
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+      if (onCallNow()) { outcome('held'); return }
+      if (recordingRef.current || arming.current) { outcome('busy'); return }
       unlockedRef.current = true
       setSoundUnlocked(true)
-      setStatus('sound on')
-      pump.current()
+      if (explicit) outcome('unlocked')
     } catch {
-      setStatus('tap again to enable sound')
+      outcome('locked')
+    } finally {
+      cleanup()
+      unlockingRef.current = false
     }
+    if (unlockedRef.current) pump.current()
   }, [])
 
-  // Silent unlock on mount: succeeds inside the Holocene Auto WebView (no gesture required),
-  // fails quietly in normal browsers where the "Tap to enable sound" button stays.
-  useEffect(() => {
-    const el = audioRef.current
-    if (!el) return
-    // The native player needs no autoplay unlock, and the silent clip would take (and keep) audio focus from the radio.
-    if (nativeReply()) { unlockedRef.current = true; setSoundUnlocked(true); return }
-    el.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQAAAAA='
-    el.play().then(() => { unlockedRef.current = true; setSoundUnlocked(true); setStatus('sound on'); pump.current() }, () => {})
-  }, [])
+  // Native replies have no browser autoplay gate. Browser mount tries quietly; a real key retries if blocked.
+  useEffect(() => { void unlockAudio(false) }, [unlockAudio])
 
   // Poll for replies newer than lastDone (across UTC midnight and any number of keys), queue the fresh ones in
   // order, and say so (beacon 'skipped') about any recent reply the pad chooses not to play.
@@ -1503,55 +1487,15 @@ function App() {
     if (f && !f.finalAt) pollFlightSoon(ev.memo_id)
   }
   useEffect(() => {
-    if (typeof EventSource === 'undefined') return
-    let es: EventSource | null = null
-    let stopped = false
-    let failures = 0
-    let retry = 0
-    let openedAt = 0
-    const heard = (nats?: unknown) => {
-      push.current.heardAt = Date.now()
-      if (typeof nats === 'boolean') push.current.nats = nats
-    }
-    const data = (e: Event) => { try { return JSON.parse((e as MessageEvent).data) } catch { return null } }
-    const close = () => { try { es?.close() } catch { /* already closed */ } es = null; push.current.heardAt = 0 }
-    const open = () => {
-      if (stopped || es) return
-      // device + host: the proxy knows which car is live, so the watcher can leave the Earshot phone copy out for it.
-      const url = `/upload/events?device=${encodeURIComponent(DEVICE.id)}&host=${HOST_KIND}`
-      try { es = new EventSource(url) } catch { schedule(); return }
-      openedAt = Date.now()
-      // catch up on what a gap missed (the call state too: a hang-up may have happened while the stream was down)
-      es.addEventListener('hello', (e) => { failures = 0; heard(data(e)?.nats); pollNow.current(); void askOperatorRef.current() })
-      es.addEventListener('beat', (e) => heard(data(e)?.nats))
-      // an overflow may have dropped a `call` event too: re-read the call state, not only the replies
-      es.addEventListener('resync', () => { heard(); pollNow.current(); void askOperatorRef.current() })
-      es.addEventListener('memo', (e) => {
-        heard()
-        const ev = parsePush((e as MessageEvent).data)
-        if (ev) { try { onPushRef.current(ev) } catch { /* never let one event stop the stream */ } }
-      })
-      // The operator's phone call began or ended (callhold.ts): its own event, so the memo parser above is untouched.
-      es.addEventListener('call', (e) => {
-        heard()
-        const info = parseCall((e as MessageEvent).data)
-        if (info) { try { callEvent(noteCall(callState.current, info, Date.now())) } catch { /* never stop the stream */ } }
-      })
-      // CONNECTING: the browser retries by itself (retry: 3000). CLOSED: an error status, start again with a backoff.
-      es.onerror = () => { if (es && es.readyState === EventSource.CLOSED) { close(); schedule() } }
-    }
-    const schedule = () => {
-      window.clearTimeout(retry)
-      if (!stopped) retry = window.setTimeout(open, pushBackoff(failures++))
-    }
-    void ready.current!.then(open)
-    // A stream that stopped speaking is dropped and opened again (the proxy beats every 15 s).
-    const watch = window.setInterval(() => {
-      const last = push.current.heardAt || openedAt
-      if (es && es.readyState !== EventSource.CLOSED && last && Date.now() - last > PUSH_STALE_MS) { close(); schedule() }
-    }, 10_000)
-    return () => { stopped = true; window.clearTimeout(retry); window.clearInterval(watch); close() }
-  }, [])
+    const unsubscribe = operatorCalls.feed((kind, data) => {
+      push.current.heardAt = operatorCalls.heardAt
+      push.current.nats = operatorCalls.nats
+      if (kind === 'hello' || kind === 'resync') pollNow.current()
+      if (kind === 'memo') { const ev = parsePush(data); if (ev) onPushRef.current(ev) }
+    })
+    void ready.current!.then(() => operatorCalls.device(DEVICE.id))
+    return unsubscribe
+  }, [operatorCalls])
 
   // Live level from whichever capture source is active (native host callback or browser analyser).
   const onLevel = useCallback((l: number) => {
@@ -1704,6 +1648,7 @@ function App() {
     if (capture && action === 'advisory') {
       // Driving: the device's silence verdict is advisory only. Upload it and let the watcher's ffmpeg decide.
       capture = { ...capture, sent_anyway: true }
+      emitHost({ t: 'capture_advisory', name: agent.name })
     }
     if (capture && action === 'hold') {
       setSilentHold({ agent, key, blob, capture, ms })
@@ -1735,6 +1680,8 @@ function App() {
     cancelEntry.current()
     nativeDigest() && (window as any).HoloceneNative?.interruptSummary?.(digestNonce.current)
     const agent = selected
+    const epoch = ++captureEpoch.current
+    closeActions()
     interruptReply()
     stopEmitted.current = false
     setMemoShort(null)
@@ -1746,8 +1693,15 @@ function App() {
     const mk = (ext: string) => `${INBOX_PREFIX}/${agent.id}/${todayPrefix()}/${ts()}.${ext}`
     // Inside the Holocene Auto app the WebView's own mic capture is unreliable on car audio stacks,
     // so the host injects a native recorder. Same upload path, different capture source.
-    const native = (window as any).HoloceneNative as { start(): void; startFor?(name: string): void; stop(): void; micClosed?(): void } | undefined
+    const native = (window as any).HoloceneNative as any
     if (native) {
+      if (native.captureVersion?.() !== 2 || !native.beginCapture || !native.cancelCapture || !native.stopCapture) {
+        setPhase('error'); setStatus('native host update required for safe recording')
+        emitHost({ t: 'failed', reason: 'native_capture_protocol' }); return
+      }
+      const attempt = `pad:${crypto.randomUUID()}`
+      nativeAttempt.current = attempt
+      cancellingCapture.current = false
       const key = mk('ogg')
       noteKey.current = key
       const w = window as any
@@ -1757,15 +1711,36 @@ function App() {
       const started = await new Promise<{ ok: boolean; err: string }>((resolve) => {
         // A host that never answers (its arming watchdog gave up after 15 s) must not leave the pad refusing every
         // later start: after 20 s this start counts as interrupted.
-        const t = window.setTimeout(() => resolve({ ok: false, err: 'interrupted' }), 20000)
-        w.__hnStarted = (ok: boolean, err: string) => { window.clearTimeout(t); resolve({ ok, err }) }
-        // startFor names the agent so the host can say "Recording for X" before the mic opens (never recorded).
-        if (native.startFor) native.startFor(agent.name)
-        else native.start()
+        const t = window.setTimeout(() => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }, 20000)
+        w.__hnCaptureStarted = (id: string, ok: boolean, err: string) => {
+          if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
+          window.clearTimeout(t); resolve({ ok, err })
+        }
+        w.__hnCaptureCancelled = (id: string) => {
+          if (id !== attempt || nativeAttempt.current !== id) return
+          window.clearTimeout(t)
+          nativeAttempt.current = null
+          nativeActive.current = false
+          recordingRef.current = false
+          cancellingCapture.current = false
+          arming.current = false
+          captureEpoch.current++
+          setRecording(false); setPhase('cancelled'); setStatus('cancelled')
+          emitHost({ t: 'cancelled', name: agent.name })
+          resolve({ ok: false, err: 'cancelled' })
+        }
+        native.beginCapture(attempt, agent.name)
       })
+      if (epoch !== captureEpoch.current) return
       arming.current = false
       if (!started.ok) {
-        setPhase(started.err === 'interrupted' ? 'idle' : 'error')
+        nativeAttempt.current = null
+        setPhase(started.err === 'interrupted' || started.err === 'permission_granted_retry' ? 'idle' : 'error')
+        if (started.err === 'permission_granted_retry') {
+          emitHost({ t: 'ready', reason: 'permission_granted_retry' })
+          setStatus('microphone granted; ready to retry recording')
+          return
+        }
         if (started.err !== 'interrupted') emitHost({ t: 'failed', reason: started.err || 'mic' })
         setStatus(`mic unavailable: ${started.err || 'unknown'}`)
         clientEvent({ event: 'record_failed', key, error: `native recorder start failed: ${started.err || 'unknown'}`, code: 'mic_unavailable', retryable: false })
@@ -1775,7 +1750,9 @@ function App() {
       recordingRef.current = true // at once, not only after the next render: no pump in between
       recStart.current = Date.now()
       clientEvent({ event: 'record_started', key })
-      w.__hnStopped = async (b64: string, mime: string, cap?: unknown) => {
+      w.__hnCaptureStopped = async (id: string, b64: string, mime: string, cap?: unknown) => {
+        if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
+        nativeAttempt.current = null
         nativeActive.current = false
         setRecording(false)
         noteEnded(agent)
@@ -1821,17 +1798,20 @@ function App() {
       let late = false
       stream = await Promise.race([
         navigator.mediaDevices.getUserMedia({ audio: true }).then((st) => {
-          if (late) st.getTracks().forEach((t) => t.stop())
+          if (late || epoch !== captureEpoch.current) st.getTracks().forEach((t) => t.stop())
           return st
         }),
         new Promise<never>((_, reject) => setTimeout(() => { late = true; reject(Object.assign(new Error('no answer in 20 s'), { name: 'Timeout' })) }, 20000)),
       ])
     } catch (e) {
+      if (epoch !== captureEpoch.current) return
       disarm('error')
+      emitHost({ t: 'failed', reason: (e as Error).name })
       setStatus(`mic unavailable: ${(e as Error).name}`)
       clientEvent({ event: 'record_failed', key: kBrowser, error: `getUserMedia: ${(e as Error).name}`, code: 'mic_unavailable', retryable: false })
       return
     }
+    if (epoch !== captureEpoch.current) { stream.getTracks().forEach(t => t.stop()); return }
     // Tell the Android host when the stream closes so it knows no mic is open (no-op in a browser).
     const closeStream = () => {
       stream.getTracks().forEach((t) => t.stop())
@@ -1925,16 +1905,29 @@ function App() {
     stopEmitted.current = true
     // The car says the short "Got it, sending." (pace.ts): the name was said at the start, and the reply waits behind it.
     emitHost({ t: 'stopped', name: stopAckName(HOST_KIND, selectedRef.current?.name) })
-    if (nativeActive.current) { (window as any).HoloceneNative.stop(); return }
+    if (nativeActive.current) { (window as any).HoloceneNative.stopCapture(nativeAttempt.current); return }
     mediaRecorder.current?.stop()
   }, [])
 
   // Throw the note away (wheel: hold play/pause, or the stop key). Goes through the normal stop path, which drops it.
   const cancelRecording = useCallback(() => {
+    if (nativeAttempt.current) {
+      cancellingCapture.current = true
+      stopEmitted.current = true
+      setStatus('cancelling; waiting for native discard acknowledgement')
+      ;(window as any).HoloceneNative.cancelCapture(nativeAttempt.current)
+      return // keep attempt and input lock until native confirms the mic is closed
+    }
+    if (arming.current && !recordingRef.current) {
+      captureEpoch.current++; arming.current = false
+      setPhase('cancelled'); setStatus('cancelled')
+      emitHost({ t: 'cancelled', name: selectedRef.current?.name }); return
+    }
+    if (!recordingRef.current) { sayUi('No active capture. Nothing discarded.'); return }
     discardRef.current = true
     stopEmitted.current = true
     emitHost({ t: 'cancelled', name: selectedRef.current?.name })
-    if (nativeActive.current) { (window as any).HoloceneNative.stop(); return }
+    if (nativeActive.current) return
     mediaRecorder.current?.stop()
   }, [])
 
@@ -1997,6 +1990,18 @@ function App() {
   // record start, and a spoken name that does not match the memo would be worse than no switch.
   controlRef.current = (c) => {
     const a = c.action
+    if (!unlockedRef.current && !(actionNavigator.open && a === 'toggle_record' && actionNavigator.id === 'sound')) void unlockAudio(false) // synchronous play() begins within a real keyboard gesture
+    if (a === 'menu' && !recordingRef.current && !arming.current) {
+      emitHost({ t: 'menu_state', reason: 'open' })
+      sayUi((actionNavigator.enter(pageActions)?.label ?? 'No actions available') + '. Previous or next chooses, confirm applies, Cancel leaves.')
+      return
+    }
+    if (actionNavigator.open) {
+      if (a === 'select_next' || a === 'select_prev') sayUi(actionNavigator.move(pageActions, a === 'select_next' ? 1 : -1)?.label ?? 'No actions available')
+      else if (a === 'toggle_record') { if (!actionNavigator.apply(pageActions)) sayUi('Action changed. Select it again before confirming.') }
+      else if (a === 'cancel') { closeActions(); sayUi('Menu cancelled.') }
+      return
+    }
     if (c.action === 'back') { backToGrid(); return }
     if (a === 'select_next' || a === 'select_prev') {
       if (recordingRef.current || arming.current) { emitHost({ t: 'refused', reason: 'recording' }); return }
@@ -2008,7 +2013,7 @@ function App() {
       else if (!selectedRef.current) emitHost({ t: 'refused', reason: 'no_agent' })
       else void startRecording()
     } else if (a === 'cancel') {
-      if (recordingRef.current) cancelRecording()
+      if (recordingRef.current || arming.current) cancelRecording()
     } else if (a === 'stop') {
       // The app was backgrounded mid-note: finish and send it (never start one).
       if (recordingRef.current) stopRecording()
@@ -2028,8 +2033,13 @@ function App() {
         nativeDigest() && w.HoloceneNative?.interruptSummary?.(digestNonce.current)
       }
     }
+    const key = (e: KeyboardEvent) => {
+      const action = commandKey(e)
+      if (action) { e.preventDefault(); controlRef.current({ action, via: 'keyboard' }) }
+    }
+    document.addEventListener('keydown', key)
     document.addEventListener('visibilitychange', hidden)
-    return () => { document.removeEventListener('visibilitychange', hidden); delete w.__hnControl; delete w.__hnHost }
+    return () => { document.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', hidden); delete w.__hnControl; delete w.__hnHost }
   }, [])
 
   // ---- roster: refreshed on start, every 2 minutes and on return to the foreground. A new order is applied only
@@ -2256,11 +2266,36 @@ function App() {
       nativeDigest() && (window as any).HoloceneNative?.playSummary?.(selected.id, digest.sourceSessionId, digest.digestId, digestNonce.current)
     }
   }
+  const pageActions: DrivingAction[] = [
+    { id: 'record', label: recording ? 'Stop and send recording' : 'Record for selected agent', run: () => {
+      closeActions(); controlRef.current({ action: 'toggle_record' })
+    } },
+    { id: 'cancel', label: 'Cancel capture', run: () => { closeActions(); cancelRecording() } },
+    { id: 'grid', label: 'All agents', run: () => { backToGrid(); sayUi('All agents. Previous and next choose an agent.'); closeActions() } },
+    { id: 'summary', label: 'Replay selected session summary', run: () => {
+      closeActions()
+      if (onCallNow()) sayUi('On a call. Summary held.')
+      else if (!digestFresh || !(window as any).HoloceneNative?.playSummary) sayUi('Summary voice unavailable or stale. Nothing played.')
+      else replaySummary()
+    } },
+    { id: 'state', label: 'Read selected agent and delivery state', run: () => {
+      if (onCallNow()) return
+      sayPrivateUi(`${selected?.name ?? 'No agent selected'}. ${focusStatus}. ${status}. ${outboxCount} notes queued. ${rejectedCount} rejected notes retained. ${stale ? stalenessText(stale) : ''}`)
+    } },
+    { id: 'sound', label: 'Enable reply sound', run: () => { void unlockAudio() } },
+    ...(['mine', 'all'] as const).map(scope => ({ id: `replies-${scope}`, label: `Set future reply scope to ${scope}`, run: () => {
+      playAll.current = scope === 'all'; lsSet('agentpad.replies', scope)
+      sayUi(`Future replies set to ${scope === 'all' ? 'all devices' : 'this device'}. Existing queue unchanged.`)
+    } })),
+    ...(silentHold ? [{ id: 'send-anyway', label: `Send held silent note to ${silentHold.agent.name} anyway`, run: () => {
+      closeActions(); void sendAnyway()
+    } }, { id: 'discard-held', label: 'Discard held silent note', run: () => { setSilentHold(null); sayUi('Held note discarded; not sent.') } }] : []),
+  ]
   return (
     <div className={`pad${host.driving ? ' drive' : ''}${host.noVideo || host.driving ? ' still' : ''}${host.noText ? ' no-text' : ''}`}>
       <style>{CSS}</style>
       {!soundUnlocked && !host.driving && (
-        <button className="unlock" onClick={unlockAudio}>
+        <button className="unlock" onClick={() => void unlockAudio()}>
           🔊 Tap to enable sound
         </button>
       )}
@@ -2350,8 +2385,9 @@ function App() {
       <audio
         ref={audioRef}
         style={{ display: 'none' }}
-        onPlaying={() => { if (playingKey.current && !playingProgress.current) { report('started'); setStatus('playing reply') } }}
+        onPlaying={() => { if (!unlockingRef.current && playingKey.current && !playingProgress.current) { report('started'); setStatus('playing reply') } }}
         onEnded={(e) => {
+          if (unlockingRef.current) return
           if (playingProgress.current) { endProgress(); return }
           const key = playingKey.current
           if (!key) return
@@ -2360,6 +2396,7 @@ function App() {
           finish(key)
         }}
         onError={(e) => {
+          if (unlockingRef.current) return
           if (playingProgress.current) { endProgress(); return }
           const key = playingKey.current
           if (!key) return
@@ -2431,8 +2468,7 @@ const CSS = `
 .silent { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:14px 18px; border-radius:16px; border:3px solid #ffb454; background:#2a2112; color:#ffd9a0; font-size:clamp(20px,2.4vw,28px); line-height:1.25; }
 .silent strong { color:#ffb454; font-size:clamp(24px,3vw,34px); }
 .still *, .still *::before, .still *::after { animation:none !important; transition:none !important; }
-/* The requested thinking indicator is the sole driving motion exception; no reply/record/meter motion. */
-.drive.still .tile.thinking .thinking-label { animation:thinking-pulse 1.8s ease-in-out infinite !important; }
+/* NO_VIDEO remains authoritative, including thinking cues. */
 @media (prefers-reduced-motion: reduce) { .drive.still .tile.thinking .thinking-label { animation:none !important; } }
 /* Driving keeps the parked grid and controls. Only the thinking cue may animate; reply cues remain static. */
 .drive .tile.speaking { background:var(--c); border-color:#fff; }
