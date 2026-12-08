@@ -62,3 +62,55 @@ test('old native host never receives private fallback and incomplete native read
   p.retry();assert.equal(n,3,'explicit retry, not false completion or skipped suffix')
   assert.equal(texts.at(-1),'whole original','navigation cannot overwrite the failed readback suffix')
 })
+
+test('F-Q8: a readback the native side silently dropped is sent again when admission returns, once, under a new id', () => {
+  const now = 1700000000000
+  const o = new OperatorObserver(false, fetch, () => now, null)
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  const sent: { id: string; text: string }[] = [], cancelled: string[] = []
+  let drop = true
+  const host: any = { __hnDigestNonce: 'fixture', HoloceneNative: {
+    privateSpeechAdmission() {},
+    // The native gate was closed at the instant of the call: it returns with no phase callback at all.
+    speakPrivateUi: (id: string, text: string) => { if (!drop) sent.push({ id, text }); else sent.push({ id: 'dropped:' + id, text }) },
+    cancelPrivateUi: (id: string) => cancelled.push(id),
+  } }
+  const p = new PrivateSpeech(o, host)
+  p.request('only readback', true)
+  assert.equal(sent.length, 1)
+  const first = sent[0].id.replace('dropped:', '')
+  // No admission change: nothing is guessed, the request stays owned by native (no duplicate speech).
+  o.acceptState(o.state)
+  assert.equal(sent.length, 1)
+  // A call starts, then ends: admission returns. The silent drop is retried; the old id is cancelled first.
+  o.acceptState(noteCall(o.state, { onCall: true, call: 'active', since: 1 }, now))
+  drop = false
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  assert.equal(sent.length, 2, 'the lost readback is not left dead')
+  assert.equal(sent[1].text, 'only readback')
+  assert.deepEqual(cancelled, [first], 'the old native id is cancelled before the resend, so it cannot also speak')
+  assert.notEqual(sent[1].id, first)
+  // A late phase of the old id changes nothing; the new id ends cleanly.
+  host.__hnPrivateUi(first, 'ended'); o.acceptState(o.state); assert.equal(sent.length, 2)
+  host.__hnPrivateUi(sent[1].id, 'ended'); o.acceptState(o.state); assert.equal(sent.length, 2, 'finished readback is not repeated')
+})
+
+test('F-Q8: a request native reports as held is resumed by native, never resent by the page', () => {
+  const now = 1700000000000
+  const o = new OperatorObserver(false, fetch, () => now, null)
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  const sent: string[] = [], cancelled: string[] = []
+  let id = ''
+  const host: any = { __hnDigestNonce: 'fixture', HoloceneNative: {
+    privateSpeechAdmission() {}, speakPrivateUi: (i: string, text: string) => { id = i; sent.push(text) }, cancelPrivateUi: (i: string) => cancelled.push(i) } }
+  const p = new PrivateSpeech(o, host)
+  p.request('held readback', true)
+  o.acceptState(noteCall(o.state, { onCall: true, call: 'active', since: 1 }, now))
+  host.__hnPrivateUi(id, 'held') // the real host's halt('privacy_hold')
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  assert.deepEqual(sent, ['held readback'], 'one send: the held request resumes natively')
+  assert.deepEqual(cancelled, [])
+  host.__hnPrivateUi(id, 'ended')
+  p.request('next', false)
+  assert.deepEqual(sent, ['held readback', 'next'])
+})

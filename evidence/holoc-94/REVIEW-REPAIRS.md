@@ -170,3 +170,15 @@ checks, not Android instrumentation, physical audio, real Play trust, served Pad
 Final independent exact-SHA SPEC + QUALITY remain required for the descendant checkpoint containing this
 repair document. The carrier left changes unstaged; the supervisor repeated all final gates and owns the
 explicit branch commit/push. AC7/AC9 remain UNPROVEN; no-grant moving NO_SETUP BLOCKED.
+
+## Correction, 2026-12-08 (HOLOC-95 R1)
+
+The line "All inherited assertions preserved" in "Current verification" above (and the same claim in `CHECKS.md`, "R2
+leaves prior-candidate assertions unchanged") is **not accurate for one assertion**. In `apps/agent-pad/tests/activity.browser.mjs`
+the driving thinking-pulse expectation was inverted by `8ddc454`: before it, the driving cue asserted
+`animation: 'thinking-pulse'` (the sole driving motion exception from `aee0fe4`); after it, the same three assertions expect
+`animation: 'none'` (the matching `.drive.still .tile.thinking .thinking-label` pulse rule was deleted from `main.tsx`).
+That is a deliberate behaviour change under NO_VIDEO ("NO_VIDEO suppresses all motion, including thinking cues" in
+`apps/auto/DEV.md`) and the standing rule that the Pad stays still while driving. The visible "Thinking" label is unchanged.
+The behaviour complies with the policy; only the "preserved" wording was wrong. The history above is left as written.
+HOLOC-95 adds an explicit comment and an assertion in `activity.browser.mjs` that no element of the driving pad animates.

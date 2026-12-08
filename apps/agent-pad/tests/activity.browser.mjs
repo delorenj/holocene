@@ -142,7 +142,18 @@ try {
   await page.evaluate(() => window.__hnHost({ driving: true, noVideo: true, noText: false, maxItems: 0, maxLabel: 0 }))
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.status')).display !== 'none')
   console.log('PASS driving status visible without NO_TEXT, hidden with NO_TEXT, restored when cleared')
+  // Driving keeps thinking cues STATIC (NO_VIDEO, and the memory "pad stays still while driving"): the visible "Thinking"
+  // label stays, nothing pulses. HOLOC-94 (8ddc454) inverted this expectation from the earlier 'thinking-pulse' driving
+  // exception (aee0fe4); it is a deliberate behaviour change, not an inherited assertion preserved (HOLOC-95 R1, and the
+  // correction note in evidence/holoc-94/REVIEW-REPAIRS.md). Do not restore the pulse under .drive.still.
   assert.deepEqual(await cues(), Array.from({ length: 3 }, () => ({ animation: 'none', label: 'Thinking', visible: true })))
+  assert.equal(await page.evaluate(() => {
+    const pad = document.querySelector('.pad.drive.still')
+    if (!pad) return 'driving pad is not in the still state'
+    const moving = [pad, ...pad.querySelectorAll('*')].filter((el) => ['', 'none'].indexOf(getComputedStyle(el).animationName) < 0 ||
+      ['::before', '::after'].some((pe) => !['', 'none'].includes(getComputedStyle(el, pe).animationName)))
+    return moving.map((el) => `${el.tagName}.${el.className}`).join(',')
+  }), '', 'no element of the driving pad animates, thinking cues included')
   // Exercise the real cascade without playing audio or beginning a recording.
   const otherAnimations = await page.evaluate(() => {
     const tile = document.querySelector('.tile'); tile.classList.add('speaking')
