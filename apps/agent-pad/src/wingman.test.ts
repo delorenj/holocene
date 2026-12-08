@@ -7,6 +7,7 @@ import {
   createBody,
   createSession,
   endSession,
+  readbackText,
   evidenceLine,
   findLiveSession,
   focusCall,
@@ -304,4 +305,15 @@ test('pending create joins UUID and exact draft/order; only upstream definitive 
 test('UUID fallback feature detects crypto rather than crashing or guessing an id', () => {
   assert.equal(newSessionId(undefined), null)
   assert.match(newSessionId({ getRandomValues: (b: Uint8Array) => b.fill(1) } as any)!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+})
+
+test('N6: the focus readback never speaks an empty sentence, for every combination of empty fields', () => {
+  assert.equal(readbackText('', '', [], 'Not saved'), 'Focus empty. Not saved.')
+  assert.equal(readbackText(null, null, [], 'Wingman is off duty'), 'Focus empty. Wingman is off duty.')
+  assert.equal(readbackText('   ', '', ['Priority 1: Beta, unresolved'], 'Not saved'), 'Focus empty. Priority 1: Beta, unresolved. Not saved.')
+  assert.equal(readbackText('ship it', '', [], 'Monitoring is current'), 'Focus ship it. Monitoring is current.')
+  assert.equal(readbackText('ship it', 'raw words', ['Priority 1: A', 'Priority 2: B'], 'Not saved'),
+    'Focus ship it. Original capture: raw words. Priority 1: A. Priority 2: B. Not saved.')
+  assert.equal(readbackText('done.', '', [], 'Not saved'), 'Focus done. Not saved.', 'already-punctuated text is not doubled')
+  for (const text of [readbackText('', '', [], 'Not saved'), readbackText('x', '', [], '')]) assert.doesNotMatch(text, /\.\s*\.|\s{2}/)
 })

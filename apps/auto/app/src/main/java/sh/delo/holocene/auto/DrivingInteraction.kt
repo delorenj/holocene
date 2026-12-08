@@ -35,7 +35,54 @@ object MicrophoneAccess {
         "Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
 }
 
+/** Every spoken menu entry has exactly one route; MainActivity handles each with an exhaustive `when` (HOLOC-95 R4). */
+enum class SpokenRoute {
+    TAB, UNBIND_CONFIRM, UNBIND, LEARN, LEARN_CONFIRM, LEARN_CANCEL, PAGE, MICROPHONE, RELOAD, INSPECT, RECENT_KEYS,
+    CAPABILITIES, MAPPING, RESET, RESET_CONFIRM, FEEDBACK, MEDIA, UPLOAD, HOST, FIXTURES, PREVIEW, PROBE, CANCEL_PROBE,
+    PRIVACY, DIAGNOSTICS
+}
+
+object SpokenRouting {
+    fun route(id: String): SpokenRoute? = when {
+        id.startsWith("tab:") -> SpokenRoute.TAB
+        id.startsWith("unbind-confirm:") -> SpokenRoute.UNBIND_CONFIRM
+        id.startsWith("unbind:") -> SpokenRoute.UNBIND
+        id.startsWith("learn:") -> SpokenRoute.LEARN
+        else -> when (id) {
+            "learn-confirm" -> SpokenRoute.LEARN_CONFIRM
+            "learn-cancel" -> SpokenRoute.LEARN_CANCEL
+            "page" -> SpokenRoute.PAGE
+            "microphone" -> SpokenRoute.MICROPHONE
+            "reload" -> SpokenRoute.RELOAD
+            "inspect" -> SpokenRoute.INSPECT
+            "recent-keys" -> SpokenRoute.RECENT_KEYS
+            "capabilities" -> SpokenRoute.CAPABILITIES
+            "mapping" -> SpokenRoute.MAPPING
+            "reset" -> SpokenRoute.RESET
+            "reset-confirm" -> SpokenRoute.RESET_CONFIRM
+            "feedback" -> SpokenRoute.FEEDBACK
+            "media" -> SpokenRoute.MEDIA
+            "upload" -> SpokenRoute.UPLOAD
+            "host" -> SpokenRoute.HOST
+            "fixtures" -> SpokenRoute.FIXTURES
+            "preview" -> SpokenRoute.PREVIEW
+            "mic-probe", "asr-probe" -> SpokenRoute.PROBE
+            "cancel-probe" -> SpokenRoute.CANCEL_PROBE
+            "privacy" -> SpokenRoute.PRIVACY
+            "diagnostics" -> SpokenRoute.DIAGNOSTICS
+            else -> null
+        }
+    }
+}
+
 object DrivingDiagnostics {
+    /** The wheel menu: every surface, then the page's own actions, microphone access and the page retry. */
+    val mainMenu: List<SpokenActions.Item> = PadTabs.ALL.map { SpokenActions.Item("tab:${it.name}", PadTabs.title(it)) } + listOf(
+        SpokenActions.Item("page", "Current page actions"),
+        SpokenActions.Item("microphone", "Microphone access and retry"),
+        SpokenActions.Item("reload", "Retry unreachable page"),
+    )
+
     val items = listOf(
         SpokenActions.Item("host", "Inspect host, installer and restrictions"),
         SpokenActions.Item("capabilities", "Read assistant and recognition capabilities"),

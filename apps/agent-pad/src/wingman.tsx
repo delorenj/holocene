@@ -8,7 +8,7 @@ import { focusTransport } from './focus-transport'
 import {
   type FocusProject, type SessionView, type ProjectChoice, type PendingCreate,
   REFRESH_MS, SESSION_PREF, PENDING_ID_PREF, PENDING_DRAFT_PREF, amendSession, createSession, endSession, getProjects, getSession,
-  monitoringAt, monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView,
+  monitoringAt, monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView, readbackText,
   replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect, readPendingCreate, missingSession,
 } from './wingman'
 
@@ -39,6 +39,10 @@ export function WingmanSurface() {
   const [host, setHost] = useState(readHost)
   const [actionLabel, setActionLabel] = useState('Session focus')
   const navigator = useRef(new ActionNavigator()).current
+  /** The capture-state message the native host already spoke; the note effect skips exactly that one (HOLOC-95 F-Q3). */
+  const hostSaid = useRef<string | null>(null)
+  /** Last menu state sent to the host: it hands a mapped Cancel back to the radio while nothing here is open (F-Q5). */
+  const menuSent = useRef<string | null>(null)
   const [capturing, setCapturing] = useState(false)
   const captureTarget = useRef<'draft' | 'mention' | null>(null)
   const browserCapture = useRef<any>(null)
@@ -127,7 +131,10 @@ export function WingmanSurface() {
         setNote('Capture ready. Read back and correct before saving; nothing was sent.')
       }
     }
-    ;(window as any).__hnFocusCaptureState = (state: string) => {
+    // hostSpoke: the native host already said this message aloud, so the page's note effect stays quiet (one owner speaks,
+    // HOLOC-95 F-Q3). An older host passes nothing and the page keeps speaking it, as before.
+    ;(window as any).__hnFocusCaptureState = (state: string, hostSpoke?: boolean) => {
+      if (hostSpoke === true) hostSaid.current = state
       setNote(state)
       const active = /^(Listening|Opening|Finishing)/.test(state)
       setCapturing(active)
@@ -245,8 +252,10 @@ export function WingmanSurface() {
     const focus = phase === 'capture' || editor ? draft : current?.session.guidance
     const selectedProjects = phase === 'capture' || editor ? choices : savedChoices(current?.session.projects ?? [])
     const original = phase === 'active' && !editor && current && current.session.original_text !== current.session.guidance
-      ? `Original capture: ${current.session.original_text}. ` : ''
-    sayPrivateReadback(`Focus ${focus || 'empty'}. ${original}${selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`).join('. ')}. ${current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved.'}`)
+      ? current.session.original_text : ''
+    sayPrivateReadback(readbackText(focus, original,
+      selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`),
+      current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved'))
   }
   const editing = phase === 'capture' || !!editor && editor.kind !== 'end'
   const canPick = phase === 'capture' || editor?.kind === 'replace'
@@ -294,6 +303,12 @@ export function WingmanSurface() {
     { id: 'reconnect', label: 'Refresh saved focus and registry', run: () => { void refresh(); void registry(); sayUi('Refreshing. Saved identity and open editor precondition retained.') } },
   ]
   actionsRef.current = actions
+  const reportMenu = () => {
+    const state = navigator.open || !!editor || capturing ? 'open' : 'closed'
+    if (menuSent.current === state) return
+    menuSent.current = state
+    ;(window as any).HoloceneNative?.padEvent?.(JSON.stringify({ t: 'menu_state', reason: state }))
+  }
   control.current = (action) => {
     if (busy) { sayUi('Request pending. No duplicate confirmation sent.'); return }
     const current = actionsRef.current
@@ -316,7 +331,11 @@ export function WingmanSurface() {
         else current.find(a => a.id === 'stop-capture')?.run()
       } else if (!navigator.apply(current)) { const next = navigator.enter(current); setActionLabel(next?.label ?? ''); sayUi('Choose an action before confirming. ' + (next?.label ?? '')) }
     }
+    reportMenu()
   }
+  // Also on every render: an editor or a capture opening or closing changes what a Cancel would cancel. On first mount this
+  // tells the host the page reports its menu at all (an older page never does, and keeps the old Cancel routing).
+  useEffect(() => { reportMenu() })
   useEffect(() => {
     const w = window as any
     w.__hnControl = (c: { action?: string }) => control.current(c?.action)
@@ -333,7 +352,13 @@ export function WingmanSurface() {
     document.addEventListener('keydown', key)
     return () => { window.removeEventListener('hn-private-incomplete', failed); document.removeEventListener('keydown', key); document.removeEventListener('focusin', textFocus); document.removeEventListener('focusout', textFocus); delete w.__hnControl; delete w.__hnHost; browserCapture.current?.abort(); cancelPrivateUi() }
   }, [])
-  useEffect(() => { if (host.driving && note) sayUi(note) }, [note, host.driving])
+  useEffect(() => {
+    if (host.driving && note) {
+      if (hostSaid.current === note) { hostSaid.current = null; return }
+      hostSaid.current = null
+      sayUi(note)
+    }
+  }, [note, host.driving])
   // One action label, never transcripts, project lists, editors, animation or a setup dialog in the restricted view.
   if (host.driving || host.noText || host.noKeyboard) return <div style={bg} data-driving="true">
     <button style={btn} onClick={() => control.current('toggle_record')}>{limitLabel(host.noText ? 'Action' : 'Choose action', host.maxLabel)}</button>

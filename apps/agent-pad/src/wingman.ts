@@ -279,6 +279,16 @@ export function monitoringLine(status: WatchStatus): string {
   }
 }
 
+/**
+ * The spoken focus readback. Every sentence is optional but the focus itself, and a sentence is never empty: an empty
+ * field (no focus, no original capture, no priorities) used to leave a stray ". ." in the speech ("Focus empty. . Not saved.").
+ * A part that already ends in sentence punctuation is not given a second one.
+ */
+export function readbackText(focus: string | null | undefined, original: string | null | undefined, priorities: string[], tail: string): string {
+  const parts = [`Focus ${focus?.trim() ? focus.trim() : 'empty'}`, original?.trim() ? `Original capture: ${original.trim()}` : '', ...priorities, tail]
+  return parts.map((p) => p.trim()).filter((p) => p.replace(/[.\s]/g, '') !== '').map((p) => (/[.!?…]$/.test(p) ? p : `${p}.`)).join(' ')
+}
+
 /** The save acknowledgement: an off-duty Wingman is said, "watching" is never claimed. */
 export function saveAck(status: WatchStatus): string {
   if (status === 'off_duty') return 'focus saved; Wingman is off duty'

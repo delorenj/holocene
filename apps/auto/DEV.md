@@ -199,6 +199,45 @@ moving host that forbids setup is **BLOCKED by the platform**, not a fixture pas
 bypass. Parent host acceptance must show earlier acquisition followed by actual moving capture, and retain
 that blocked case separately.
 
+### The parked pre-grant is gone (HOLOC-95 R5)
+
+Before HOLOC-94 a parked, automotive cold start asked for RECORD_AUDIO by itself (the `askedMic` pre-grant in
+`MainActivity.onResume`), so the first driving Record usually found the mic already granted. HOLOC-94 removed it on
+purpose: a dialog nobody asked for is a consent surprise, and it re-prompted after a denial. Consent is now only ever the
+answer to an explicit driver action (Record, "Microphone access and retry", a Wingman capture). Consequences for anyone
+testing on a device or the sim:
+
+- A fresh install has **no** RECORD_AUDIO grant until the first explicit Record or "Microphone access and retry" while
+  parked. Moving with no grant is the platform-blocked NO_SETUP case: one spoken refusal, no dialog.
+- `auto:dev --grant-mic` and `pm grant` still work for debug runs, but they hide that first-use path: do not use them for
+  the first-use cases, and do not count a run that did as proof of it.
+- The grant cue is spoken once ("Microphone granted. Ready; explicitly retry recording."). A grant never records.
+- While the system dialog is open the Pad's 20 s start watchdog is suspended (up to a 120 s ceiling) by the host's
+  `__hnCapturePermission(attempt, 'pending')` signal. The host still ends the attempt on the answer, on Cancel, on
+  teardown and on a real background.
+
+### Key mapping notes (HOLOC-95)
+
+- **Implicit hold-to-MENU is deliberate (F-Q6).** With no explicit MENU binding left, holding a mapped Previous (else
+  Next) key for two seconds still opens navigation. That is the wheel-first recovery route (the Honda delivers
+  MEDIA_PREVIOUS, not F2) and the last spoken way back for a driver who removed every explicit MENU binding. Limiting it to
+  explicit bindings would strand exactly that driver, so a unit test pins it
+  (`Holoc95NativeTest.heldPreviousStillOpensNavigationWhenNoExplicitMenuBindingRemains`).
+- A stored mapping that cannot be operated (no entry, selection, Confirm or Cancel; saved by a build before the operation
+  guard) loads as the defaults, is dropped from storage and is announced once when the screen is up.
+- Reset removes the stored mapping instead of saving a copy of the defaults, so later default changes reach drivers who reset.
+- A mapped Cancel on the Wingman tab goes back to the radio while nothing is open (the page reports `menu_state`; an
+  older page that never reports keeps the old routing).
+
+### Background during a live note, offline (HOLOC-95 N5)
+
+The HOLOC-94 Honda check saw no spoken outcome after "Recording stopped. Checking audio before sending." when a note was
+stopped by Home with the network off. It is **rig-induced, not a product defect**: the tester's `pm clear` killed the
+app 32.7 s after the Home stop (logcat: `Force removing ActivityRecord ... app died, no saved state`), before the Pad's
+offline retry ladder (0, 1.5, 4, 10, 20 s) reached its first terminal `queued` event at about 35.5 s. With the app alive the
+ladder emits `queued` ("Not sent. Saved, will retry.") or `rejected`, which `DriveSpeech.forEvent` speaks. To exercise it,
+leave the app running offline for 40 s after Home, then return; do not `pm clear` before the ladder ends.
+
 ### Distribution and the Honda sideload gate (separate from feature paths)
 
 The existing `distractionOptimized` declaration remains unchanged. The Honda image has been observed to

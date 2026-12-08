@@ -73,6 +73,10 @@ class MainActivity : Activity() {
     private var pendingLearn: Pair<Int, DriveAction>? = null
     private var inspectingKeys = false
     private var pageMenu = false
+    /** The page on screen reports its menu state (the Wingman page does since HOLOC-95 F-Q5); older pages never do. */
+    private var pageMenuReported = false
+    /** Saved bindings could not be operated and were replaced by the defaults: said once, when the screen is up (HOLOC-95 SR-3). */
+    private var mappingRepairNotice: String? = null
     private var pageTextFocus = false
     private var diagnosticArming = false
     private var diagnosticStartToken = 0
@@ -104,7 +108,9 @@ class MainActivity : Activity() {
         voice = SpeechHost(this)
         pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
-        controls.mapping = settings.mapping
+        val loadedMapping = settings.loadMapping()
+        controls.mapping = loadedMapping.mapping
+        mappingRepairNotice = loadedMapping.repairNotice()
         inspector = KeyInspector(this).also {
             it.meta = { mapOf("mapping" to controls.mapping.serialize(), "installer" to installSource(), "session" to (wheelSession?.held == true).toString()) }
             it.onChanged = { refreshInspector() }
@@ -173,6 +179,7 @@ class MainActivity : Activity() {
         tab = destination
         privacyReadToken++
         pageMenu = false
+        pageMenuReported = false
         pageTextFocus = false
         showingPad = destination != PadTab.DIAGNOSTICS
         syncWheel()
@@ -299,7 +306,7 @@ class MainActivity : Activity() {
 
     private fun openPrivacyPolicy() {
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) && !unrestricted) {
-            sayAction(AUTO_PRIVACY_NOTICE)
+            sayReadback(AUTO_PRIVACY_NOTICE)
             return
         }
         try {
@@ -557,7 +564,10 @@ class MainActivity : Activity() {
 
     /** Foreground activity input survives switching surfaces and disabling the optional media route. */
     private fun recomputeNavigation() {
-        controls.navigating = spokenActions.open || pageMenu || tab == PadTab.WINGMAN || learning != null || pendingLearn != null
+        val flow = spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
+        controls.navigating = flow || tab == PadTab.WINGMAN
+        // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
+        controls.cancelIdle = !flow && tab == PadTab.WINGMAN && pageMenuReported
     }
 
     private fun syncWheel() {
@@ -595,7 +605,7 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         val typing = mode() == PadMode.PARKED && (textFieldFocused() || pageTextFocus)
         if (typing) return super.dispatchKeyEvent(e)
-        inspectKey(e.keyCode, e.action, "activity")
+        inspectKey(e.keyCode, e.action, "activity", e.repeatCount)
         if (learning != null && e.keyCode == Keys.ESCAPE) {
             if (e.action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
             return true
@@ -645,7 +655,7 @@ class MainActivity : Activity() {
     private fun sessionKey(code: Int, action: Int, repeat: Int, ev: KeyEvent): Boolean {
         if (mode() == PadMode.PARKED && (textFieldFocused() || pageTextFocus)) return false
         val now = SystemClock.uptimeMillis()
-        inspectKey(code, action, "MediaSession")
+        inspectKey(code, action, "MediaSession", repeat)
         if (learning != null && code == Keys.ESCAPE) {
             if (action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
             return true
@@ -711,6 +721,11 @@ class MainActivity : Activity() {
             pad.control(action, "wheel")
             return
         }
+        if (r.refusal == Refusal.NOT_RECORDING && speaking()) {
+            // A held Cancel with no note, menu or capture open used to vanish; the driver hears that nothing was cancelled.
+            voice.cue("cue:idle-cancel:${SystemClock.elapsedRealtime()}", SpeechKind.CUE, listOf(SpeechPart.Say("Nothing to cancel.")),
+                2_000L, group = "refused")
+        }
         if (r.refusal == Refusal.RECORDING_LOCKED && speaking()) {
             // Never deferred: said after the note it would be nonsense, said during it, it would be in the memo.
             voice.cue("cue:locked:${SystemClock.elapsedRealtime()}", SpeechKind.CUE,
@@ -720,9 +735,14 @@ class MainActivity : Activity() {
 
     private fun hostUxForPermission() = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) hostUx else HostUx.PARKED
 
-    private fun sayAction(text: String) {
+    private fun sayAction(text: String) = say(text, readback = false)
+
+    /** Content the driver relies on hearing whole (host text, bindings, results): a lost end is "Readback incomplete" (HOLOC-95 F1). */
+    private fun sayReadback(text: String) = say(text, readback = true)
+
+    private fun say(text: String, readback: Boolean) {
         voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
-            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true)
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback)
     }
 
     private fun readPrivacyPolicy() {
@@ -756,7 +776,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 "Full policy unavailable. Summary only: $AUTO_PRIVACY_NOTICE"
             }
-            main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayAction(text) }
+            main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayReadback(text) }
         }
     }
 
@@ -768,19 +788,16 @@ class MainActivity : Activity() {
 
     private fun openActions() {
         learning = null; pendingLearn = null; inspectingKeys = false
-        enterActions(PadTabs.ALL.map { SpokenActions.Item("tab:${it.name}", PadTabs.title(it)) } + listOf(
-            SpokenActions.Item("page", "Current page actions"),
-            SpokenActions.Item("microphone", "Microphone access and retry"),
-            SpokenActions.Item("reload", "Retry unreachable page")
-        ))
+        enterActions(DrivingDiagnostics.mainMenu)
     }
 
     private fun openDiagnostics() = enterActions(DrivingDiagnostics.items +
         controls.mapping.shortEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:press", "Remove ${Keys.name(code)} press binding for ${action.name}") } +
         controls.mapping.longEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:hold", "Remove ${Keys.name(code)} hold binding for ${action.name}") })
 
-    private fun inspectKey(code: Int, action: Int, route: String) {
-        if (inspectingKeys && action == KeyEvent.ACTION_DOWN) {
+    /** Spoken key inspection names a key once per press: a held key's auto-repeats are not read again (HOLOC-95 F-Q7). */
+    private fun inspectKey(code: Int, action: Int, route: String, repeat: Int = 0) {
+        if (inspectingKeys && action == KeyEvent.ACTION_DOWN && repeat == 0) {
             sayAction("$route. ${Keys.name(code)}. " + if (code in Keys.PROTECTED) "Reserved for the host."
                 else "Press ${controls.mapping.short(code)?.name ?: "unmapped"}. Hold ${controls.mapping.long(code)?.name ?: "unmapped"}.")
         }
@@ -791,53 +808,57 @@ class MainActivity : Activity() {
     }
 
     private fun executeSelectedAction(id: String) {
-        if (id.startsWith("tab:")) {
-            val destination = PadTab.valueOf(id.substringAfter(':'))
-            showView(destination)
-            if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
-            return
-        }
-        if (id.startsWith("unbind-confirm:")) {
-            val parts = id.split(':')
-            if (!applyMapping(controls.mapping.unbind(parts[1].toInt(), parts[2] == "hold"))) return
-            spokenActions.close(); recomputeNavigation()
-            sayAction("Binding removed. Other bindings unchanged. ${controls.mapping.navigationGuidance()}")
-            return
-        }
-        if (id.startsWith("unbind:")) {
-            val binding = id.substringAfter(':')
-            enterActions(listOf(SpokenActions.Item("unbind-confirm:$binding", "Confirm remove binding $binding"), SpokenActions.Item("diagnostics", "Cancel removing binding")))
-            return
-        }
-        if (id.startsWith("learn:")) {
-            val parts = id.split(':')
-            learning = DriveAction.valueOf(parts[1]); learnHold = parts[2] == "hold"
-            spokenActions.close(); recomputeNavigation()
-            sayAction("Press the key to bind ${learning?.name}, ${parts[2]}. Escape cancels. Reserved keys stay with the car. ${controls.mapping.navigationGuidance()}")
-            return
-        }
-        when (id) {
-            "learn-confirm" -> confirmLearn()
-            "learn-cancel" -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
-            "page" -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
-            "microphone" -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
-            "reload" -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
-            "inspect" -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
-            "recent-keys" -> sayAction(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
-            "capabilities" -> {
-                val roles = getSystemService(RoleManager::class.java)
-                sayAction("Assistant role available ${roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)}, held ${roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)}. No role change. Recognition available ${SpeechRecognizer.isRecognitionAvailable(this)}, on-device available ${SpeechRecognizer.isOnDeviceRecognitionAvailable(this)}. ${recognitionProvider()}")
+        // Exhaustive over SpokenRoute: a menu entry without a handler is a compile error, not a silent no-op (HOLOC-95 R4).
+        when (SpokenRouting.route(id) ?: return) {
+            SpokenRoute.TAB -> {
+                val destination = PadTab.valueOf(id.substringAfter(':'))
+                showView(destination)
+                if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
             }
-            "mapping" -> sayAction(controls.mapping.serialize())
-            "reset" -> enterActions(listOf(SpokenActions.Item("reset-confirm", "Confirm reset mapping to defaults"), SpokenActions.Item("diagnostics", "Cancel reset")))
-            "reset-confirm" -> { if (applyMapping(KeyMapping.DEFAULT)) sayAction("Mapping reset to defaults.") }
-            "feedback" -> { settings.spokenFeedback = !settings.spokenFeedback; sayAction("Drive feedback ${if (settings.spokenFeedback) "on" else "off"}. Menu feedback remains available."); render() }
-            "media" -> { settings.wheelControl = !settings.wheelControl; syncWheel(); sayAction("Media session ${if (settings.wheelControl) "on" else "off"}. Activity navigation remains available."); render() }
-            "upload" -> inspector.upload { result -> sayAction(result) }
-            "host" -> sayAction("${inspectorInfoText()}. Host mask ${hostUx.mask}. Text restricted ${hostUx.noText}. Video restricted ${hostUx.noVideo}. Setup restricted ${hostUx.noSetup}. Maximum items ${hostUx.maxItems}. Label length ${hostUx.maxLabel}.")
-            "fixtures" -> sayAction(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
-            "preview" -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayAction("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
-            "mic-probe", "asr-probe" -> {
+            SpokenRoute.UNBIND_CONFIRM -> {
+                val parts = id.split(':')
+                if (!applyMapping(controls.mapping.unbind(parts[1].toInt(), parts[2] == "hold"))) return
+                spokenActions.close(); recomputeNavigation()
+                sayAction("Binding removed. Other bindings unchanged. ${controls.mapping.navigationGuidance()}")
+            }
+            SpokenRoute.UNBIND -> {
+                val binding = id.substringAfter(':')
+                enterActions(listOf(SpokenActions.Item("unbind-confirm:$binding", "Confirm remove binding $binding"), SpokenActions.Item("diagnostics", "Cancel removing binding")))
+            }
+            SpokenRoute.LEARN -> {
+                val parts = id.split(':')
+                learning = DriveAction.valueOf(parts[1]); learnHold = parts[2] == "hold"
+                spokenActions.close(); recomputeNavigation()
+                sayAction("Press the key to bind ${learning?.name}, ${parts[2]}. Escape cancels. Reserved keys stay with the car. ${controls.mapping.navigationGuidance()}")
+            }
+            SpokenRoute.LEARN_CONFIRM -> confirmLearn()
+            SpokenRoute.LEARN_CANCEL -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
+            SpokenRoute.PAGE -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            SpokenRoute.MICROPHONE -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
+            SpokenRoute.RELOAD -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
+            SpokenRoute.INSPECT -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
+            SpokenRoute.RECENT_KEYS -> sayReadback(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
+            SpokenRoute.CAPABILITIES -> {
+                val roles = getSystemService(RoleManager::class.java)
+                sayReadback(DriverDiagnostics.capabilities(roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT), roles.isRoleHeld(RoleManager.ROLE_ASSISTANT),
+                    SpeechRecognizer.isRecognitionAvailable(this), SpeechRecognizer.isOnDeviceRecognitionAvailable(this),
+                    Settings.Secure.getString(contentResolver, "voice_recognition_service").orEmpty()))
+            }
+            SpokenRoute.MAPPING -> sayReadback(DriverDiagnostics.bindings(controls.mapping))
+            SpokenRoute.RESET -> enterActions(listOf(SpokenActions.Item("reset-confirm", "Confirm reset mapping to defaults"), SpokenActions.Item("diagnostics", "Cancel reset")))
+            SpokenRoute.RESET_CONFIRM -> {
+                resetMapping()
+                // The confirmation was the end of that submenu: closed, so Cancel and the keys are the page's again (HOLOC-95 R6).
+                spokenActions.close(); recomputeNavigation()
+                sayAction("Mapping reset to defaults.")
+            }
+            SpokenRoute.FEEDBACK -> { settings.spokenFeedback = !settings.spokenFeedback; sayAction("Drive feedback ${if (settings.spokenFeedback) "on" else "off"}. Menu feedback remains available."); render() }
+            SpokenRoute.MEDIA -> { settings.wheelControl = !settings.wheelControl; syncWheel(); sayAction("Media session ${if (settings.wheelControl) "on" else "off"}. Activity navigation remains available."); render() }
+            SpokenRoute.UPLOAD -> inspector.upload { result -> sayReadback(result) }
+            SpokenRoute.HOST -> sayReadback(DriverDiagnostics.host(installSource(), PLAY_STORE, wheelSession?.held == true, hostUx))
+            SpokenRoute.FIXTURES -> sayReadback(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
+            SpokenRoute.PREVIEW -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayReadback("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
+            SpokenRoute.PROBE -> {
                 spokenActions.close(); recomputeNavigation()
                 if (!hasMicPermission()) return
                 // Use the same pre-capture drain and readiness tone as notes, then acquire the probe mic.
@@ -853,9 +874,9 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            "cancel-probe" -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
-            "privacy" -> readPrivacyPolicy()
-            "diagnostics" -> openDiagnostics()
+            SpokenRoute.CANCEL_PROBE -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
+            SpokenRoute.PRIVACY -> readPrivacyPolicy()
+            SpokenRoute.DIAGNOSTICS -> openDiagnostics()
         }
     }
 
@@ -863,12 +884,15 @@ class MainActivity : Activity() {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
+            pageMenuReported = true
             controls.onPadEvent("navigation")
             recomputeNavigation()
             syncWheel()
             return
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
+        // The grant cue the host already said natively is not said again for the page's matching event (HOLOC-95 SR-1).
+        if (ev.type == "ready" && ev.reason == "permission_granted_retry" && pad.takeGrantCueSpoken()) return
         if (ev.type == "failed" && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return // already spoken by the permission owner; state/lock still updated
         if (!speaking()) return
         val parts = ArrayList<SpeechPart>()
@@ -924,6 +948,13 @@ class MainActivity : Activity() {
         settings.mapping = next
         recomputeNavigation()
         return true
+    }
+
+    /** Reset removes the stored mapping instead of saving a copy of today's defaults, so later default changes reach this driver (QR-3). */
+    private fun resetMapping() {
+        settings.resetMapping()
+        controls.mapping = KeyMapping.DEFAULT
+        recomputeNavigation()
     }
 
     private fun confirmLearn() {
@@ -1033,6 +1064,10 @@ class MainActivity : Activity() {
         syncWheel()
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
+        mappingRepairNotice?.let { notice ->
+            mappingRepairNotice = null
+            sayAction(notice)
+        }
 
     }
 

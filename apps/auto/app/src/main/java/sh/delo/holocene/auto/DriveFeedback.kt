@@ -120,12 +120,18 @@ class DriveFeedback(context: Context) {
         // A silent engine must never hold the recording start hostage, and one still talking must never have the next
         // sound started over it (SpeechTail.speechGuard).
         val began = SystemClock.uptimeMillis()
+        // The cut is proportional to the phrase: a normal 160-190 character readback must finish, a stuck engine is still cut.
+        val maxMs = SpeechTail.speechMaxMs(text.length, if (ownFocus) SpeechTail.SPEECH_CAP_MS else SpeechTail.ARMING_SPEECH_CAP_MS)
         val guard = object : Runnable {
+            /** When the engine was first seen idle with no end reported; -1 while it is speaking (SpeechTail.SPEECH_DONE_GRACE_MS). */
+            var idleSince = -1L
             override fun run() {
                 if (id !in callbacks) return
                 val elapsed = SystemClock.uptimeMillis() - began
                 val speaking = try { t.isSpeaking } catch (e: RuntimeException) { false }
-                when (SpeechTail.speechGuard(elapsed, speaking)) {
+                if (speaking) idleSince = -1L else if (idleSince < 0) idleSince = elapsed
+                // A strict phrase's end may still be crossing binder when the engine already reads idle: it gets a grace.
+                when (SpeechTail.speechGuard(elapsed, speaking, maxMs, strict, if (speaking) 0L else elapsed - idleSince)) {
                     SpeechTail.Guard.WAIT -> main.postDelayed(this, SpeechTail.SPEECH_RECHECK_MS)
                     SpeechTail.Guard.DONE -> { Log.w(TAG, "no end reported after $elapsed ms, engine idle; going on"); finished(id, !strict) }
                     SpeechTail.Guard.CUT -> {

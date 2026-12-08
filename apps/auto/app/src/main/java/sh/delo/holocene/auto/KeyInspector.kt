@@ -28,9 +28,20 @@ class DriveSettings(context: Context) {
         set(v) { prefs.edit().putBoolean("spoken_feedback", v).apply() }
 
     var mapping: KeyMapping
-        get() = KeyMapping.fromStored(prefs.getString("mapping", null))
+        get() = KeyMapping.load(prefs.getString("mapping", null)).mapping
         set(v) { require(v.operationComplete()) { "Mapping must retain menu entry, selection, Confirm and Cancel" }; prefs.edit().putString("mapping", v.serialize()).apply() }
 
+    /**
+     * The mapping to run with at startup. One an older build stored incomplete (no entry, selection, Confirm or Cancel) is
+     * dropped from storage and the defaults are used, so the driver is never stranded by it (HOLOC-95 SR-3).
+     */
+    fun loadMapping(): KeyMapping.Companion.Loaded {
+        val loaded = KeyMapping.load(prefs.getString("mapping", null))
+        if (loaded.repaired) prefs.edit().remove("mapping").apply()
+        return loaded
+    }
+
+    /** Back to the defaults: nothing is stored, so later changes to the defaults reach this driver too (HOLOC-95 QR-3). */
     fun resetMapping() { check(KeyMapping.DEFAULT.operationComplete()); prefs.edit().remove("mapping").apply() }
 }
 

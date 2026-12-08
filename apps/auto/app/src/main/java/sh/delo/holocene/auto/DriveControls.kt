@@ -79,6 +79,12 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
     /** Escape uses only an already mapped selection key. Prefer Previous; otherwise use Next.
      * Explicit long bindings remain on release; with no explicit MENU, an extended hold opens navigation.
      * Removing an entry really unmaps that key; updates with no reachable escape are refused by the host.
+     *
+     * Implicit hold-to-MENU (HOLOC-95 F-Q6): while a Previous (or, failing that, Next) key is mapped and nothing else
+     * opens the menu, holding it opens navigation although the mapping text has no MENU entry for it. That is deliberate:
+     * it is the wheel-first recovery route (the Honda delivers MEDIA_PREVIOUS, not F2) and the last one a driver has when
+     * every explicit MENU binding was removed. Restricting it to explicit bindings would leave exactly that driver with
+     * no spoken way back. It is documented in DEV.md and pinned by KeyMappingTest.
      */
     private fun escapeKeys(): Set<Int> {
         val previous = short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_PREV }.keys
@@ -99,6 +105,11 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         return navigationReachable() && actions.any { it == DriveAction.SELECT_PREV || it == DriveAction.SELECT_NEXT } &&
             DriveAction.TOGGLE_RECORD in actions && DriveAction.CANCEL in actions
     }
+    /**
+     * This mapping if a driver can operate and leave the menu with it, otherwise the defaults. A mapping an older build
+     * stored before [operationComplete] was enforced must not strand the driver (HOLOC-95 SR-3).
+     */
+    fun completed(): KeyMapping = if (operationComplete()) this else DEFAULT
     fun navigationGuidance(): String {
         // Wheel-first: Honda intercepts F2. Prefer the already delivered Previous escape if present.
         escapeKeys().sortedBy { when (it) { Keys.MEDIA_PREVIOUS -> 0; Keys.NAVIGATE_PREVIOUS -> 1; else -> 2 } }.firstOrNull { short[it] == DriveAction.SELECT_PREV && (hold(it) == DriveAction.MENU || escapeHold(it)) }?.let { code ->
@@ -206,6 +217,27 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         }
 
         fun fromStored(text: String?): KeyMapping = parse(text).mapping
+
+        /** What [DriveSettings] loads: a stored mapping that cannot be operated is replaced by the defaults and flagged. */
+        data class Loaded(val mapping: KeyMapping, val repaired: Boolean, val navigationLost: Boolean = false) {
+            /**
+             * What the driver hears once after a repair (null when nothing was repaired). "Could not open the menu" is said
+             * only when the stored mapping really had no route to it; a mapping that only lost Cancel, a selection key or
+             * Confirm still opened the menu, so it is told it was incomplete (HOLOC-95 SR3-CUE).
+             */
+            fun repairNotice(): String? {
+                if (!repaired) return null
+                val why = if (navigationLost) "Saved key bindings could not open the menu." else "Saved key bindings were incomplete."
+                return "$why Defaults restored. ${mapping.navigationGuidance()}"
+            }
+        }
+
+        fun load(text: String?): Loaded {
+            val stored = fromStored(text)
+            val complete = stored.completed()
+            val repaired = !text.isNullOrBlank() && complete !== stored
+            return Loaded(complete, repaired, navigationLost = repaired && !stored.navigationReachable())
+        }
     }
 }
 
@@ -236,6 +268,12 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     var active = false
     /** Menu confirmation must not arm the recorder; Cancel belongs to the app while a flow is open. */
     var navigating = false
+    /**
+     * [navigating] only because the Wingman tab is in front, with no menu, edit, capture or learning open (HOLOC-95 F-Q5).
+     * A mapped Cancel then has nothing of ours to cancel, so it goes back to the radio like it does on the Agent Pad tab,
+     * instead of being swallowed and answered "Menu cancelled.". Selection and Confirm still navigate.
+     */
+    var cancelIdle = false
 
     /** Mirrors the page: a note is being captured. */
     var recording = false
@@ -298,7 +336,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
             return DriveResult.SWALLOW
         }
         // Stop-type keys belong to the radio unless a note is actually being recorded.
-        if (long == null && short == DriveAction.CANCEL && !locked(now) && !navigating) return DriveResult.PASS
+        if (long == null && short == DriveAction.CANCEL && !locked(now) && (!navigating || cancelIdle)) return DriveResult.PASS
         val p = Press(now)
         pressed[code] = p
         if (long != null) return DriveResult.SWALLOW // short vs hold is decided on release
@@ -356,7 +394,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
         DriveAction.MENU -> if (locked(now)) DriveResult(true, refusal = Refusal.RECORDING_LOCKED)
             else DriveResult(true, action)
         DriveAction.CANCEL -> when {
-            !locked(now) && !navigating -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
+            !locked(now) && (!navigating || cancelIdle) -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
             else -> { lastToggleAt = now; DriveResult(true, action) }
         }
     }
@@ -381,6 +419,15 @@ data class PadEvent(val type: String, val id: String = "", val name: String = ""
 object DriveSpeech {
     enum class Tone { START, STOP, SENT, ERROR }
 
+    /**
+     * Spoken once when the permission dialog is answered with a grant. The host speaks it natively when the grant reaches the
+     * page that asked ([AgentPadHost]); the page's own `ready` event carries the same words, so [MainActivity] drops that
+     * second copy when the native one was spoken (HOLOC-95 SR-1), and keeps it when it was not.
+     */
+    const val MIC_GRANTED_RETRY = "Microphone granted. Ready; explicitly retry recording."
+    const val PERMISSION_PENDING = "permission_pending_retry"
+    const val MIC_PERMISSION_PENDING = "Microphone permission is awaiting an answer. Retry explicitly after it closes."
+
     /** Spoken for the event itself. Recording start is announced before the mic opens (see [recordingStart]). */
     fun forEvent(e: PadEvent): String? = when (e.type) {
         "selected" -> e.name.ifBlank { null }
@@ -393,7 +440,7 @@ object DriveSpeech {
         "cancelled" -> "Cancelled."
         // Stop is not successful delivery; silence/refusal can still be the outcome.
         "stopped" -> "Recording stopped. Checking audio before sending."
-        "ready" -> "Microphone granted. Ready; explicitly retry recording."
+        "ready" -> MIC_GRANTED_RETRY
         "sound" -> when (e.reason) {
             "native_ready" -> "Native reply sound is ready. Browser audio unlock is not required."
             "unlocked" -> "Reply sound unlocked."
@@ -402,7 +449,12 @@ object DriveSpeech {
             "busy" -> "Reply sound is busy. Retry after recording or playback finishes."
             else -> "Reply sound is still locked. Use Enable reply sound and confirm again."
         }
-        "failed" -> if (e.reason.startsWith("permission")) "Microphone not granted. Use the microphone access action and retry. Nothing recorded." else "Microphone unavailable. Nothing recorded."
+        "failed" -> when {
+            // An earlier dialog still owns the slot: that is a wait, not a denial (HOLOC-95 F-Q7).
+            e.reason == PERMISSION_PENDING -> MIC_PERMISSION_PENDING
+            e.reason.startsWith("permission") -> "Microphone not granted. Use the microphone access action and retry. Nothing recorded."
+            else -> "Microphone unavailable. Nothing recorded."
+        }
         "refused" -> when (e.reason) {
             "recording" -> "Recording. Stop first."
             "no_agent" -> "Pick an agent first."

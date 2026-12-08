@@ -66,7 +66,7 @@ async function rig(surface, mode = 'driving', options = {}) {
         window.__admission = JSON.parse(raw)
         let allowed = window.__admission.allowed
         for (const edge of window.__admission.transitions) if (edge.at <= Date.now()) allowed = edge.allowed
-        if (!allowed && window.__nativeSpeaking) { window.__nativeSpeaking = false; window.__cuts++ }
+        if (!allowed && window.__nativeSpeaking) { window.__nativeSpeaking = false; window.__cuts++; window.__hnPrivateUi?.(window.__private.id, 'held') } // the real host reports phase 'held' and resumes the request itself
         if (allowed && window.__private) window.__nativeSpeaking = true
       },
       speakPrivateUi: (id, text) => {

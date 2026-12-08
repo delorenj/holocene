@@ -101,9 +101,10 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         // The arming prompt plays under the recording's own exclusive focus (taken in arm()); everything else asks for
         // its own transient focus, and is not said at all when that is refused (a call, the car's assistant listening).
         val own = u.kind != SpeechKind.ARMING || !recordingFocus.held
-        // Only ARMING may deliberately fall back when the engine cannot confirm completion:
-        // the existing readiness contract must not strand capture. All readbacks require Done.
-        val confirmed = u.kind != SpeechKind.ARMING
+        // Only ARMING may deliberately fall back when the engine cannot confirm completion: the existing readiness
+        // contract must not strand capture. Every private or multi-part readback requires Done; a short cue does not
+        // (SpeechTail.confirmedCompletion), so a lost end callback never turns a heard cue into "Readback incomplete".
+        val confirmed = SpeechTail.confirmedCompletion(u.kind == SpeechKind.ARMING, u.privateReadback, u.parts.count { it is SpeechPart.Say }, u.readback)
         val next: (Boolean) -> Unit = { ok ->
             main.post {
                 if (token == step && arbiter.current?.id == u.id) {
@@ -169,30 +170,48 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
 
     // ---- what the rest of the app asks for ----
 
-    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false) {
+    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false, readback: Boolean = false) {
         if (parts.isEmpty()) return
-        val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note)
+        val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note, readback = readback)
         if (replaceCurrentGroup) arbiter.offerReplacingCue(u) else arbiter.offer(u)
     }
 
     fun updatePrivateAdmission(ready: Boolean, allowed: Boolean, transitions: List<PrivateAdmission.Transition>) {
         privateAdmission.update(ready, allowed, transitions)
-        arbiter.privacyChanged()
+        privacyEdge()
         val seq = ++admissionSeq
         transitions.filter { it.at > System.currentTimeMillis() }.forEach { edge ->
-            main.postDelayed({ if (seq == admissionSeq) arbiter.privacyChanged() }, edge.at - System.currentTimeMillis())
+            main.postDelayed({ if (seq == admissionSeq) privacyEdge() }, edge.at - System.currentTimeMillis())
         }
     }
 
+    /**
+     * The gate may have changed: the arbiter cuts or starts private speech, and every private readback still waiting in the
+     * queue while the gate is closed is reported as "held". It resumes by itself when the gate opens, so the page must not
+     * send it again (that would cut a resumed start and say its beginning twice: HOLOC-95 F-Q8).
+     */
+    private fun privacyEdge() {
+        arbiter.privacyChanged()
+        if (!arbiter.privateAllowed()) arbiter.queued.filter { it.privateReadback }.forEach { onPrivatePhase?.invoke(it.id, "held") }
+    }
+
+    /**
+     * A private readback the arbiter does not take (the gate is closed at this instant, or a note is being recorded and it is
+     * not deferrable) used to vanish without a word. The page is told ("dropped") so it can send it again once or surface an
+     * incomplete readback (HOLOC-95 F-Q8). Older pages ignore the phase.
+     */
     fun privateReadback(id: String, text: String) {
-        if (!arbiter.privateAllowed()) return
-        arbiter.offer(Utterance(id, SpeechKind.CUE, UiReadback.parts(text), group = "private-ui",
+        val taken = arbiter.privateAllowed() && arbiter.offer(Utterance(id, SpeechKind.CUE, UiReadback.parts(text), group = "private-ui",
             privateReadback = true, deferrable = false))
+        if (!taken) onPrivatePhase?.invoke(id, "dropped")
     }
     fun cancelPrivate(id: String) = arbiter.cancel(id)
     fun clearPrivate() {
+        // Queued ones first, each reported "cancelled": removing a queued item halts nothing, so no phase would ever tell the
+        // page, which would believe the readback is still native's and send it again at the next admission edge (HOLOC-95
+        // R2Q). The current one is cancelled last, so finishing it cannot start a queued one on the way (its halt reports).
+        arbiter.queued.filter { it.privateReadback }.forEach { arbiter.cancel(it.id); onPrivatePhase?.invoke(it.id, "cancelled") }
         arbiter.current?.takeIf { it.privateReadback }?.let { arbiter.cancel(it.id) }
-        arbiter.queued.filter { it.privateReadback }.forEach { arbiter.cancel(it.id) }
         updatePrivateAdmission(false, false, emptyList())
     }
 
@@ -274,7 +293,12 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         recordingFocus.release()
     }
 
-    fun dropFeedback() = arbiter.dropFeedback()
+    /** The activity left the screen: cues and acks are dropped. A private readback is a cue, so each one waiting is reported "cancelled" (HOLOC-95 R2Q). */
+    fun dropFeedback() {
+        val waiting = arbiter.queued.filter { it.privateReadback }
+        arbiter.dropFeedback()
+        waiting.forEach { onPrivatePhase?.invoke(it.id, "cancelled") }
+    }
 
     fun reset() {
         arbiter.reset()

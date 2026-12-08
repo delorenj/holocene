@@ -5,7 +5,7 @@ import { type Capture, meter01, normCapture, round1, silenceAction, toDb } from 
 import { InFlight, UploadRejected, isFinalRefusal, rejectionCode, rejectionReason, rejectionText, replyExt, retryable, stripDataUrl, REJECTED_RETRY_MS } from './flight'
 import { type Agent, type RosterMeta, type SpeakEvent, type Speaking, ROSTER_URL, avatarRetryDelay, driveTiles, normRoster, replyPollMs, restoreSelection, rosterGeneratedAt, rosterStaleness, sameRoster, savedAgentId, serverClockOffset, speakNext, step, stalenessText } from './roster'
 import { type Conv, type MemoStatus, elapsedSeconds, isFinal, keyDay, mayPlayProgress, newestProgress, normStatus, progressPrefix, statusKey, statusLine } from './status'
-import { displayStatus, limitLabel } from './display'
+import { displayStatus, humanStatus, limitLabel, statusCode } from './display'
 import { convReplyUnit, noteConv, onDeferred } from './convo'
 import { type ReplyRef, type Unit, addRef, newUnit, nextUnit, parseReplyKey, readyChunks } from './replies'
 import { type Ledger, closeUnit, forThisDevice, isOpen, leaveToPhone as ledgerLeaveToPhone, memoOfReply, mergeLedgers, newDeviceId, normLedger, openUnit, own, parkUnit, takeBackFromPhone, validDeviceId } from './ledger'
@@ -342,6 +342,9 @@ function renderedAt(key: string): number {
 // which it speaks ("Holocene", "Recording for Holocene", "Sent to Holocene"). Every call is feature-detected:
 // in a normal browser or an old host nothing here does anything.
 type PadEventMsg = { t: string; id?: string; name?: string; reason?: string }
+/** Longest a native start may wait on the system permission dialog before the page gives up on it (HOLOC-95 SR-2). */
+const PERMISSION_START_CEILING_MS = 120_000
+
 function emitHost(e: PadEventMsg) {
   try { (window as any).HoloceneNative?.padEvent?.(JSON.stringify(e)) } catch { /* host bridge absent */ }
 }
@@ -1678,6 +1681,7 @@ function App() {
     // again, and leave the first start waiting for an answer that goes to the second (the wheel path already refuses).
     if (arming.current || recordingRef.current) return
     cancelEntry.current()
+    { const w = replayWait.current; if (w) { window.clearTimeout(w.timer); replayWait.current = null } } // F2: no stale Replay cue after the note starts
     nativeDigest() && (window as any).HoloceneNative?.interruptSummary?.(digestNonce.current)
     const agent = selected
     const epoch = ++captureEpoch.current
@@ -1711,7 +1715,16 @@ function App() {
       const started = await new Promise<{ ok: boolean; err: string }>((resolve) => {
         // A host that never answers (its arming watchdog gave up after 15 s) must not leave the pad refusing every
         // later start: after 20 s this start counts as interrupted.
-        const t = window.setTimeout(() => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }, 20000)
+        // While the system permission dialog is open the start is not silent, it is the driver's to answer (HOLOC-95 SR-2):
+        // the host says so with __hnCapturePermission(attempt, 'pending') and the watchdog moves to a long ceiling. The host
+        // still ends the attempt itself (the answer, Cancel, teardown, a real background), so the page never decides that.
+        const expire = () => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }
+        let t = window.setTimeout(expire, 20000)
+        w.__hnCapturePermission = (id: string, state: string) => {
+          if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current || state !== 'pending') return
+          window.clearTimeout(t); t = window.setTimeout(expire, PERMISSION_START_CEILING_MS)
+          setStatus('waiting for the microphone permission answer')
+        }
         w.__hnCaptureStarted = (id: string, ok: boolean, err: string) => {
           if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
           window.clearTimeout(t); resolve({ ok, err })
@@ -1931,26 +1944,39 @@ function App() {
     mediaRecorder.current?.stop()
   }, [])
 
-  // The one place a choice of agent is made (tile tap or wheel); the host hears it and says the name.
-  const chooseAgent = useCallback((a: Agent) => {
-    // The memo goes to the agent snapshotted at record start: a tap while the mic is opening or open must not
-    // change what the screen and the host say.
-    if (recordingRef.current || arming.current) return
+  const clockOffsetRef = useRef(rosterMeta.clockOffset)
+  clockOffsetRef.current = rosterMeta.clockOffset
+  // A deliberate Replay on a selection whose digest is not loaded (a restored selection after the page reloaded on a tab
+  // round-trip, or an expired digest): ask the host for a fresh one and play it, or say why not. One at a time.
+  const replayWait = useRef<{ id: string; timer: number } | null>(null)
+  // A new selection, leaving the agent, or a recording start ends a pending Replay without saying anything: its 8 s outcome
+  // would otherwise speak "Summary voice unavailable" about an agent that is no longer the one in front (HOLOC-95 F2).
+  const cancelReplayWait = () => {
+    const w = replayWait.current
+    if (w) { window.clearTimeout(w.timer); replayWait.current = null }
+  }
+  const settleReplay = (id: string, say?: string) => {
+    const w = replayWait.current
+    if (!w || w.id !== id) return false
+    window.clearTimeout(w.timer); replayWait.current = null
+    if (say) sayUi(say)
+    return true
+  }
+  // Selecting an agent arms the host digest for it. `narrate` is the one-time entry summary of a deliberate choice;
+  // a silent re-arm (Replay) never narrates by itself, it only delivers the digest the caller is waiting for.
+  const armDigest = useCallback((a: Agent, narrate: boolean) => {
     const epoch = ++focusEpoch.current
-    setFocused(true)
-    setDigest(null)
-    setSummaryStatus('')
-    let entryPending = true
+    let entryPending = narrate
     cancelEntry.current = () => { entryPending = false }
     ;(window as any).__hnSummary = (id: string, value: string) => {
       if (focusEpoch.current === epoch && id === a.id) {
-        if (value === 'unavailable') setSummaryStatus('Summary voice unavailable')
+        if (value === 'unavailable') { setSummaryStatus('Summary voice unavailable'); settleReplay(id, 'Summary voice unavailable. Nothing played.') }
         else if (value === 'loading') setSummaryStatus('')
       }
     }
     ;(window as any).__hnDigest = (id: string, value: any) => {
       if (focusEpoch.current !== epoch || id !== a.id || recordingRef.current || arming.current) return
-      const now = Date.now() + rosterMeta.clockOffset
+      const now = Date.now() + clockOffsetRef.current
       const valid = value?.agentId === a.id && value?.status === 'available' && typeof value.text === 'string' &&
         typeof value.sourceSessionId === 'string' && typeof value.digestId === 'string' &&
         typeof value.sourceAt === 'string' && now - Date.parse(value.sourceAt) >= -5000 && now - Date.parse(value.sourceAt) < 7200000
@@ -1963,8 +1989,27 @@ function App() {
         enteredSummary.current.add(`${id}:${value.sourceSessionId}:${value.digestId}`)
         if (!onCallNow() && document.visibilityState === 'visible') nativeDigest() && (window as any).HoloceneNative?.playSummary?.(id, value.sourceSessionId, value.digestId, digestNonce.current)
       }
+      // A waiting deliberate Replay: the freshly read digest plays now, or the miss is said aloud (never silence).
+      if (replayWait.current?.id === id) {
+        if (onCallNow()) settleReplay(id, 'On a call. Summary held.')
+        else if (!valid) settleReplay(id, `No current session summary for ${a.name}. Nothing played.`)
+        else if (document.visibilityState !== 'visible') settleReplay(id, 'Summary held while the screen is hidden. Nothing played.')
+        else if (settleReplay(id)) nativeDigest() && (window as any).HoloceneNative?.playSummary?.(id, value.sourceSessionId, value.digestId, digestNonce.current)
+      }
     }
     nativeDigest() && (window as any).HoloceneNative?.selectDigest?.(a.id, digestNonce.current)
+  }, [])
+
+  // The one place a choice of agent is made (tile tap or wheel); the host hears it and says the name.
+  const chooseAgent = useCallback((a: Agent) => {
+    // The memo goes to the agent snapshotted at record start: a tap while the mic is opening or open must not
+    // change what the screen and the host say.
+    if (recordingRef.current || arming.current) return
+    setFocused(true)
+    setDigest(null)
+    setSummaryStatus('')
+    cancelReplayWait()
+    armDigest(a, true)
     setSelected(a)
     setSelectionScroll((n) => n + 1)
     savedAgent.current = a.id
@@ -1972,11 +2017,12 @@ function App() {
     void agentDbSet(a.id)
     if (phase !== 'idle') setPhase('idle')
     emitHost({ t: 'selected', id: a.id, name: a.name })
-  }, [phase, rosterMeta.clockOffset])
+  }, [phase, armDigest])
 
   const backToGrid = () => {
     if (recordingRef.current || arming.current) return
     focusEpoch.current++
+    cancelReplayWait()
     nativeDigest() && (window as any).HoloceneNative?.clearDigest?.(digestNonce.current)
     cancelEntry.current()
     delete (window as any).__hnDigest
@@ -2266,6 +2312,15 @@ function App() {
       nativeDigest() && (window as any).HoloceneNative?.playSummary?.(selected.id, digest.sourceSessionId, digest.digestId, digestNonce.current)
     }
   }
+  // The still-selected agent's digest is not loaded (the page reloaded on a tab round-trip and restored the selection
+  // silently, or the digest expired): read it again and play it, saying the outcome aloud either way.
+  const refreshAndReplay = (a: Agent) => {
+    if (!nativeDigest()) { sayUi('Summary voice unavailable. Nothing played.'); return }
+    if (replayWait.current) window.clearTimeout(replayWait.current.timer)
+    replayWait.current = { id: a.id, timer: window.setTimeout(() => settleReplay(a.id, 'Summary voice unavailable. Nothing played.'), 8000) }
+    sayUi('Refreshing the summary.')
+    armDigest(a, false)
+  }
   const pageActions: DrivingAction[] = [
     { id: 'record', label: recording ? 'Stop and send recording' : 'Record for selected agent', run: () => {
       closeActions(); controlRef.current({ action: 'toggle_record' })
@@ -2275,12 +2330,15 @@ function App() {
     { id: 'summary', label: 'Replay selected session summary', run: () => {
       closeActions()
       if (onCallNow()) sayUi('On a call. Summary held.')
-      else if (!digestFresh || !(window as any).HoloceneNative?.playSummary) sayUi('Summary voice unavailable or stale. Nothing played.')
-      else replaySummary()
+      else if (!(window as any).HoloceneNative?.playSummary || !selected) sayUi('Summary voice unavailable. Nothing played.')
+      else if (digestFresh) replaySummary()
+      else refreshAndReplay(selected)
     } },
     { id: 'state', label: 'Read selected agent and delivery state', run: () => {
-      if (onCallNow()) return
-      sayPrivateUi(`${selected?.name ?? 'No agent selected'}. ${focusStatus}. ${status}. ${outboxCount} notes queued. ${rejectedCount} rejected notes retained. ${stale ? stalenessText(stale) : ''}`)
+      // The call hold withholds the private content, never the answer: a short public held cue, like every other explicit action.
+      if (onCallNow()) { sayUi('On a call. Agent state held.'); return }
+      sayPrivateUi([selected?.name ?? 'No agent selected', focusStatus, humanStatus(status), `${outboxCount} notes queued`,
+        `${rejectedCount} rejected notes retained`, stale ? stalenessText(stale) : ''].map(t => t.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ') + '.')
     } },
     { id: 'sound', label: 'Enable reply sound', run: () => { void unlockAudio() } },
     ...(['mine', 'all'] as const).map(scope => ({ id: `replies-${scope}`, label: `Set future reply scope to ${scope}`, run: () => {
@@ -2372,7 +2430,7 @@ function App() {
           {recording && <span className="dot" />}
           {recording ? label('Stop & Send') : phase === 'arming' ? label('Starting…') : selected ? label(`Record for ${selected.name}`) : label('Pick an agent')}
         </button>
-        <div className="status" aria-live="polite">
+        <div className="status" aria-live="polite" data-status-code={statusCode(status) || undefined}>
           {statusText}
           {outboxCount > 0 && <small className="warn">{label(`${outboxCount} recording${outboxCount > 1 ? 's' : ''} waiting to upload`)}</small>}
           {rejectedCount > 0 && <small className="warn">{label(rejectedText)}</small>}
