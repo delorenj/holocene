@@ -619,11 +619,19 @@ public class ReviewBoundaryProbe {
     check(!c.getNavigating()&&!c.onCommand(Keys.MEDIA_STOP,70000).getConsumed(),"idle Pad did not hand the radio's Stop back");
     put(a,"inspectingKeys",true);invoke(a,"recomputeNavigation",new Class[]{});
     check(c.getNavigating()&&c.onCommand(Keys.MEDIA_STOP,71000).getAction()==DriveAction.CANCEL,"Cancel could not leave the key inspector (NIT-INSPECT-NAV)");
-    System.out.println("PASS actual Activity: the parked Reset button removes the stored mapping (no snapshot); the key inspector keeps a mapped Cancel for itself");
+    // R4-INSPECT-RATIONALE: with the spoken menu closed, a mapped Cancel really leaves the inspector (it promises "Cancel leaves"), and does not reach the page.
+    put(a,"showingPad",true);int scriptsBefore=scripts(readyPadOf(a)).size();
+    invoke(a,"perform",new Class[]{DriveResult.class},c.onCommand(Keys.MEDIA_STOP,72000));
+    check(!(boolean)get(a,"inspectingKeys"),"Cancel did not leave the key inspector with the menu closed (R4-INSPECT-RATIONALE)");
+    check(scripts(readyPadOf(a)).size()==scriptsBefore,"the Cancel that left the inspector also reached the page");
+    check(!c.getNavigating()&&!c.onCommand(Keys.MEDIA_STOP,73000).getConsumed(),"after leaving the inspector the Pad did not hand Stop back to the radio");
+    System.out.println("PASS actual Activity: the parked Reset button removes the stored mapping (no snapshot); the key inspector keeps a mapped Cancel for itself and Cancel leaves it");
   }
+  static AgentPadHost readyPadOf(MainActivity a)throws Exception{return (AgentPadHost)get(a,"pad");}
   /** HOLOC-95 FQ5-RESELECT / NIT-MENU-REPORTED: "the page reports its menu" belongs to the live page, not to the tab. */
   static void menuReportedFollowsThePage()throws Exception {
     SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);preferences(a,new HashMap<>());
+    invoke(a,"bindPadMenuReport",new Class[]{}); // the real onCreate wiring: a dropped report recomputes the navigation by itself
     put(a,"tab",PadTab.WINGMAN);put(a,"showingPad",true);put(p,"surface",AgentPadPolicy.SURFACE_WINGMAN);DriveControls c=(DriveControls)get(a,"controls");
     invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));
     check(c.getCancelIdle()&&p.getMenuReported(),"idle Wingman did not hand Cancel back");
@@ -638,8 +646,17 @@ public class ReviewBoundaryProbe {
     invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));check(p.getMenuReported(),"report lost");
     invoke(p,"pageStarted",new Class[]{android.webkit.WebView.class},(android.webkit.WebView)get(p,"web"));
     check(!p.getMenuReported(),"a reloaded page kept the old page's menu report (NIT-MENU-REPORTED)");
-    invoke(a,"recomputeNavigation",new Class[]{});check(!c.getCancelIdle(),"a page that stopped reporting still let Cancel pass");
-    System.out.println("PASS actual Activity/AgentPadHost: the menu report follows the live page; same-tab re-select keeps it, a new page clears it");
+    check(!c.getCancelIdle(),"a page that stopped reporting still let Cancel pass until the next key (R4-MENU-REPORT-NO-RECOMPUTE)");
+    // R4-MENU-REPORT-TAB-LEAK: the Pad page reports its menu too; switching Pad -> Wingman must not carry that report into the Wingman tab
+    // (an older Wingman build never reports), so a mapped Cancel stays ours until the new page says it is idle.
+    SpeechHost v2=voice();AgentPadHost p2=readyPad(v2);MainActivity a2=activity(v2,p2);preferences(a2,new HashMap<>());invoke(a2,"bindPadMenuReport",new Class[]{});
+    DriveControls c2=(DriveControls)get(a2,"controls");c2.setActive(true);put(a2,"tab",PadTab.PAD);put(a2,"showingPad",true);put(p2,"surface","");
+    invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));
+    try{invoke(a2,"showView",new Class[]{PadTab.class},PadTab.WINGMAN);}catch(Throwable swapNeedsARealWebView){} // the probe cannot finish a WebView swap; teardown clears the report first
+    check(get(a2,"tab")==PadTab.WINGMAN&&!p2.getMenuReported(),"the page swap did not drop the old page's menu report");
+    c2.setActive(true); // syncWheel deactivated the controls (the probe Activity is not resumed); in production it is
+    check(!c2.getCancelIdle()&&c2.onCommand(Keys.MEDIA_STOP,90000).getConsumed(),"the Pad page's menu report leaked into the Wingman tab (R4-MENU-REPORT-TAB-LEAK)");
+    System.out.println("PASS actual Activity/AgentPadHost: the menu report follows the live page; same-tab re-select keeps it, a new page or a tab change clears it and recomputes Cancel at once");
   }
   /** HOLOC-95 NIT-REPAIR-NOTICE: the repair notice survives a dropped cue and is consumed only once it was heard to its end. */
   static void repairNoticeHeard()throws Exception {

@@ -1965,12 +1965,16 @@ function App() {
   // Replay is outcome-owned until the host says it is playing (or that it is not): the 8 s timer is re-armed when the summary is
   // asked for, and a "loading" phase buys the fetch another window, so a refused or failed summary is said aloud instead of
   // leaving silence after "Refreshing the summary." (HOLOC-95 N4-SILENT).
+  // After "loading" the host is rendering the voice: native PadDigestClient gives that fetch 30 s and a real render takes 8-19 s, so the
+  // wait outlasts the host's own budget (it answers "unavailable" itself when it gives up) instead of calling a slow summary a failure
+  // and then playing it (HOLOC-95 R4-N4-FALSE-UNAVAILABLE). Before "loading" a silent refusal is still caught after 8 s.
   const REPLAY_WAIT_MS = 8000
-  const rearmReplay = (id: string) => {
+  const REPLAY_RENDER_WAIT_MS = 35000
+  const rearmReplay = (id: string, ms = REPLAY_WAIT_MS) => {
     const w = replayWait.current
     if (!w || w.id !== id) return false
     window.clearTimeout(w.timer)
-    w.timer = window.setTimeout(() => settleReplay(id, 'Summary voice unavailable. Nothing played.'), REPLAY_WAIT_MS)
+    w.timer = window.setTimeout(() => settleReplay(id, 'Summary voice unavailable. Nothing played.'), ms)
     return true
   }
   // Selecting an agent arms the host digest for it. `narrate` is the one-time entry summary of a deliberate choice;
@@ -1982,7 +1986,7 @@ function App() {
     ;(window as any).__hnSummary = (id: string, value: string) => {
       if (focusEpoch.current === epoch && id === a.id) {
         if (value === 'unavailable') { setSummaryStatus('Summary voice unavailable'); settleReplay(id, 'Summary voice unavailable. Nothing played.') }
-        else if (value === 'loading') { setSummaryStatus(''); rearmReplay(id) }
+        else if (value === 'loading') { setSummaryStatus(''); rearmReplay(id, REPLAY_RENDER_WAIT_MS) }
         else if (value === 'playing') settleReplay(id) // the summary itself is the answer
       }
     }

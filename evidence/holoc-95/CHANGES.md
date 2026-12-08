@@ -146,3 +146,28 @@ Honest limits: the page cancel grace is a timer, not a handshake. A host that an
 spoken by both sides once, bounded and no worse than before. The hidden-screen Replay now has a visual status only, by design:
 nothing audible can reach a hidden screen. The repair notice is retried on each resume until heard, so a driver whose TTS never
 works hears the "Readback incomplete" cue, not the notice.
+
+## Round 4.2 repairs (REPAIR implementer, on 02350e1)
+
+Fail-without-fix below was verified by this implementer with local reverts (never committed): the fix removed, the regression run,
+the fix restored (sources compared byte for byte with a saved copy afterwards). No operator-edit-only file, version, manifest or
+board state was touched. Old-host/new-pad and new-host/old-pad: the page uses phases it already knew (`loading`, `playing`,
+`unavailable`); an older host that sends no `loading` is still caught by the 8 s timer. The native change adds one optional
+callback on `AgentPadHost` and no bridge call, so an older page that never reports a menu keeps the old routing.
+
+| Item | What changed | Where | Regression | Fail-without-fix (verified) |
+|---|---|---|---|---|
+| R4-N4-FALSE-UNAVAILABLE | Round 4 re-armed the Replay wait for 8 s on `loading`, but the native summary fetch has a 30 s budget and a vox render takes 8-19 s, so a slow successful summary was preceded by "Summary voice unavailable. Nothing played." and then played. After `loading` the wait is now `REPLAY_RENDER_WAIT_MS = 35000`, longer than the host's own budget (the host answers `unavailable` itself when it gives up); before `loading` a silent refusal is still caught after 8 s. | main.tsx (`REPLAY_RENDER_WAIT_MS`, `rearmReplay(id, ms)`, `__hnSummary` loading branch) | browser group `n4`: renders of 7.9 s, 12 s and 25 s that then play are never called unavailable and the audio plays (timers advanced in order with `clock.runFor`); a host that says `loading` and then goes silent is not called unavailable at 20 s and is said aloud by 36 s | with `loading` re-armed for 8 s: `a summary that took 12000 ms to render was called unavailable before it played` (7.9 s still passes, as the reviewer saw) |
+| R4-MENU-REPORT-NO-RECOMPUTE | `AgentPadHost.menuReported` can only be set through `pageReportedMenu()` and cleared through `dropMenuReport()`, which notifies `onMenuReportChanged`. MainActivity binds that (`bindPadMenuReport`) to `recomputeNavigation()`, so `cancelIdle` is re-derived the moment a page starts or is torn down, not at the next consumed key. | AgentPad.kt (`menuReported`, `onMenuReportChanged`, `dropMenuReport`, `pageStarted`, `teardown`), MainActivity.kt | probe `menuReportedFollowsThePage` no longer recomputes by hand: after `pageStarted` the idle hand-back is gone by itself | with `pageStarted` clearing without notifying: `a page that stopped reporting still let Cancel pass until the next key (R4-MENU-REPORT-NO-RECOMPUTE)` |
+| R4-MENU-REPORT-TAB-LEAK | Same mechanism: Pad to Wingman ends the Pad page, whose teardown drops the report and recomputes. A new or older Wingman page that has not reported keeps a mapped Cancel consumed. | AgentPad.kt `teardown`, MainActivity.kt | probe `menuReportedFollowsThePage` (Pad page reports, `showView(WINGMAN)`, report dropped, mapped Stop consumed) | with `teardown` clearing without notifying: `the Pad page's menu report leaked into the Wingman tab (R4-MENU-REPORT-TAB-LEAK)` |
+| R4-INSPECT-RATIONALE (NIT-INSPECT-NAV) | The round 4 rationale "Cancel leaves the inspector" was false with the spoken menu closed: Cancel went to the page and inspection stayed on, although the inspector's own spoken line promises "Cancel leaves." Fixed in behaviour rather than by rewording: with inspection on, the spoken menu closed and no note recording, a mapped Cancel ends inspection ("Key inspection off.") and is not sent to the page. With the menu open the existing menu Cancel already cleared both; while recording, Cancel stays the page's to cancel the note. The `recomputeNavigation` comment now names both exits. | MainActivity.kt `performInput`, `recomputeNavigation` comment | probe `parkedResetAndInspector` (menu closed: Cancel leaves, nothing reaches the page, and the idle Pad then hands Stop back to the radio) | with the block disabled: `Cancel did not leave the key inspector with the menu closed (R4-INSPECT-RATIONALE)` |
+
+Not fixed, with the reason: the reviewer's spot checks that the QR3-PARKED button call site and the NIT-REPAIR-NOTICE `onResume`
+offer are not covered by a failing probe. Both live in view-building and lifecycle lambdas (the "Reset mapping to defaults" button
+closure, `onResume`) that the reflection probes cannot drive without a real Activity; the shared functions behind them
+(`resetMappingFromScreen`, `speakRepairNotice`) are covered. Left as a known test-strength gap, not a behaviour defect.
+Alternative for R4-N4 not taken: making `PadDigestBridge.summary` report `unavailable` on its silent `ui{}` drops (a native
+change); a silent native drop after `loading` is now caught by the 35 s wait instead.
+
+Honest limits: a stalled render after `loading` is now said aloud only after 35 s, not 8 s; that is the price of not calling a
+slow, real render a failure. A native silent drop before `loading` is still caught at 8 s.

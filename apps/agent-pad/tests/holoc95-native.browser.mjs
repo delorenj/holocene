@@ -143,30 +143,34 @@ try {
     // says "playing" (silent, success) or "unavailable"; a host that refuses without a phase is caught by the 8 s timer; a hidden screen,
     // which the native bridge cannot speak to, ends the wait quietly instead of queueing a cue nobody can hear.
     const AFTER = 'Refreshing the summary.'
-    async function replay(kind, { hidden = false } = {}) {
+    async function replay(kind, { hidden = false, latency = 20, run = 9_000, probeAt = 0 } = {}) {
       const r = await rig('pad', 'driving')
       await r.page.waitForSelector('.tile'); await r.page.waitForTimeout(80)
       await r.page.clock.install()
-      await r.page.evaluate(({ kind, hidden }) => {
+      await r.page.evaluate(({ kind, hidden, latency }) => {
         window.HoloceneNative.selectDigest = agent => setTimeout(() => window.__hnDigest(agent, { agentId: agent, status: 'available', text: 'alpha finished',
           sourceSessionId: 'session-1', digestId: 'a'.repeat(64), sourceAt: new Date().toISOString() }), hidden ? 300 : 0)
         window.HoloceneNative.playSummary = agent => {
           window.__calls.push({ op: 'summary' })
           if (kind === 'silent') return // a silent refusal: busy, untrusted, not fresh (no phase at all)
-          setTimeout(() => { window.__hnSummary(agent, 'loading'); setTimeout(() => window.__hnSummary(agent, kind), 20) })
+          // 'stalled': the host says loading and then never answers. Otherwise the terminal phase arrives after the render latency.
+          setTimeout(() => { window.__hnSummary(agent, 'loading'); if (kind !== 'stalled') setTimeout(() => { window.__hnSummary(agent, kind); if (kind === 'playing') window.__spoken.push('HOST:summary audio') }, latency) })
         }
         window.__spoken.length = 0
-      }, { kind, hidden })
+      }, { kind, hidden, latency })
       await choose(r.page, 'Replay selected session summary')
       if (hidden) await r.page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }))
       if (!hidden) await r.page.waitForFunction(() => window.__calls.some(c => c.op === 'summary'))
       else await r.page.waitForTimeout(700) // the digest (300 ms on the page clock) arrives while the screen is hidden
-      await r.page.clock.fastForward(9_000)
+      // runFor fires timers in order (a fastForward would jump past a slow render's timers), so the wait and the render interleave as they do live.
+      let early = []
+      if (probeAt) { await r.page.clock.runFor(probeAt); await r.page.waitForTimeout(30); early = await r.page.evaluate(() => window.__spoken.slice()) }
+      await r.page.clock.runFor(run - probeAt)
       await r.page.waitForTimeout(50)
       const spoken = await r.page.evaluate(() => window.__spoken.slice())
       const calls = await r.page.evaluate(() => window.__calls.filter(c => c.op === 'summary').length)
       await r.context.close()
-      return { after: spoken.slice(spoken.indexOf(AFTER) + 1), spoken, calls }
+      return { after: spoken.slice(spoken.indexOf(AFTER) + 1), spoken, calls, early: early.slice(early.indexOf(AFTER) + 1) }
     }
     const said = after => after.filter(t => /unavailable|Nothing played/i.test(t))
     const failed = await replay('unavailable')
@@ -178,6 +182,17 @@ try {
     const played = await replay('playing')
     assert.equal(played.calls, 1)
     assert.deepEqual(said(played.after), [], `a summary that played was followed by a false "unavailable": ${JSON.stringify(played.spoken)}`)
+    // R4-N4-FALSE-UNAVAILABLE: a real render takes 8-19 s and the native fetch is allowed 30 s; a slow summary that then plays is never called unavailable.
+    for (const latency of [7_900, 12_000, 25_000]) {
+      const slow = await replay('playing', { latency, run: latency + 2_000 })
+      assert.equal(slow.calls, 1)
+      assert.deepEqual(said(slow.after), [], `a summary that took ${latency} ms to render was called unavailable before it played: ${JSON.stringify(slow.spoken)}`)
+      assert.ok(slow.spoken.includes('HOST:summary audio'), `the slow summary never played (${latency} ms): ${JSON.stringify(slow.spoken)}`)
+    }
+    // ...and a host that says "loading" and then goes silent is still answered aloud, once the host's own 30 s budget has clearly passed.
+    const stalled = await replay('stalled', { run: 36_000, probeAt: 20_000 })
+    assert.deepEqual(said(stalled.early), [], `a render still inside the host's budget was called unavailable: ${JSON.stringify(stalled.early)}`)
+    assert.deepEqual(said(stalled.after), ['Summary voice unavailable. Nothing played.'], `a stalled summary was never said aloud: ${JSON.stringify(stalled.spoken)}`)
     const hiddenRun = await replay('playing', { hidden: true })
     assert.equal(hiddenRun.calls, 0, 'a hidden screen asked the host to play')
     assert.ok(!hiddenRun.spoken.some(t => /held while the screen is hidden/i.test(t)), `an unhearable hidden-screen cue was queued: ${JSON.stringify(hiddenRun.spoken)}`)

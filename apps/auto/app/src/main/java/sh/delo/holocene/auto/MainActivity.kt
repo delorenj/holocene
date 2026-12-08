@@ -120,6 +120,7 @@ class MainActivity : Activity() {
             it.onChanged = { refreshInspector() }
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
+        bindPadMenuReport()
         pad.beforeRecord = { name, go -> announceRecording(name, go) }
         pad.echoAllowed = { speaking() }
         tabs = LinearLayout(this).apply {
@@ -567,10 +568,18 @@ class MainActivity : Activity() {
         packageManager.getInstallSourceInfo(packageName).installingPackageName ?: "none"
     } catch (e: Exception) { "unknown" }
 
+    /**
+     * Anything derived from "the page reports its menu" (the idle-Wingman Cancel hand-back) is recomputed the moment the report is
+     * dropped, not at the next consumed key: a tab change, reload or retry that ends the reporting page must not leave a stale
+     * [DriveControls.cancelIdle] behind (HOLOC-95 R4-MENU-REPORT-NO-RECOMPUTE, R4-MENU-REPORT-TAB-LEAK).
+     */
+    private fun bindPadMenuReport() { pad.onMenuReportChanged = { recomputeNavigation() } }
+
     /** Foreground activity input survives switching surfaces and disabling the optional media route. */
     private fun recomputeNavigation() {
-        // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves
-        // (executeAction CANCEL clears inspectingKeys), so a mapped Cancel must reach it instead of being handed back to the radio.
+        // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves (performInput
+        // ends it on Cancel with the menu closed, and the menu's Cancel clears it with the menu open), so a mapped Cancel must
+        // reach it instead of being handed back to the radio.
         val flow = spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
@@ -712,6 +721,11 @@ class MainActivity : Activity() {
             if (action == DriveAction.MENU) {
                 if (pad.recordingLive()) { sayAction("Microphone busy. Stop or cancel first."); return }
                 openActions(); return
+            }
+            // Key inspection promises "Cancel leaves": with the spoken menu closed Cancel ends the inspection itself (R4-INSPECT-RATIONALE),
+            // except while a note is being recorded, where Cancel is the page's to cancel it. With the menu open Cancel closes both below.
+            if (inspectingKeys && action == DriveAction.CANCEL && !spokenActions.open && !pad.recordingLive()) {
+                inspectingKeys = false; recomputeNavigation(); sayAction("Key inspection off."); return
             }
             if (inspectingKeys && action != DriveAction.CANCEL) return
             if (spokenActions.open) {
@@ -905,7 +919,7 @@ class MainActivity : Activity() {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
-            pad.menuReported = true
+            pad.pageReportedMenu()
             controls.onPadEvent("navigation")
             recomputeNavigation()
             syncWheel()

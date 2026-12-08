@@ -239,6 +239,21 @@ class AgentPadHost(
      * on teardown, but not when the tab that is already showing is selected again (HOLOC-95 FQ5-RESELECT, NIT-MENU-REPORTED).
      */
     var menuReported = false
+        private set
+    /**
+     * The owner re-derives anything built from [menuReported] when the report is dropped (a page started or was torn down), so a
+     * stale "the page reports its menu" never outlives its page (HOLOC-95 R4-MENU-REPORT-NO-RECOMPUTE, R4-MENU-REPORT-TAB-LEAK).
+     */
+    var onMenuReportChanged: (() -> Unit)? = null
+
+    /** The live page reported its menu state (any value): the Wingman page does since HOLOC-95 F-Q5. */
+    fun pageReportedMenu() { menuReported = true }
+
+    private fun dropMenuReport() {
+        if (!menuReported) return
+        menuReported = false
+        onMenuReportChanged?.invoke()
+    }
 
     /**
      * Called when the page wants to open the mic. Return true if you took over (announcing first) and will call
@@ -341,7 +356,7 @@ class AgentPadHost(
 
     fun teardown() {
         visible = false
-        menuReported = false
+        dropMenuReport()
         speech.clearPrivate()
         focusBridge.interrupt()
         focusPending = false
@@ -395,7 +410,7 @@ class AgentPadHost(
      */
     private fun pageStarted(view: WebView) {
         if (view !== web) return
-        menuReported = false
+        dropMenuReport()
         captureAttempt?.let { cancelNativeAttempt(it) }
         nativeConsentPage = null
         digestFocused = false
