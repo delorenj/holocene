@@ -298,8 +298,9 @@ export function WingmanSurface() {
     if (busy) { sayUi('Request pending. No duplicate confirmation sent.'); return }
     const current = actionsRef.current
     if (action === 'cancel') {
+      navigator.close() // Cancel invalidates executable selection, including after a spoken capture.
       if (capturing) cancelCapture()
-      else { navigator.close(); if (editor) { setEditor(null); setNote('Edit cancelled. Saved focus unchanged.') } else sayUi('Menu cancelled.') }
+      else { if (editor) { setEditor(null); setNote('Edit cancelled. Saved focus unchanged.') } else sayUi('Menu cancelled.') }
     } else if (action === 'stop') {
       if (capturing) current.find(a => a.id === 'stop-capture')?.run()
     } else if (action === 'menu') {

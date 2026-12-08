@@ -76,6 +76,19 @@ class ReviewRepairsTest {
         assertEquals(Refusal.RECORDING_LOCKED, c.onKeyDown(Keys.F7, 0, 9000).refusal)
         assertEquals(Refusal.RECORDING_LOCKED, c.onKeyDown(Keys.F7, 1, 12000).refusal)
     }
+    @Test fun mappingMustBeOperationCompleteNotOnlyEnterable() {
+        val valid = KeyMapping.fromStored(legacy)
+        assertTrue(valid.operationComplete()); assertTrue(KeyMapping.DEFAULT.operationComplete())
+        assertFalse(valid.unbind(Keys.ENTER).unbind(Keys.MEDIA_NEXT, true).operationComplete()) // remove both Confirm bindings, not only the short one
+        assertFalse(valid.unbind(Keys.MEDIA_STOP).operationComplete())
+        assertFalse(KeyMapping.fromStored("F2=MENU").operationComplete())
+        val oneSelection = KeyMapping.fromStored("MEDIA_PREVIOUS=SELECT_PREV;ENTER=TOGGLE_RECORD;ESCAPE=CANCEL;LMEDIA_PREVIOUS=MENU")
+        assertTrue(oneSelection.operationComplete())
+        assertFalse(oneSelection.unbind(Keys.MEDIA_PREVIOUS).operationComplete())
+        assertFalse(oneSelection.bind(Keys.ENTER, DriveAction.SELECT_NEXT).operationComplete())
+        assertFalse(oneSelection.bind(Keys.MEDIA_PREVIOUS, DriveAction.CANCEL).operationComplete())
+        assertFalse(KeyMapping(mapOf(Keys.HOME to DriveAction.TOGGLE_RECORD), mapOf(Keys.BACK to DriveAction.CANCEL)).operationComplete())
+    }
     @Test fun explicitConsentIsSharedAndResumeCannotAskAfterDenial() {
         val c = MicrophoneConsent()
         assertEquals(MicrophoneConsent.Step.REQUEST, c.request(4, "diagnostics", false, false))

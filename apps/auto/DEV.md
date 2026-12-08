@@ -146,8 +146,8 @@ binding is deferred to release for a shorter hold; a deliberate two-second hold 
 A Next-only map without a long binding keeps its immediate short selection; continuing to hold that same
 mapped key for two seconds then opens navigation (after the one selection). Stored bindings are unchanged.
 Removing MENU removes that explicit entry, not the derived escape. Fully unmapping a key really makes
-it unmapped/PASS. All removal, Learn and text-save paths refuse updates leaving neither a MENU nor a
-mapped selection key; they preserve the old map and speak the reason. Recovery guidance prefers mapped MEDIA_PREVIOUS, then another usable mapped Previous, before actual mapping-aware fallback. Honda VehicleInputService consumed F2 in the parent's rejected-debug check; an F2-only binding is conditional on host delivery, never a Honda promise. No reserved or arbitrary unmapped key is captured to manufacture navigation.
+it unmapped/PASS. All removal, Learn, text-save and reset persistence paths require an operation-complete map: menu entry
+(explicit or legacy derived hold), a mapped selection route, Confirm/TOGGLE_RECORD and Cancel; they preserve the old map and speak the reason. Recovery guidance prefers mapped MEDIA_PREVIOUS, then another usable mapped Previous, before actual mapping-aware fallback. Honda VehicleInputService consumed F2 in the parent's rejected-debug check; an F2-only binding is conditional on host delivery, never a Honda promise. No reserved or arbitrary unmapped key is captured to manufacture navigation.
 Native menu/page/learn transitions recompute the same navigation state; Wingman confirmations never
 pretend to arm the Agent Pad mic.
 
@@ -312,3 +312,22 @@ Pad parity. Its measured denial/re-prompt and routing/feedback defects informed 
 Compiled framework-stub checks and fresh built Chromium regressions cover these paths. Genuine Play,
 actual Honda wheel/permission/speaker acceptance and served/hub-installed parity remain parent-owned,
 UNPROVEN. Moving NO_SETUP without an earlier grant remains BLOCKED.
+
+### Round-two lifecycle corrections (source candidate only)
+
+Settings validation protects the whole spoken operation, not just menu entry: removing or overwriting
+final Confirm, selection or Cancel is refused before persistence. MENU-only text is invalid. Default reset
+uses the same validated path. Existing stored legacy maps are read without arbitrary remapping; no
+unmapped/protected key is captured to invent missing actions.
+
+Wingman Cancel closes and clears the shared navigator's executable selection, including capture Cancel.
+The next Confirm when closed only reopens/announces the initial action; it does not execute stale Save,
+amend, replace, end or an ordinary action. A subsequent deliberate confirmation/reselection is required.
+
+A native permission overlay may temporarily pause the Activity without discarding its original consent
+result. The host retains only the exact dispatched shared consent-request object, attempt, WebView and
+page generation; a nativePending flag alone is insufficient. Result feedback is deferred until that
+still-current page resumes, and always asks for an explicit retry—grant never opens the mic. Explicit
+Cancel, page replacement, finishing/configuration departure, or true background onStop invalidates that
+claim. Pending/arming starts are discarded on departure. Established live native/page notes retain their existing Stop & Send pause handoff, close the microphone, and never restart on resume.
+These are executable source/fixture guarantees, not a physical Android dialog or genuine Play/Honda proof.

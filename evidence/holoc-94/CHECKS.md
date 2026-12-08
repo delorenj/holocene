@@ -1,31 +1,28 @@
-# HOLOC-94 repaired-source verification
+# HOLOC-94 round-two repair verification — branch checkpoint
 
-**Supersedes the rejected candidate and intermediate repair-pass CHECKS.** Rejected checkpoint
-`8ddc454332f2baf8fb143e23d9ec74b85f2a405b` was committed/pushed on base
-`1b40f4a7f6305382f1765a1130cd59af2d00fe37`. Both are preserved on `holoc-94-driving-paths`.
-The repair checkpoint is the commit containing this document; resolve its exact SHA with
-`git rev-parse HEAD` in the isolated worktree. Second independent exact-candidate SPEC/QUALITY
-review is required before parent-owned landing/delivery. The supervisor repeated every gate below
-against the final source before making the explicit scoped branch checkpoint.
+Reviewed checkpoint `ec423dff02ddc8e52b899bb45e36013e3b9715cb` was rejected by round-two independent
+SPEC for R2-S1/S2/S3. Base 1b40f4a, first rejected 8ddc454 and ec423dff remain preserved. The additive
+R2 checkpoint is the descendant commit containing this document (`git rev-parse HEAD`); final independent
+exact-SHA SPEC + QUALITY is required before landing. `ROUND2-REPAIRS.md` is the current repair handoff.
 
 ## Actual final checks — 2026-12-07 local
 
 | Check | Final result |
 |---|---|
-| `heavy apps/auto/gradlew -p apps/auto testDebugUnitTest lintDebug assembleDebug --max-workers=1` (scratch settings below) | PASS; **256 tests**, 0 failures/errors/skips in **30 Gradle XML suites**; lint/debug assembly successful |
-| `heavy python3 apps/auto/tools/check_review_boundaries.py` | PASS; **eleven actual-bytecode receipts**, below |
-| `node --test --experimental-strip-types --test-isolation=none apps/agent-pad/src/*.test.ts` | PASS; **152 tests**, 0 failures/skips; inherited assertions retained |
+| `heavy apps/auto/gradlew -p apps/auto testDebugUnitTest lintDebug assembleDebug --max-workers=1` (scratch settings below) | PASS; **257 tests**, 0 failures/errors/skips in **30 Gradle XML suites**; lint/debug assembly successful |
+| `heavy python3 apps/auto/tools/check_review_boundaries.py` | PASS; **thirteen actual-bytecode receipts**, below |
+| `node --test --experimental-strip-types --test-isolation=none apps/agent-pad/src/*.test.ts` | PASS; **153 tests**, 0 failures/skips; R2 leaves prior-candidate assertions unchanged |
 | `apps/agent-pad/node_modules/.bin/tsc -p apps/agent-pad/tsconfig.json --noEmit` | PASS |
 | `pnpm --filter @holocene/api typecheck` | PASS |
 | `pnpm --filter @holocene/web typecheck` | PASS |
-| Programmatic isolated Vite build with `configLoader: "runner"`, fresh `build.outDir` | PASS; Vite 8.4.1; outDir `cache/scratch/holoc94-repairs/pad-dist-honda-repairs`; no pad:build/deployment |
+| Programmatic isolated Vite build with `configLoader: "runner"`, fresh `build.outDir` | PASS; Vite 8.4.1; outDir `cache/scratch/holoc94-repairs/pad-dist-round2`; no pad:build/deployment |
 | `driving.browser.mjs` | PASS; driving/unknown Wingman and Pad strategy checks |
 | `cold-audio.browser.mjs` | PASS; inherited real browser autoplay/native fixture paths plus four explicit sound-outcome groups (success/failure/held/busy, including already-ready); real play receipt precedes success |
 | `focus.browser.mjs` | PASS; identity/session/digest freshness and frozen recording target |
 | `wingman.browser.mjs` | PASS; parked editor, ETag/412, expiry/outage, pending-create identity/reconfirmation |
 | `tile-stability.browser.mjs` | PASS; held pointer/cap/membership/recording-target invariants |
 | `activity.browser.mjs` | PASS; caps, mode changes, NO_TEXT/VIDEO, activity clearing |
-| `review-repairs.browser.mjs` | PASS; **fourteen adversarial groups**: native ready/held/mount silence and one blocked message; three unsupported native variants; matching bounded duration; three cancellation phases; restricted private labels/retry; shared call boot/mid-read/exemption expiry; surface switch; browser private-speech holds |
+| `review-repairs.browser.mjs` | PASS; **seventeen adversarial groups**: R2 stale Save/amend/replace/end/ordinary Cancel and grant/deny renderer cases; native ready/held/mount silence and one blocked message; three unsupported native variants; matching bounded duration; three cancellation phases; restricted private labels/retry; shared call boot/mid-read/exemption expiry; surface switch; browser private-speech holds |
 | `git diff --check` | PASS before scoped staging/commit; no generated build output included |
 
 ### Actual compiled-native boundary receipts
@@ -68,10 +65,15 @@ instrumentation, actual recorded audio, Honda input/HAL/speaker/ASR, or installe
     yields one blocked/retry cue and releases the input lock; unrelated permission denial still speaks.
     Native explicit sound outcome enters the same arbiter; a busy cue waits until the microphone closes.
 
+12. R2-S1 actual Activity removal/Learn/overwrite/text-save/reset plus preferences enforce complete entry,
+    selection, Confirm and Cancel; MENU-only maps refused. Real controls remain operable on both routes.
+13. R2-S3 actual FULL Activity onPause/permission callback/onResume/onStop matrix retains only original
+    dialog result+retry. Cancel/replacement/departure/finishing invalidate outcomes; arming/unowned nativePending discard without Send; live native/page notes retain matching Stop & Send handoff with no restart/redelivery/re-prompt. This is not just an isolated interruptStart check.
+
 ### Reproduction and scratch boundaries
 
 All new outputs are beneath `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/`.
-Raw final logs use `holoc94-repairs/honda-*.log`. No generated output is staged.
+Raw final logs use `holoc94-repairs/round2-*.log`. No generated output is staged.
 
 Native command supplies `ANDROID_HOME=/home/delorenj/Android/Sdk`, the existing scratch init script
 `holoc94-repairs/tmpdir.gradle` (sets Test.java.io.tmpdir), and
@@ -82,7 +84,7 @@ Browser final rerun uses `env -i` with only PATH/HOME/USER/LANG plus:
 
 ```sh
 TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch
-PAD_TEST_DIST=<profile-scratch>/holoc94-repairs/pad-dist-honda-repairs
+PAD_TEST_DIST=<profile-scratch>/holoc94-repairs/pad-dist-round2
 PLAYWRIGHT_MODULE=/home/delorenj/code/gruvato/node_modules/.pnpm/playwright-core@1.63.0/node_modules/playwright-core/index.mjs
 CHROMIUM_PATH=/home/delorenj/.local/bin/google-chrome
 heavy node apps/agent-pad/tests/<suite>.browser.mjs
@@ -94,7 +96,7 @@ browser/device/service. The shared new fixture additionally allowlists the Chrom
 The read-only Playwright import does not edit another repository. No environment dump or credentials.
 
 Programmatic Vite runs from `apps/agent-pad` under heavy with `import { build } from "vite";
-await build({configLoader:"runner",build:{outDir:process.env.TMPDIR+"/pad-dist-honda-repairs"}})`.
+await build({configLoader:"runner",build:{outDir:process.env.TMPDIR+"/pad-dist-round2"}})`.
 Heavy used its nice/ionice fallback because systemd-user was unavailable; no service/cgroup edits.
 Existing unset npm-token interpolation, Vite runner deprecation and Unsafe/deprecated Android warnings
 remain visible; no credentials were fetched and no assertion was weakened to green the run.
@@ -107,42 +109,42 @@ native full suite/lint/assembly, compiled probes and all browser/typecheck gates
 ## Candidate identity — not served/installed
 
 - Native version/code unchanged: 0.2.15 / 17; plain debug APK only, never installed.
-- Debug APK SHA-256: `ce440c9f4828ad8c6af111d560291de8b8d513101fee8bdf93958e51fa00cd8c`.
-- Fresh isolated index references `./assets/index-DAZTfT0Q.js`.
-- Active asset SHA-256: `7673d6408737681d4fd6639653ca65d4da839f7424fa3528acb3a242e9334c7d`.
+- Debug APK SHA-256: `ce2152cff901e259206db76cf51d5955718f5d88636f19b6d1f63c947afcebbd`.
+- Fresh isolated index references `./assets/index-BHoGtzny.js`.
+- Active asset SHA-256: `084bc46fce0ef441f7c2d53594b74418cff3f6f77feca073e62ec4f5f021e1d6`.
 - This is a **fresh isolated build; all seven suites loaded this active asset**. No deployed/native parity
   is inferred from it.
 - `SOURCE-SHA256.txt` fingerprints **all 159 final scoped source/test/tool/resource files**, not only
   the unstaged subset: Auto app source/test/resources/tools/DEV/build configuration, Pad src/tests/build
   inputs, and the candidate's web privacy source. It includes both rejected-candidate and repair files.
-- Source manifest SHA-256: `3332591f8abf3c95a943e4cb9d2fd9e56aa497c7e4ac7ff3ac75742ae0dc4c54`. From this worktree, `sha256sum -c evidence/holoc-94/SOURCE-SHA256.txt`
+- Source manifest SHA-256: `71d4854c54f7bd06cfc5df1860c059c7aab997b08035207ef4079ca3e201ddae`. From this worktree, `sha256sum -c evidence/holoc-94/SOURCE-SHA256.txt`
   verifies the complete manifest. Evidence prose is not included in that nonrecursive source manifest.
 
 ## Outstanding acceptance and authority
 
-All prior six follow-ups **and parent Honda S4–S7** are repaired and locally exercised. That is **not ticket
+Prior repairs and **R2-S1/S2/S3** are locally exercised; this is a new source handoff, not acceptance. That is **not ticket
 acceptance**: second independent exact-SHA reviews are still required. AC7 genuine Play-delivered moving
 Honda, wheel/rotary/consent/ASR and audible speakers remain **UNPROVEN**. Fresh/revoked no-grant moving
 NO_SETUP remains **BLOCKED**. AC9 reviewed landing, served Pad and hub-installed matching native remain
 parent-owned and **UNPROVEN**. Coordinated v2 page/native delivery is required, not established here.
 
-## Supervisor final-tree rerun
+## Supervisor round-two final-tree rerun
 
-After the carrier exited, the supervisor reran all required checks with environment allowlists and
-`heavy`, using `final-supervisor-*.log` under the same scratch directory:
+After the final carrier exit and live-note scope correction, the supervisor independently ran
+`cache/scratch/holoc94-r2-supervisor-checks.py` with environment allowlists and `heavy`. Every command
+exited 0; logs are `cache/scratch/holoc94-r2-supervisor/*.log`:
 
-- Native gate **256 tests / 30 suites**, zero failures/errors/skips; lint/debug assembly; eleven compiled
-  boundary scenarios: all exit 0. Gradle `BUILD SUCCESSFUL in 19s`, 51 tasks (9 executed, 42 up-to-date).
-- Pad **152/152**, Pad/API/web typechecks: exit 0.
-- A second fresh isolated Vite build at `pad-dist-supervisor-final` produced the same active asset/hash
-  above. All seven browser suites loaded that new build and exited 0.
-- Full **159-file** manifest and `git diff --check`: exit 0. APK hash unchanged. No device/service/build
-  distribution action. The subsequent scoped commit changes source/evidence only; main remains untouched.
+- **257 native tests / 30 XML suites**, zero failures/errors/skips; lint/debug assembly PASS.
+- **13 actual compiled-native receipts** including all original boundaries plus operation-complete
+  settings and full Activity consent/pause lifecycle. Safe live-note handoff retained.
+- **153 Pad tests**, Pad/API/web typechecks PASS.
+- A fresh Vite bundle at `holoc94-r2-supervisor/pad-dist` has the same active asset/hash above; all
+  **seven browser suites** passed against this new bundle, review-repairs **17 groups**.
+- All **159 source fingerprints**, APK/asset identities and diff check verify. No generated outputs included.
 
-The implementation carrier performed no staging/commit/push/reset/rebase/switch/stash/landing/main/deploy/
-device/adb/install/installer/board/service/release/version/tag or other-repository edits. The supervisor
-owns the explicit branch checkpoint and the final supervisor evidence update. The original rejected
-candidate is not accepted by these local passes; second independent review remains mandatory.
+The earlier ec423dff supervisor counts (256 native, 152 Pad, eleven native receipts) are historical,
+not the final R2 verification. The carrier performed no staging/commit/push; the supervisor owns the
+explicit scoped branch checkpoint. Neither local green results nor checkpointing authorizes landing.
 
 ## Parent Honda evidence boundary (S4–S7)
 
@@ -165,3 +167,17 @@ Activity resume/result, PackageManager, WebView permission/UI effects and log ca
 A wheel-first assertion caught DPAD_LEFT sorting ahead of actual MEDIA_PREVIOUS; the production guidance
 was fixed without weakening tests or changing default key bindings. Probe lifecycle visibility, synthetic
 state initialization and deterministic drain setup were corrected only in the harness, then rerun.
+
+## Round-two supersession
+
+ROUND2-REPAIRS retains the three faithful independent findings, exact changes, fixture corrections and
+terminal results. All prior section counts/checkpoints describe their historical pass unless superseded
+by the final table above. Settings persistence now requires a whole operable menu; Cancel invalidates the
+shared executable selection; permission pause retains only the exact original request/page and safely
+defers its result until resume. Pending/arming departure discards; live native/page notes preserve the established Stop & Send pause handoff without mic restart or redelivery. Audit/DEV now
+state that policy. AC7/AC9 remain UNPROVEN, no-grant moving NO_SETUP BLOCKED.
+
+REPAIR-SUPERVISOR.md has a concurrent parent-review delta (authorship clarified within that delta); it was
+not edited, reverted, staged or included in the R2 checkpoint. It remains a separate worktree modification.
+Its minor findings are not claimed fixed by the bounded R2 repair. The containing descendant commit is
+the scoped R2 checkpoint; final independent exact-SHA reviews remain due.

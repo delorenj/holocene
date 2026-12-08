@@ -29,3 +29,17 @@ test('selection and confirmation use action identity; background reorder/removal
   n.close()
   assert.equal(n.open, false)
 })
+
+
+test('Cancel invalidates every executable selection until a new explicit menu selection', () => {
+  for (const id of ['save', 'amend', 'replace', 'end', 'ordinary', 'record']) {
+    const n = new ActionNavigator(), calls: string[] = []
+    const actions = [id, 'other'].map(id => ({ id, label: id, run: () => calls.push(id) }))
+    n.enter(actions); n.close()
+    assert.equal(n.id, '')
+    assert.equal(n.apply(actions), false)
+    assert.deepEqual(calls, [])
+    n.enter(actions); assert.equal(n.apply(actions), true)
+    assert.deepEqual(calls, [id])
+  }
+})

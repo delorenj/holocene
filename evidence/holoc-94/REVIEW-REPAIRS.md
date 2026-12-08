@@ -1,3 +1,8 @@
+> **Round-two supersession:** supervisor checkpoint `ec423dff02ddc8e52b899bb45e36013e3b9715cb` was rejected
+> for R2-S1/S2/S3. Current additive repairs, scoped branch checkpoint and final checks are in
+> `ROUND2-REPAIRS.md` and CHECKS.
+> Earlier counts/checkpoints below are historical, not acceptance or the current repair SHA.
+
 # HOLOC-94 independent-review repairs — source candidate
 
 Rejected source checkpoint: `8ddc454332f2baf8fb143e23d9ec74b85f2a405b` (committed and pushed by the supervisor),
@@ -140,3 +145,28 @@ handoff is historical. Second independent SPEC/QUALITY review is still required 
 AC7 genuine Play moving-Honda/audio and AC9 served/hub-installed matching delivery remain UNPROVEN.
 No-grant moving NO_SETUP remains BLOCKED. No device/deploy/board/service/version/tag/main/other-repo
 activity was performed for this checkpoint.
+
+## Round-two SPEC repair handoff
+
+Full round-two report and all three exact independent probes were read from profile scratch:
+`holoc94-spec-review-round2.md`, `R2SpecConfirmProbe.java`, `R2SpecConsentPauseProbe.java`, and
+`holoc94-spec-r2-cancel-probe.mjs`. Faithful findings and terminal proof are retained in ROUND2-REPAIRS.
+
+- **R2-S1:** entry-only validation permitted final Confirm removal and MENU-only persistence. The common
+  Activity validator and DriveSettings persistence seam now require entry, selection, Confirm and Cancel,
+  including reset. Actual remove/Learn/overwrite/text-save/reset and real input/preferences regressions pass.
+- **R2-S2:** close retained id and apply ignored open, so Cancel→Confirm could POST Save. Close now clears
+  id; apply requires open. Wingman also closes navigation on capture Cancel. Next closed Confirm only
+  announces a fresh initial selection, never executes the cancelled operation. Exact built reproduction
+  plus amend/replace/end/ordinary actions and shared unit cases pass.
+- **R2-S3:** unconditional interruptStart during Activity permission pause discarded outcome ownership.
+  The exact dispatched request object, attempt, original WebView and page generation now govern a
+  temporary permission pause. Grant/deny is delivered to that page after resume, with explicit retry and
+  no capture. Cancel/replacement/onStop/finishing invalidate delivery; pending/arming pause discards; established live notes preserve the Stop & Send handoff without restart or redelivery. Full compiled Activity lifecycle—not only policy—covers these transitions.
+
+Current local gates: **257 native JVM tests**, lint/debug assembly, **13 compiled receipts**, **153 Pad tests**,
+Pad/API/web typechecks, fresh isolated Vite and all seven browser suites PASS. These are source/fixture
+checks, not Android instrumentation, physical audio, real Play trust, served Pad or installed parity.
+Final independent exact-SHA SPEC + QUALITY remain required for the descendant checkpoint containing this
+repair document. The carrier left changes unstaged; the supervisor repeated all final gates and owns the
+explicit branch commit/push. AC7/AC9 remain UNPROVEN; no-grant moving NO_SETUP BLOCKED.

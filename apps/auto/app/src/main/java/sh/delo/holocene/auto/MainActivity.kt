@@ -830,7 +830,7 @@ class MainActivity : Activity() {
             }
             "mapping" -> sayAction(controls.mapping.serialize())
             "reset" -> enterActions(listOf(SpokenActions.Item("reset-confirm", "Confirm reset mapping to defaults"), SpokenActions.Item("diagnostics", "Cancel reset")))
-            "reset-confirm" -> { settings.resetMapping(); controls.mapping = KeyMapping.DEFAULT; sayAction("Mapping reset to defaults.") }
+            "reset-confirm" -> { if (applyMapping(KeyMapping.DEFAULT)) sayAction("Mapping reset to defaults.") }
             "feedback" -> { settings.spokenFeedback = !settings.spokenFeedback; sayAction("Drive feedback ${if (settings.spokenFeedback) "on" else "off"}. Menu feedback remains available."); render() }
             "media" -> { settings.wheelControl = !settings.wheelControl; syncWheel(); sayAction("Media session ${if (settings.wheelControl) "on" else "off"}. Activity navigation remains available."); render() }
             "upload" -> inspector.upload { result -> sayAction(result) }
@@ -916,8 +916,8 @@ class MainActivity : Activity() {
 
     /** Every settings path uses the same reachability invariant before persisting a destructive update. */
     private fun applyMapping(next: KeyMapping): Boolean {
-        if (!next.navigationReachable()) {
-            sayAction("Binding unchanged: keep a mapped navigation or selection key. ${controls.mapping.navigationGuidance()}")
+        if (!next.operationComplete()) {
+            sayAction("Binding unchanged: keep menu entry, selection, Confirm and Cancel bindings. ${controls.mapping.navigationGuidance()}")
             return false
         }
         controls.mapping = next
@@ -1000,8 +1000,7 @@ class MainActivity : Activity() {
             report(if (parsed.errors.isEmpty()) "Mapping saved" else "Mapping saved; skipped: ${parsed.errors.joinToString("; ")}")
         })
         addView(btn("Reset mapping to defaults") {
-            settings.resetMapping()
-            controls.mapping = KeyMapping.DEFAULT
+            if (!applyMapping(KeyMapping.DEFAULT)) return@btn
             render()
             report("Mapping reset")
         })
@@ -1041,7 +1040,6 @@ class MainActivity : Activity() {
         resumed = false
         syncWheel() // hands the media keys back to the radio
         voice.dropFeedback()
-        pad.interruptStart()
         // Leaving the screen (a wheel "Source" key opening the car's own UI, say) must not strand the lines just
         // pressed: send them now instead of waiting for a timer that onPause would cancel.
         inspector.cancelAutoUpload()
@@ -1049,6 +1047,12 @@ class MainActivity : Activity() {
         cancelDiagnostic("Activity paused; capture cancelled", "pause")
         pad.onPause()
         super.onPause()
+    }
+
+    override fun onStop() {
+        // A permission overlay may pause us without stopping us. True background/departure invalidates its page claim.
+        pad.onStop()
+        super.onStop()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

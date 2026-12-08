@@ -18,7 +18,7 @@ public class ReviewBoundaryProbe {
     SpeechHost v=(SpeechHost)alloc(SpeechHost.class);
     SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(p,m,a)->null);
     SpeechArbiter arbiter=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);
-    put(v,"arbiter",arbiter);put(v,"main",new android.os.Handler());
+    put(v,"arbiter",arbiter);put(v,"main",new android.os.Handler());put(v,"privateAdmission",new PrivateAdmission());
     Object focus=alloc(Class.forName("sh.delo.holocene.auto.RecordingFocus"));put(focus,"audio",new android.media.AudioManager());put(focus,"main",new android.os.Handler());put(v,"recordingFocus",focus);
     return v;
   }
@@ -153,6 +153,7 @@ public class ReviewBoundaryProbe {
     AgentPadHost p=pad(speech);put(p,"visible",true);put(p,"web",new android.webkit.WebView());put(p,"restrictions",HostUx.Companion.getPARKED());
     ((PadState)get(p,"state")).webShown();
     Object digest=alloc(PadDigestBridge.class);put(digest,"selection",new PadDigestSelection());put(digest,"stop",(kotlin.jvm.functions.Function0<Unit>)()->Unit.INSTANCE);put(p,"digestBridge",digest);
+    Object focusBridge=alloc(SessionFocusBridge.class);put(focusBridge,"cancel",(kotlin.jvm.functions.Function0<Unit>)()->Unit.INSTANCE);put(p,"focusBridge",focusBridge);
     put(p,"recorder",invoke(p,"makeRecorder",new Class[]{}));
     return p;
   }
@@ -218,7 +219,7 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS compiled legacy start/cancelStart/stop isolation from v2 pending/live; legacy live-before-ack discard; permission A cancel/B refusal/stale grant/C retry/denial/consent-not-Record/NO_SETUP");
   }
   static void mappingUpdates()throws Exception {
-    MainActivity a=(MainActivity)alloc(MainActivity.class);DriveControls c=new DriveControls(KeyMapping.Companion.fromStored("MEDIA_PREVIOUS=SELECT_PREV;ENTER=TOGGLE_RECORD;LF2=MENU"));
+    MainActivity a=(MainActivity)alloc(MainActivity.class);DriveControls c=new DriveControls(KeyMapping.Companion.fromStored("MEDIA_PREVIOUS=SELECT_PREV;ENTER=TOGGLE_RECORD;ESCAPE=CANCEL;LF2=MENU"));
     put(a,"controls",c);put(a,"voice",voice());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);
     DriveSettings settings=(DriveSettings)alloc(DriveSettings.class);Map<String,String> stored=new HashMap<>();
     Object editor=Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{android.content.SharedPreferences.Editor.class},(proxy,m,args)->{
@@ -301,5 +302,99 @@ public class ReviewBoundaryProbe {
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;v.getArbiter().recordingStarted();invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("sound","","","busy"));check(starts.isEmpty(),"status spoken into mic");v.recordingEnded();check(starts.size()==1&&text(starts.get(0)).contains("busy"),"busy status lost instead of queued safely");
     System.out.println("PASS compiled Activity menu preempts only prior UI and starts after drain; recent keys/host status driver summaries retain raw logs; one blocked-mic cue with state release; native sound outcome reaches same arbiter, busy waits for mic close");
   }
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();}
+  static DriveSettings preferences(MainActivity a,Map<String,String> stored)throws Exception {
+    DriveSettings settings=(DriveSettings)alloc(DriveSettings.class);
+    Object editor=Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{android.content.SharedPreferences.Editor.class},(p,m,x)->{
+      if(m.getName().equals("putString")){stored.put((String)x[0],(String)x[1]);return p;}
+      if(m.getName().equals("remove")){stored.remove((String)x[0]);return p;}return null;});
+    Object prefs=Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{android.content.SharedPreferences.class},(p,m,x)->{
+      if(m.getName().equals("edit"))return editor;
+      if(m.getName().equals("getBoolean"))return !x[0].equals("wheel_control");
+      if(m.getName().equals("getString"))return stored.getOrDefault((String)x[0],(String)x[1]);return null;});
+    put(settings,"prefs",prefs);put(a,"settings",settings);return settings;
+  }
+  static void roundTwoMappings()throws Exception {
+    List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);
+    String valid="MEDIA_PREVIOUS=SELECT_PREV;ENTER=TOGGLE_RECORD;ESCAPE=CANCEL;LMEDIA_PREVIOUS=MENU";
+    KeyMapping original=KeyMapping.Companion.fromStored(valid);DriveControls c=(DriveControls)get(a,"controls");c.setActive(true);c.setMapping(original);
+    Map<String,String> stored=new HashMap<>();stored.put("mapping",original.serialize());DriveSettings settings=preferences(a,stored);
+    for(int key:List.of(Keys.ENTER,Keys.MEDIA_PREVIOUS,Keys.ESCAPE)){
+      invoke(a,"executeAction",new Class[]{String.class},"unbind-confirm:"+key+":press");
+      check(c.getMapping().equals(original)&&stored.get("mapping").equals(original.serialize()),"last Confirm/selection/Cancel removed and persisted: "+key);
+    }
+    for(var binding:List.of(new kotlin.Pair<>(Keys.ENTER,DriveAction.SELECT_NEXT),new kotlin.Pair<>(Keys.MEDIA_PREVIOUS,DriveAction.CANCEL))){
+      put(a,"pendingLearn",binding);invoke(a,"executeAction",new Class[]{String.class},"learn-confirm");
+      check(c.getMapping().equals(original)&&stored.get("mapping").equals(original.serialize()),"Learn overwrote final Confirm/selection");
+    }
+    for(String invalid:List.of("F2=MENU","MEDIA_PREVIOUS=SELECT_PREV;ESCAPE=CANCEL","ENTER=TOGGLE_RECORD;ESCAPE=CANCEL;F2=MENU")){
+      KeyMapping bad=KeyMapping.Companion.fromStored(invalid);
+      check(!(boolean)invoke(a,"applyMapping",new Class[]{KeyMapping.class},bad),"text-save gate accepted incomplete map");
+      try{settings.setMapping(bad);throw new AssertionError("persistence seam accepted incomplete map");}catch(IllegalArgumentException expected){}
+      check(stored.get("mapping").equals(original.serialize()),"invalid persisted");
+    }
+    for(boolean session:List.of(false,true)){
+      long t=session?50000:40000;c.onKeyDown(Keys.MEDIA_PREVIOUS,0,t);DriveResult open=c.onKeyDown(Keys.MEDIA_PREVIOUS,1,t+700);c.onKeyUp(Keys.MEDIA_PREVIOUS,t+800);
+      invoke(a,"perform",new Class[]{DriveResult.class},open);check(((SpokenActions)get(a,"spokenActions")).getOpen(),"menu entry lost");
+      DriveResult confirm=session?c.onCommand(Keys.ENTER,t+1000):c.onKeyDown(Keys.ENTER,0,t+1000);if(!session)c.onKeyUp(Keys.ENTER,t+1010);
+      check(confirm.getAction()==DriveAction.TOGGLE_RECORD&&!c.locked(t+1100),"mapped Confirm unavailable or falsely arms");
+      DriveResult cancel=c.onCommand(Keys.ESCAPE,t+1500);invoke(a,"perform",new Class[]{DriveResult.class},cancel);check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"mapped Cancel unavailable");
+      for(int key:Keys.INSTANCE.getPROTECTED())check(!c.onCommand(key,t+2000).getConsumed(),"reserved swallowed");check(!c.onCommand(300,t+2200).getConsumed(),"unmapped swallowed");
+    }
+    invoke(a,"executeAction",new Class[]{String.class},"reset-confirm");check(c.getMapping().equals(KeyMapping.Companion.getDEFAULT())&&stored.get("mapping").equals(KeyMapping.Companion.getDEFAULT().serialize()),"reset did not use operation-complete persistence");
+    System.out.println("PASS R2-S1 actual Activity remove/Learn/text-save/reset and preferences: retain entry/selection/Confirm/Cancel, prevent overwrites/MENU-only maps, real key/session controls remain operable with reserved/unmapped PASS");
+  }
+  static MainActivity pauseActivity(SpeechHost v,AgentPadHost p)throws Exception {
+    MainActivity a=activity(v,p);put(p,"activity",a);put(a,"showingPad",true);put(a,"tab",PadTab.PAD);put(a,"timers",new android.os.Handler());
+    KeyInspector inspector=(KeyInspector)alloc(KeyInspector.class);put(inspector,"buffer",new KeyLogBuffer(200));put(inspector,"main",new android.os.Handler());put(a,"inspector",inspector);
+    preferences(a,new HashMap<>());put(a,"lastWheelAt",android.os.SystemClock.now);return a;
+  }
+  static void roundTwoConsentPause()throws Exception {
+    for(int result:List.of(-1,0))for(String ending:List.of("dialog","cancel","replacement","background","result-then-background","finishing")){
+      List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);String id="r2:"+result+":"+ending;
+      invoke(b,"beginCapture",new Class[]{String.class,String.class},id,"Alpha");check(a.requests==1&&a.requestCode==3,"permission not dispatched");
+      if(ending.equals("finishing"))a.finishing=true;
+      invoke(a,"onPause",new Class[]{}); // FULL actual lifecycle, not just interruptStart/policy
+      if(ending.equals("cancel"))invoke(b,"cancelCapture",new Class[]{String.class},id);
+      if(ending.equals("replacement"))put(p,"digestPageNonce","replacement-page");
+      if(ending.equals("background"))invoke(a,"onStop",new Class[]{});
+      int before=scripts(p).size();a.permission=result;
+      a.onRequestPermissionsResult(3,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});
+      if(ending.equals("result-then-background"))invoke(a,"onStop",new Class[]{});
+      invoke(a,"onResume",new Class[]{});
+      var outcomes=scripts(p).stream().filter(x->x.contains("__hnCaptureStarted(")&&x.contains(id)).toList();
+      if(ending.equals("dialog")){
+        check(outcomes.size()==1&&outcomes.get(0).contains(result==0?"permission_granted_retry":"permission_denied"),"permission pause lost/misrouted original result: "+outcomes);
+        invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent(result==0?"ready":"failed","","",result==0?"permission_granted_retry":"permission_denied"));
+        check(heard.stream().anyMatch(u->text(u).toLowerCase().contains("retry")),"grant/deny explicit retry feedback missing");
+      }else check(outcomes.isEmpty(),"cancelled/replaced/departed page received consent result: "+ending);
+      check(!p.recordingLive()&&!((NativeRecorder)get(p,"recorder")).getActive()&&a.requests==1,"resume recorded or re-prompted: "+result+" "+ending);
+    }
+    for(String phase:List.of("arming","live","unowned-nativePending")){
+      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);List<kotlin.jvm.functions.Function0<Unit>> go=new ArrayList<>();a.permission=0;p.setBeforeRecord((name,next)->{go.add(next);return true;});
+      if(phase.equals("unowned-nativePending")){put(p,"captureAttempt","fake:pending");((PadState)get(p,"state")).requestNative();}
+      else{invoke(b,"beginCapture",new Class[]{String.class,String.class},"r2:"+phase,"Alpha");if(phase.equals("live"))go.get(0).invoke();}
+      android.media.MediaRecorder hardware=phase.equals("live")?android.media.MediaRecorder.latest:null;
+      invoke(a,"onPause",new Class[]{});if(!go.isEmpty())go.get(0).invoke();invoke(a,"onStop",new Class[]{});invoke(a,"onResume",new Class[]{});
+      check(!p.recordingLive()&&!((NativeRecorder)get(p,"recorder")).getActive(),"background/arming/pending flag resumed mic: "+phase);
+      var results=scripts(p).stream().filter(x->x.contains("__hnCaptureStopped(")).toList();
+      if(phase.equals("live")){
+        check(results.size()==1&&results.get(0).contains("r2:live")&&results.get(0).contains("Zml4dHVyZS1vZ2c=")&&results.get(0).contains("peak_dbfs"),"live pause lost matching bytes/summary: "+results);
+        check(hardware.stopped&&hardware.released,"live handoff did not close resources");
+        invoke(a,"onPause",new Class[]{});invoke(a,"onStop",new Class[]{});invoke(a,"onResume",new Class[]{});go.get(0).invoke();
+        check(scripts(p).stream().filter(x->x.contains("__hnCaptureStopped(")).count()==1&&!p.recordingLive(),"duplicate/resume redelivered note or reopened mic");
+      }else check(results.isEmpty(),"pending/arming discard used Stop & Send");
+    }
+    {
+      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);
+      ((PadState)get(p,"state")).setMicLive(true);v.recordingStarted();
+      invoke(a,"onPause",new Class[]{});
+      check(scripts(p).stream().filter(x->x.contains("{action:'stop',via:'pause'}")).count()==1,"page note pause lost Stop handoff");
+      check(scripts(p).stream().noneMatch(x->x.contains("action:'cancel'")||x.contains("__hnCaptureStopped(")),"page handoff discarded or fabricated native delivery");
+      invoke(b,"micClosed",new Class[]{});invoke(a,"onStop",new Class[]{});invoke(a,"onResume",new Class[]{});
+      check(!p.recordingLive(),"page handoff resumed mic");
+    }
+    System.out.println("PASS R2-S3 FULL compiled Activity pause/result/resume: original dialog grant/deny+retry; cancelled/replaced/background consent ignored; arming/unowned pending discard; live native handoff exact bytes/summary once and closed resources; page Stop retained; no restart/redelivery/re-prompt");
+  }
+
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();}
 }

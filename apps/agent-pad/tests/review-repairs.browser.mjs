@@ -3,6 +3,66 @@ import assert from 'node:assert/strict'
 import { rig, command, choose, browser, server, errors, base } from './driving-fixture.mjs'
 const pause = page => page.waitForTimeout(50)
 try {
+  {
+    const r = await rig('wingman', 'driving')
+    const selectOnly = async label => {
+      await command(r.page, 'menu')
+      for (let i = 0; i < 65; i++) {
+        if (await r.page.evaluate(label => window.__spoken.at(-1) === label, label)) return
+        await command(r.page, 'select_next')
+      }
+      throw new Error(`Missing action ${label}`)
+    }
+    await choose(r.page, 'Record focus draft'); await command(r.page, 'toggle_record')
+    await selectOnly('Save focus')
+    await command(r.page, 'cancel')
+    assert.equal(await r.page.evaluate(() => window.__spoken.at(-1)), 'Menu cancelled.')
+    await command(r.page, 'toggle_record')
+    assert.equal(await r.page.evaluate(() => window.__calls.filter(c => c.method === 'POST').length), 0, 'Cancel -> Confirm must not execute stale Save')
+    assert.match(await r.page.evaluate(() => window.__spoken.at(-1)), /Choose an action before confirming/)
+    await choose(r.page, 'Save focus')
+    assert.equal(await r.page.evaluate(() => window.__calls.filter(c => c.method === 'POST').length), 1, 'reopened/reselected Save still works')
+    for (const kind of ['amend', 'replace', 'end']) {
+      await selectOnly(`${kind} saved focus`); await command(r.page, 'cancel'); await command(r.page, 'toggle_record')
+      assert.doesNotMatch(await r.page.evaluate(() => window.__spoken.at(-1)), /Editing /, 'cancelled editor-opening action must not execute')
+      await choose(r.page, `${kind} saved focus`)
+      if (kind !== 'end') { await choose(r.page, 'Record focus draft'); await command(r.page, 'toggle_record') }
+      await selectOnly(`Confirm ${kind}`)
+      const writes = await r.page.evaluate(() => window.__calls.filter(c => ['PATCH','PUT','DELETE'].includes(c.method)).length)
+      await command(r.page, 'cancel'); await command(r.page, 'toggle_record')
+      assert.equal(await r.page.evaluate(() => window.__calls.filter(c => ['PATCH','PUT','DELETE'].includes(c.method)).length), writes, `cancelled ${kind} confirmation must not mutate`)
+    }
+    await selectOnly('Refresh saved focus and registry')
+    const reads = await r.page.evaluate(() => window.__calls.filter(c => c.method === 'GET').length)
+    await command(r.page, 'cancel'); await command(r.page, 'toggle_record')
+    assert.equal(await r.page.evaluate(() => window.__calls.filter(c => c.method === 'GET').length), reads, 'ordinary cancelled action must not execute either')
+    assert.equal(r.uploads.length, 0)
+    await r.context.close()
+    console.log('PASS R2-S2 exact built Save -> Cancel -> Confirm sends no POST; explicit reselection works; amend/replace/end and ordinary actions cannot execute stale selection after Cancel')
+  }
+  for (const reason of ['permission_granted_retry', 'permission_denied']) {
+    const r = await rig('pad', 'driving')
+    await r.page.waitForSelector('.tile')
+    await r.page.evaluate(() => {
+      window.HoloceneNative.beginCapture = (id, name) => { window.__attempt = id; window.__calls.push({ op:'record',id,name }); window.__nativeMic = false }
+    })
+    await command(r.page, 'select_next'); await command(r.page, 'toggle_record')
+    const original = await r.page.evaluate(() => window.__attempt)
+    // Actual Activity pause ownership is verified by the compiled probe; this is its renderer result receipt.
+    await r.page.evaluate(({ id, reason }) => window.__hnCaptureStarted(id, false, reason), { id:original, reason })
+    assert.ok(await r.page.evaluate(reason => window.__events.some(e => reason === 'permission_granted_retry' ? e.t === 'ready' : e.t === 'failed' && e.reason === reason), reason))
+    assert.equal(await r.page.evaluate(() => window.__nativeMic), false)
+    assert.equal(await r.page.evaluate(() => window.__calls.filter(c => c.op === 'record').length), 1, 'consent result cannot implicitly retry recording')
+    assert.equal(r.uploads.length, 0)
+    await r.page.evaluate(() => { window.HoloceneNative.beginCapture = (id,name) => { window.__attempt = id; window.__nativeMic = true; window.__calls.push({op:'record',id,name}); window.__hnCaptureStarted(id,true,'') } })
+    await command(r.page, 'toggle_record')
+    assert.notEqual(await r.page.evaluate(() => window.__attempt), original)
+    await r.page.evaluate(id => { window.__hnCaptureStarted(id,true,''); window.__hnCaptureStopped(id,btoa('stale'),'audio/ogg') }, original)
+    assert.equal(await r.page.evaluate(() => window.__nativeMic), true, 'old result cannot alter explicit new recording')
+    await command(r.page, 'cancel'); assert.equal(r.uploads.length, 0)
+    await r.context.close()
+    console.log(`PASS R2-S3 renderer ${reason}: original result releases page for explicit retry only; no implicit mic/upload and stale old result cannot affect new attempt (native fixture)`)
+  }
   for (const held of [false, true]) {
     const r = await rig('pad', 'driving', { operator: { on_call: held, gate: true } })
     await r.page.waitForSelector('.tile'); await r.page.waitForTimeout(80)

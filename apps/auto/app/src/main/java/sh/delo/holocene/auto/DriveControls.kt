@@ -93,6 +93,12 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
     private fun explicitMenu(): Boolean = short.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU } ||
         long.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }
     fun navigationReachable(): Boolean = explicitMenu() || escapeKeys().isNotEmpty()
+    /** Entry alone is insufficient: settings must remain operable and escapable without touch. */
+    fun operationComplete(): Boolean {
+        val actions = (short.filterKeys { it !in Keys.PROTECTED }.values + long.filterKeys { it !in Keys.PROTECTED }.values)
+        return navigationReachable() && actions.any { it == DriveAction.SELECT_PREV || it == DriveAction.SELECT_NEXT } &&
+            DriveAction.TOGGLE_RECORD in actions && DriveAction.CANCEL in actions
+    }
     fun navigationGuidance(): String {
         // Wheel-first: Honda intercepts F2. Prefer the already delivered Previous escape if present.
         escapeKeys().sortedBy { when (it) { Keys.MEDIA_PREVIOUS -> 0; Keys.NAVIGATE_PREVIOUS -> 1; else -> 2 } }.firstOrNull { short[it] == DriveAction.SELECT_PREV && (hold(it) == DriveAction.MENU || escapeHold(it)) }?.let { code ->

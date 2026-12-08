@@ -49,12 +49,13 @@ export class ActionNavigator {
   }
   apply(actions: DrivingAction[]): boolean {
     // A vanished action must be selected explicitly again, never replaced under the confirm key.
+    if (!this.open) return false
     const action = actions.find(a => a.id === this.id)
     if (!action) return false
     action.run()
     return true
   }
-  close() { this.open = false }
+  close() { this.open = false; this.id = '' }
 }
 
 /** Interface speech, not agent replies: native uses the existing single audio arbiter. */

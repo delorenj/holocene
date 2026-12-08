@@ -1,21 +1,23 @@
 # HOLOC-94 supervised candidate progress
 
-## Current status — independent review repair supersedes the initial handoff
+## Current status — round-two source repair, not acceptance
 
-- Supervisor checkpointed/pushed rejected candidate `8ddc454332f2baf8fb143e23d9ec74b85f2a405b` after
-  base `1b40f4a7f6305382f1765a1130cd59af2d00fe37`. Both are preserved. The repaired checkpoint is the
-  descendant commit containing this document, not the rejected candidate or the original base.
-- The same carrier repaired S1, S2/Q3, S3, Q1, Q2, the conditional TTS risk, and all six supervisor follow-ups
-  (duration identity, legacy isolation, permission owner, public TTS completion, safe mapping updates,
-  unsupported-host refusal), followed by parent Honda S4–S7 (explicit-only shared consent, wheel-first
-  guidance, truthful sound outcomes and bounded/single-arbiter spoken feedback). Supervisor independently
-  repeated the final gates before the scoped branch checkpoint. Second independent exact-SHA review remains required.
-- Current verification: **256 native JVM tests**, lint/debug assembly, **152 Pad tests**, Pad/API/web typechecks,
-  all six existing browser suites plus the expanded adversarial suite, and eleven compiled native boundary receipts PASS.
-- Source hashes, exact checks and boundaries are in current `CHECKS.md`; findings/repairs/results in
-  `REVIEW-REPAIRS.md`. Parent-owned `REPAIR-SUPERVISOR.md` is preserved, not rewritten by the carrier.
-- AC7 actual Play-delivered moving Honda/speakers and AC9 served/installed parity remain UNPROVEN.
-  Fresh/revoked no-grant moving NO_SETUP remains BLOCKED. No release/device/service/board/other-repo actions.
+- Previous repair checkpoint `ec423dff02ddc8e52b899bb45e36013e3b9715cb` was rejected by round-two SPEC
+  for R2-S1/S2/S3. Base 1b40f4a, first rejected 8ddc454 and ec423dff are preserved.
+- Same carrier made additive R2 repairs: operation-complete mapping persistence, Cancel invalidation, and
+  original-request/page-bound permission pause/result/resume. The R2 branch checkpoint is the descendant
+  commit containing this document; final exact-SHA independent SPEC + QUALITY is still required.
+- Supervisor independently reran all final gates after the carrier exited: **257 native JVM tests / 30
+  suites**, lint/debug assembly, **13 actual-bytecode receipts**, **153 Pad tests**, Pad/API/web typechecks,
+  fresh isolated Vite and all seven browser suites PASS.
+- Exact findings/repairs/results: `ROUND2-REPAIRS.md`, current `CHECKS.md`, `REVIEW-REPAIRS.md`.
+  `SOURCE-SHA256.txt` fingerprints final scoped source. Carrier's unstaged handoff is historical; the
+  supervisor owns the explicit scoped branch checkpoint.
+- `REPAIR-SUPERVISOR.md` has concurrent parent-review annotations (authorship clarified in that delta).
+  The file is preserved unchanged and excluded from this checkpoint. Its minor findings remain follow-up
+  observations, not claimed fixed by the bounded R2 repair. Other owners' files remain untouched.
+- AC7 genuine Play-delivered moving-Honda/acoustic proof and AC9 served/hub-installed parity UNPROVEN;
+  no-grant moving NO_SETUP BLOCKED. Final exact-SHA independent SPEC and QUALITY remain parent-owned.
 
 ## Historical first implementation checkpoints (not current SHA or acceptance)
 
@@ -108,3 +110,10 @@ by the carrier was removed; no shared dependency installation was modified.
   Vite asset matches CHECKS. Second independent exact-SHA review precedes parent-owned landing/delivery.
 - Parent-owned supervisor files were updated only by the supervisor. No device/adb/install/installer/deploy/
   service/board/release/main or other-repo edits. AC7/AC9 remain UNPROVEN; moving NO_SETUP without earlier grant remains BLOCKED.
+
+### Scope correction after supervisor source review
+
+Restored established live native/page note Stop & Send pause handoff. Only pending/announcing starts
+are discarded outside an owned consent overlay. Full Activity probe covers exact once-only native
+bytes/summary/resource closure, retained page Stop, no late arming restart and no resume/redelivery.
+Consent ownership fix remains intact. No JS edits; existing green browser/typecheck evidence retained.

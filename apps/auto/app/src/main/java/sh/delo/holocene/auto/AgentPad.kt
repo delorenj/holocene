@@ -169,6 +169,10 @@ class AgentPadHost(
     private var legacySequence = 0L
     /** Kept until the platform answers, even after Cancel/teardown. Never reuse the dialog for B. */
     private var nativePermissionAttempt: String? = null
+    private data class ConsentPage(val request: MicrophoneConsent.Request, val page: WebView, val nonce: String)
+    private var nativeConsentPage: ConsentPage? = null
+    private var consentPaused = false
+    private var deferredConsent: Pair<MicrophoneConsent.Request, Boolean>? = null
     private val cancelledAttempts = LinkedHashSet<String>()
     private var announcing = false
     private var driving = false
@@ -334,6 +338,9 @@ class AgentPadHost(
         speech.stopSummary()
         startToken++
         captureAttempt = null
+        nativeConsentPage = null
+        consentPaused = false
+        deferredConsent = null
         announcing = false
         state.reset()
         recorder.cancel()
@@ -360,29 +367,59 @@ class AgentPadHost(
         view.onResume()
         view.resumeTimers()
         visible = true
+        val result = deferredConsent
+        deferredConsent = null
+        if (result != null) completeNativeConsent(result.first, result.second)
+        consentPaused = false
     }
 
-    /**
-     * Backgrounding must not leave the mic open, and must not lose the note either (a Maps prompt, a call or the
-     * Honda Source key can pause us mid-dictation): the note is stopped and handed to the page, which is left
-     * running so its upload (or its IndexedDB outbox write) completes in the background. Otherwise just pause it.
-     */
+    /** Only the exact dispatched consent request/page may survive a temporary permission overlay. */
+    private fun sameConsentPage(request: MicrophoneConsent.Request): Boolean {
+        val owner = nativeConsentPage ?: return false
+        return owner.request === request && owner.page === web && owner.nonce == digestPageNonce &&
+            captureAttempt == request.owner && nativePermissionAttempt == request.owner && state.nativePending &&
+            web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)
+    }
+
     fun onPause() {
-        val view = web ?: return
+        val request = microphoneConsent.pending
+        consentPaused = visible && !activity.isFinishing && !activity.isChangingConfigurations && request != null &&
+            request.code == REQUEST_NATIVE_MIC && sameConsentPage(request) && !announcing && !recorder.active
+        if (!consentPaused && !recorder.active) interruptStart()
         visible = false
         speech.clearPrivate()
         focusBridge.interrupt()
         capture.cancel("pause")
         digestBridge.interrupt()
         speech.stopSummary()
+        // Preserve the established live-note handoff. Only pending/announcing starts are discarded.
         when (state.pauseAction(recorder.active)) {
-            PadState.PauseAction.STOP_NATIVE_NOTE -> { Log.i(TAG, "paused mid-note: stopping and handing the note to the page"); finishNative(); return }
-            PadState.PauseAction.STOP_PAGE_NOTE -> { Log.i(TAG, "paused mid-note (page mic): asking the page to stop and send"); js("window.__hnControl&&window.__hnControl({action:'stop',via:'pause'})"); return }
+            PadState.PauseAction.STOP_NATIVE_NOTE -> { finishNative(); return }
+            PadState.PauseAction.STOP_PAGE_NOTE -> {
+                js("window.__hnControl&&window.__hnControl({action:'stop',via:'pause'})")
+                return
+            }
             PadState.PauseAction.SUSPEND -> {}
         }
-        // No pauseTimers(): it is process-global and a teardown while paused would leave a later
-        // page with frozen timers (the 15s reply poll). onPause() already stops rendering.
-        view.onPause()
+        web?.onPause()
+    }
+
+    /** onStop distinguishes true background from the temporary pause of a permission overlay. */
+    fun onStop() {
+        consentPaused = false
+        deferredConsent = null
+        captureAttempt?.let { cancelNativeAttempt(it) }
+        nativeConsentPage = null
+    }
+
+    private fun completeNativeConsent(request: MicrophoneConsent.Request, granted: Boolean) {
+        if (!sameConsentPage(request)) return
+        state.takeNativePending()
+        nativePermissionAttempt = null
+        nativeConsentPage = null
+        consentPaused = false
+        if (granted) speakUi("Microphone granted. Ready; explicitly retry recording.")
+        startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
 
     fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
@@ -414,15 +451,14 @@ class AgentPadHost(
             val ok = grants.isNotEmpty() && grants[0] == PackageManager.PERMISSION_GRANTED
             // Resolve the original dialog, not whichever capture is current when Android replies.
             val answered = microphoneConsent.resolve(requestCode, ok) ?: return
-            val requested = nativePermissionAttempt ?: return
-            nativePermissionAttempt = null
-            if (answered.owner != requested) return
-            if (captureAttempt != requested || !state.takeNativePending() || web == null) return
-            if (ok) {
-                // A grant is consent, not an implicit Record click. Avoid recording on a changed page/mode.
-                speakUi("Microphone granted. Ready; explicitly retry recording.")
-                startResult(false, "permission_granted_retry")
-            } else startResult(false, "permission_denied")
+            if (!sameConsentPage(answered)) {
+                if (captureAttempt == answered.owner) cancelNativeAttempt(answered.owner)
+                if (nativePermissionAttempt == answered.owner) nativePermissionAttempt = null
+                return
+            }
+            if (visible) completeNativeConsent(answered, ok)
+            else if (consentPaused) deferredConsent = answered to ok
+            else captureAttempt?.let { cancelNativeAttempt(it) }
             return
         }
         if (requestCode != REQUEST_AUDIO) return
@@ -482,6 +518,9 @@ class AgentPadHost(
             startToken++
             announcing = false
             state.takeNativePending()
+            nativeConsentPage = null
+            consentPaused = false
+            deferredConsent = null
             recorder.cancel() // DISCARD: never finishNative / Stop & Send
             state.micLive = false
             captureAttempt = null
@@ -543,6 +582,7 @@ class AgentPadHost(
         } else {
             state.requestNative()
             nativePermissionAttempt = attempt
+            nativeConsentPage = ConsentPage(checkNotNull(microphoneConsent.pending), checkNotNull(web), digestPageNonce)
             activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_NATIVE_MIC)
         }
     }
@@ -777,6 +817,8 @@ class AgentPadHost(
         addJavascriptInterface(NativeBridge(), "HoloceneNative")
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                captureAttempt?.let { cancelNativeAttempt(it) }
+                nativeConsentPage = null
                 digestFocused = false
                 speech.clearPrivate()
                 focusBridge.interrupt()
