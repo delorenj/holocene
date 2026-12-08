@@ -17,6 +17,8 @@
   (`PAD_TEST_DIST=apps/agent-pad/dist`): `tests/tile-stability.browser.mjs` 8/8 PASS and
   `tests/activity.browser.mjs` 10/10 PASS, including host cap under held touch, off-tile/empty-page release,
   removed touched tile, wheel with the button down and recording target retention.
+- Later the same afternoon (14:35 EST) the live `dist` was rebuilt from the same `6e823c7` source with vite 8.4.1;
+  since then the site serves `assets/index-CDuxj9ap.js`, byte-for-byte the reviewed build.
 - `agent-pad-web` access log: the Honda WebView (`IVI-SYSTEM ... wv`) fetched `/assets/index-wLk1d4eZ.js` (200) at
   19:32:25Z after the app was relaunched.
 
