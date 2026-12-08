@@ -1,0 +1,14 @@
+# Install receipt (hub release 0.2.16, SIMULATED Play trust: adb install --user 10 -r -i com.android.vending; not a Play-delivered install)
+apk sha256 (matches latest.json): 330c0abecdf1183802e323fc98cb586e2cd60025a4d575a930f8c33348e8254d
+latest.json commit 16cf764e9ca655ae1f1767b145c3308229c6f6f6 version 0.2.16 code 18 signer 90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17 device status pending not on adb port 5037
+served pad: assets/index-BHoGtzny.js sha256 084bc46fce0ef441f7c2d53594b74418cff3f6f77feca073e62ec4f5f021e1d6
+--- dumpsys package (device)
+    versionCode=18 minSdk=32 targetSdk=35
+    versionName=0.2.16
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    installerPackageName=com.android.vending
+    User 10: ceDataInode=271000 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false
+        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+--- AVD: HOLOC_9_Honda_API33, user 10
+apksigner: /home/delorenj/Android/Sdk/build-tools/current/apksigner
+Signer #1 certificate SHA-256 digest: 90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17

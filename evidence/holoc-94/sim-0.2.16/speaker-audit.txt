@@ -1,0 +1,9 @@
+PASS  1 speech x speech (queue): 0 overlaps
+PASS  2 speech x recording (queue vs app mic + OS capture, tolerance 30 ms): 0 overlaps
+PASS  3 HAL assistant mix x OS capture (tolerance 30 ms): 0 overlaps
+PASS  4 speaker output x mic open (tap, tolerance 30 ms): 0 overlaps
+PASS  5 speaker output with no owning utterance (latency 700 ms): 0 overlaps
+PASS  6 a sound running into the next utterance (no silence within 700 ms of its start): 0 overlaps
+      speaker output: 539 spans, 608.1 s of sound in the window
+RESULT ZERO OVERLAPS  (283 utterances, 4 app recordings, 4 OS capture windows, 282 HAL mix windows)
+(tap: sim_audio_tap.py, device-minus-host clock offset -400 ms; window 1796703780..1796705365 device epoch; the 37 MB wav and 6 MB jsonl are not committed; the 'still sounded N ms into the next' info lines are halted-sound drain and were left out)

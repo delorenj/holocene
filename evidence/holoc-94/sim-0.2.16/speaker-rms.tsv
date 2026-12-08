@@ -1,0 +1,14 @@
+# speaker tap rms (silence is 0-3) for the spoken cues; host clock = device clock + 0.4 s
+silence reference (no sound)	device_epoch=1796704000.0	max_rms=3.1	mean_rms=3
+menu-open cue (driving)	device_epoch=1796703802.4	max_rms=618.6	mean_rms=149
+never-asked mic refusal (driving)	device_epoch=1796703833.3	max_rms=607.9	mean_rms=169
+denial cue (parked, 1st deny)	device_epoch=1796703982.9	max_rms=670.0	mean_rms=232
+grant cue 1	device_epoch=1796704028.1	max_rms=581.5	mean_rms=154
+grant cue 2	device_epoch=1796704032.3	max_rms=593.9	mean_rms=171
+Recording for Holocene. (driving)	device_epoch=1796704071.9	max_rms=658.6	mean_rms=148
+Cancelled. (driving)	device_epoch=1796704080.4	max_rms=437.3	mean_rms=70
+Choose an action before confirming (Wingman)	device_epoch=1796704228.2	max_rms=613.3	mean_rms=189
+Binding removed, wheel-first guidance	device_epoch=1796704427.6	max_rms=668.4	mean_rms=228
+Binding unchanged, last Cancel refused	device_epoch=1796704841.5	max_rms=645.5	mean_rms=210
+Enable reply sound outcome	device_epoch=1796705046.7	max_rms=672.3	mean_rms=201
+Replay selected session summary	device_epoch=1796705240.3	max_rms=351.4	mean_rms=89
