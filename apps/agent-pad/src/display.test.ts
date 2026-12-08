@@ -17,3 +17,20 @@ test('host maxLabel bounds the entire recording and send status, not just the ag
   assert.equal(limitLabel('pending upload', 0), 'pending upload', 'no host cap preserves parked copy')
   assert.equal(displayStatus(false, longName, `sent → ${longName}`, 0), `sent → ${longName}`)
 })
+
+import { humanStatus, statusCode } from './display.ts'
+
+test('N3: raw mic reason codes never reach the screen or the spoken state; the code stays readable for attributes and logs', () => {
+  for (const code of ['permission_needed_announced', 'permission_denied', 'permission_pending_retry']) {
+    const raw = `mic unavailable: ${code}`
+    const text = displayStatus(false, 'Alpha', raw, 0)
+    assert.ok(!text.includes('_') && !text.includes(code), text)
+    assert.match(text, /microphone/i)
+    assert.equal(statusCode(raw), code)
+  }
+  assert.match(humanStatus('mic unavailable: native_start_failed'), /Microphone unavailable/)
+  assert.match(humanStatus('mic unavailable: NotAllowedError'), /not allowed/i)
+  assert.equal(humanStatus('sent → Alpha'), 'sent → Alpha', 'other statuses pass through untouched')
+  assert.equal(statusCode('sent → Alpha'), '')
+  assert.equal(displayStatus(false, 'Alpha', 'mic unavailable: permission_denied', 18).length, 18, 'host maxLabel still bounds the humanized line')
+})

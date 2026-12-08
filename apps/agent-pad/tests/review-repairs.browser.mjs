@@ -31,6 +31,20 @@ try {
       const writes = await r.page.evaluate(() => window.__calls.filter(c => ['PATCH','PUT','DELETE'].includes(c.method)).length)
       await command(r.page, 'cancel'); await command(r.page, 'toggle_record')
       assert.equal(await r.page.evaluate(() => window.__calls.filter(c => ['PATCH','PUT','DELETE'].includes(c.method)).length), writes, `cancelled ${kind} confirmation must not mutate`)
+      // QR-4: the write count above also holds on the pre-R2-S2 navigator (Cancel closes the editor, so the Confirm action
+      // is gone and apply() finds nothing), so on its own it proves little. The structural fact that protects the driver
+      // is that Cancel really closed the confirmation: no Confirm action is offered anywhere in the spoken menu any more.
+      await command(r.page, 'cancel')
+      await command(r.page, 'menu')
+      const offered = []
+      for (let i = 0; i < 65; i++) {
+        const label = await r.page.evaluate(() => window.__spoken.at(-1))
+        if (offered.includes(label)) break
+        offered.push(label); await command(r.page, 'select_next')
+      }
+      assert.ok(offered.length > 3, `walked the whole spoken menu (${offered.length} labels)`)
+      assert.deepEqual(offered.filter(l => /^Confirm /.test(l)), [], `after Cancel no Confirm ${kind} action is reachable: ${offered.join(' | ')}`)
+      await command(r.page, 'cancel')
     }
     await selectOnly('Refresh saved focus and registry')
     const reads = await r.page.evaluate(() => window.__calls.filter(c => c.method === 'GET').length)
@@ -236,6 +250,85 @@ try {
     assert.ok(await r.page.evaluate(()=>window.__cuts>=1))
     await r.context.close()
     console.log('PASS built browser speech admission: active boot blocked, hangup plays, new call cuts and holds exact request, hangup resumes')
+  }
+  {
+    // R3: an explicit state read on a call says it is held (public, content-free) instead of staying silent; nothing private is spoken.
+    const r = await rig('pad', 'driving', { operator: { on_call: true, call: 'active', gate: true } })
+    await r.page.waitForSelector('.tile'); await r.page.waitForTimeout(80)
+    await choose(r.page, 'Read selected agent and delivery state')
+    assert.equal(await r.page.evaluate(() => window.__spoken.at(-1)), 'On a call. Agent state held.')
+    assert.deepEqual(await r.page.evaluate(() => window.__privateCalls), [], 'the held read withholds the private content')
+    await r.context.close()
+    console.log('PASS R3 Pad state read on a call speaks a held cue and withholds the private state')
+  }
+  {
+    // N3: the parked screen and the spoken state never show a raw machine reason code; the code stays in an attribute.
+    for (const code of ['permission_needed_announced', 'permission_denied']) {
+      const r = await rig('pad', 'parked')
+      await r.page.waitForSelector('.tile')
+      await r.page.evaluate(() => { window.HoloceneNative.beginCapture = (id) => { window.__attempt = id } })
+      await command(r.page, 'select_next'); await command(r.page, 'toggle_record')
+      await r.page.evaluate(({ id, code }) => window.__hnCaptureStarted(id, false, code), { id: await r.page.evaluate(() => window.__attempt), code })
+      await r.page.waitForFunction(() => /microphone/i.test(document.querySelector('.status')?.textContent || ''))
+      const shown = await r.page.locator('.status').innerText()
+      assert.ok(!shown.includes('_') && !shown.includes(code), `status shows words, not ${code}: ${shown}`)
+      assert.equal(await r.page.locator('.status').getAttribute('data-status-code'), code, 'machine code stays available as an attribute')
+      await r.context.close()
+      const d = await rig('pad', 'driving')
+      await d.page.waitForSelector('.tile')
+      await d.page.evaluate(() => { window.HoloceneNative.beginCapture = (id) => { window.__attempt = id } })
+      await command(d.page, 'select_next'); await command(d.page, 'toggle_record')
+      await d.page.evaluate(({ id, code }) => window.__hnCaptureStarted(id, false, code), { id: await d.page.evaluate(() => window.__attempt), code })
+      await choose(d.page, 'Read selected agent and delivery state')
+      const said = await d.page.evaluate(() => window.__spoken.at(-1))
+      assert.ok(!said.includes('_') && !said.includes(code) && /microphone/i.test(said), `spoken state has no raw code: ${said}`)
+      await d.context.close()
+    }
+    console.log('PASS N3 raw mic reason codes are words on screen and in the spoken state, code kept in data-status-code')
+  }
+  {
+    // N4: Replay for the still-selected agent after the page was reloaded (a tab round-trip restores the selection
+    // silently, with no digest loaded) refreshes the digest and plays it, or says why not. It never claims "stale" for a
+    // selection that simply was not re-armed.
+    const deliver = `(agent) => setTimeout(() => window.__hnDigest(agent, { agentId: agent, status: 'available', text: 'alpha finished',
+      sourceSessionId: 'session-1', digestId: 'a'.repeat(64), sourceAt: new Date().toISOString() }))`
+    const r = await rig('pad', 'driving')
+    await r.page.waitForSelector('.tile'); await r.page.waitForTimeout(80)
+    await r.page.evaluate(`window.__selects = 0; window.HoloceneNative.selectDigest = (agent) => { window.__selects++; (${deliver})(agent) }`)
+    await choose(r.page, 'Replay selected session summary')
+    await r.page.waitForFunction(() => window.__calls.some(c => c.op === 'summary'))
+    assert.equal(await r.page.evaluate(() => window.__calls.find(c => c.op === 'summary').args[0]), 'alpha')
+    assert.equal(await r.page.evaluate(() => window.__selects), 1)
+    assert.ok(!(await r.page.evaluate(() => window.__spoken)).some(x => /unavailable or stale/.test(x)), 'no false stale claim')
+    // the digest is loaded now: a second Replay plays at once without another host read
+    await choose(r.page, 'Replay selected session summary')
+    assert.equal(await r.page.evaluate(() => window.__calls.filter(c => c.op === 'summary').length), 2)
+    assert.equal(await r.page.evaluate(() => window.__selects), 1)
+    await r.context.close()
+    // a genuinely missing digest is said aloud, with nothing played
+    const m = await rig('pad', 'driving')
+    await m.page.waitForSelector('.tile'); await m.page.waitForTimeout(80)
+    await m.page.evaluate(() => { window.HoloceneNative.selectDigest = (agent) => setTimeout(() => window.__hnDigest(agent, { agentId: agent, status: 'unavailable' })) })
+    await choose(m.page, 'Replay selected session summary')
+    await m.page.waitForFunction(() => window.__spoken.some(x => /No current session summary for ALPHA\. Nothing played\./.test(x)))
+    assert.equal(await m.page.evaluate(() => window.__calls.filter(c => c.op === 'summary').length), 0)
+    await m.context.close()
+    // and on a call the replay stays held
+    const c = await rig('pad', 'driving', { operator: { on_call: true, call: 'active', gate: true } })
+    await c.page.waitForSelector('.tile'); await c.page.waitForTimeout(80)
+    await choose(c.page, 'Replay selected session summary')
+    assert.equal(await c.page.evaluate(() => window.__spoken.at(-1)), 'On a call. Summary held.')
+    await c.context.close()
+    console.log('PASS N4 Replay after a reload refreshes the restored selection digest and plays it; a missing one is spoken; a call holds it')
+  }
+  {
+    // N6: the empty Wingman readback has no stray period.
+    const r = await rig('wingman', 'driving')
+    await choose(r.page, 'Read focus and priorities back')
+    await r.page.waitForFunction(() => window.__privateCalls.length > 0)
+    assert.equal(await r.page.evaluate(() => window.__privateCalls.at(-1).text), 'Focus empty. Not saved.')
+    await r.context.close()
+    console.log('PASS N6 empty Wingman readback speaks "Focus empty. Not saved."')
   }
   assert.deepEqual(errors,[])
 } finally {await browser.close();await new Promise(done=>server.close(done))}

@@ -8,7 +8,7 @@ import { focusTransport } from './focus-transport'
 import {
   type FocusProject, type SessionView, type ProjectChoice, type PendingCreate,
   REFRESH_MS, SESSION_PREF, PENDING_ID_PREF, PENDING_DRAFT_PREF, amendSession, createSession, endSession, getProjects, getSession,
-  monitoringAt, monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView,
+  monitoringAt, monitoringLine, mutationOutcome, nativeCapture, normProjects, projectLine, readSessionView, readbackText,
   replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect, readPendingCreate, missingSession,
 } from './wingman'
 
@@ -252,8 +252,10 @@ export function WingmanSurface() {
     const focus = phase === 'capture' || editor ? draft : current?.session.guidance
     const selectedProjects = phase === 'capture' || editor ? choices : savedChoices(current?.session.projects ?? [])
     const original = phase === 'active' && !editor && current && current.session.original_text !== current.session.guidance
-      ? `Original capture: ${current.session.original_text}. ` : ''
-    sayPrivateReadback(`Focus ${focus || 'empty'}. ${original}${selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`).join('. ')}. ${current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved.'}`)
+      ? current.session.original_text : ''
+    sayPrivateReadback(readbackText(focus, original,
+      selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`),
+      current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved'))
   }
   const editing = phase === 'capture' || !!editor && editor.kind !== 'end'
   const canPick = phase === 'capture' || editor?.kind === 'replace'
