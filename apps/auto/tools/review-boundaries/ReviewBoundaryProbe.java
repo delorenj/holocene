@@ -431,6 +431,9 @@ public class ReviewBoundaryProbe {
     Utterance u=new Utterance("action:host",SpeechKind.CUE,List.of(new SpeechPart.Say("Installed from the Play Store. Wheel session is held.")),null,0,null,Long.MAX_VALUE,false,0,null,null,false,true);
     put(v.getArbiter(),"current",u);v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
     v.play(u);android.os.SystemClock.now=1000+SpeechTail.SPEECH_CHECK_MS;handler.delayed.get(0).run();
+    // The engine reads idle with no end reported: the end gets its grace first (F-Q4 idle window), then it is truly lost.
+    check(v.getArbiter().getCurrent()==u,"a strict phrase was judged lost the moment the engine read idle (F-Q4 idle window)");
+    android.os.SystemClock.now+=SpeechTail.SPEECH_DONE_GRACE_MS;handler.delayed.get(handler.delayed.size()-1).run();
     Utterance now=v.getArbiter().getCurrent();
     boolean said=(now!=null&&text(now).contains("Readback incomplete"))||v.getArbiter().getQueued().stream().anyMatch(q->text(q).contains("Readback incomplete"));
     check(said,"a short public readback whose end was lost was never reported incomplete (F1)");
@@ -463,6 +466,53 @@ public class ReviewBoundaryProbe {
     invoke(bridge(pad),"speakPrivateUi",new Class[]{String.class,String.class,String.class},"p:4","stale page","not-the-page-nonce");
     check(padPhases.equals(List.of("p:4:dropped")),"an untrusted page's readback was dropped silently: "+padPhases);
     System.out.println("PASS actual SpeechHost/AgentPadHost: a private readback native does not take is reported dropped (closed gate, recording, untrusted page); a queued one held by a closed gate is reported held");
+  }
+  /** HOLOC-95 F-Q4 (idle-DONE window): a strict readback whose engine reads idle just before onDone arrives is not reported incomplete. */
+  static void idleDoneGrace()throws Exception {
+    SpeechHost v=voice();DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);
+    android.os.Handler handler=new android.os.Handler();android.speech.tts.TextToSpeech engine=new android.speech.tts.TextToSpeech();engine.speaking=false;
+    feedbackWith(f,v,engine,handler);
+    Utterance u=new Utterance("action:bindings",SpeechKind.CUE,List.of(new SpeechPart.Say("Bindings. Next is media next. Confirm is enter.")),null,0,null,Long.MAX_VALUE,false,0,null,null,false,true);
+    put(v.getArbiter(),"current",u);v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
+    v.play(u);android.os.SystemClock.now=1000+SpeechTail.SPEECH_CHECK_MS;handler.delayed.get(0).run();
+    check(v.getArbiter().getCurrent()==u,"strict readback ended at the first idle look, before its end could arrive");
+    // The engine's onDone arrives a moment after isSpeaking turned false: the readback was heard whole.
+    android.os.SystemClock.now+=300;invoke(f,"finished",new Class[]{String.class,boolean.class},"wheel-1",true);
+    check(v.getArbiter().getCurrent()!=u,"the delivered end did not finish the readback");
+    for(Runnable r:new ArrayList<>(handler.delayed)){android.os.SystemClock.now+=SpeechTail.SPEECH_DONE_GRACE_MS;r.run();}
+    Utterance now=v.getArbiter().getCurrent();
+    check(now==null||!text(now).contains("Readback incomplete"),"a readback whose end arrived late was reported incomplete (F-Q4 idle window)");
+    check(v.getArbiter().getQueued().stream().noneMatch(q->text(q).contains("Readback incomplete")),"incomplete cue queued for a readback that was heard");
+    System.out.println("PASS actual SpeechHost -> DriveFeedback: a strict readback whose engine reads idle before onDone arrives is not falsely incomplete; a truly lost end still is");
+  }
+  /** HOLOC-95 SR-2 (native half): beginCapture tells the page its attempt is waiting on the system dialog, so the page suspends its start watchdog. */
+  static void pendingPermissionSignal()throws Exception {
+    SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);
+    invoke(b,"beginCapture",new Class[]{String.class,String.class},"sr2:a","Alpha");
+    check(a.requests==1&&a.requestCode==3,"permission not dispatched");
+    check(scripts(p).stream().anyMatch(x->x.contains("__hnCapturePermission(")&&x.contains("\"sr2:a\"")&&x.contains(",'pending')")),"native never told the page its attempt waits on the permission dialog (SR-2): "+scripts(p));
+    // A legacy start has no attempt id to correlate: it must not emit the signal.
+    SpeechHost v2=voice();AgentPadHost p2=readyPad(v2);MainActivity a2=pauseActivity(v2,p2);Object b2=bridge(p2);
+    invoke(b2,"startFor",new Class[]{String.class},"old page");
+    check(a2.requests==1&&scripts(p2).stream().noneMatch(x->x.contains("__hnCapturePermission(")),"legacy start emitted the correlated pending signal");
+    System.out.println("PASS actual AgentPadHost.beginCapture: a correlated attempt sends __hnCapturePermission(attempt,'pending') after the permission request; a legacy start does not");
+  }
+  /** HOLOC-95 R2Q: a queued private readback that native removes silently on pause is reported cancelled, so the page cannot resend stale text. */
+  static void queuedPrivateCancelled()throws Exception {
+    for(String how:List.of("clearPrivate","dropFeedback")){
+      SpeechHost v=voice();PrivateAdmission gate=(PrivateAdmission)get(v,"privateAdmission");
+      v.getArbiter().setPrivateAllowed(()->gate.allows(System.currentTimeMillis()));
+      List<String> phases=new ArrayList<>();put(v,"onPrivatePhase",(kotlin.jvm.functions.Function2<String,String,Unit>)(id,phase)->{phases.add(id+":"+phase);return Unit.INSTANCE;});
+      v.updatePrivateAdmission(true,true,List.of());
+      Utterance other=new Utterance("cue:other",SpeechKind.CUE,List.of(new SpeechPart.Say("Other cue")),null,0,null,Long.MAX_VALUE,false,0,null,null,false);
+      put(v.getArbiter(),"current",other);
+      v.privateReadback("p:q","queued behind a cue");
+      check(phases.isEmpty()&&v.getArbiter().getQueued().stream().anyMatch(q->q.getId().equals("p:q")),"setup: readback not queued: "+phases);
+      if(how.equals("clearPrivate"))v.clearPrivate();else v.dropFeedback();
+      check(v.getArbiter().getQueued().isEmpty(),how+" left the readback queued");
+      check(phases.equals(List.of("p:q:cancelled")),how+" removed a queued private readback without telling the page (R2Q): "+phases);
+    }
+    System.out.println("PASS actual SpeechHost.clearPrivate / dropFeedback: a queued private readback removed on pause is reported cancelled");
   }
   static long grantCues(SpeechHost v){
     long n=0;Utterance c=v.getArbiter().getCurrent();if(c!=null&&text(c).equals(DriveSpeech.MIC_GRANTED_RETRY))n++;
@@ -550,5 +600,5 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats");
   }
 
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();privateDroppedAndHeld();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
 }

@@ -96,6 +96,15 @@ object SpeechTail {
     fun confirmedCompletion(arming: Boolean, privateReadback: Boolean, spokenParts: Int, readback: Boolean = false): Boolean =
         !arming && (privateReadback || readback || spokenParts > 1)
 
+    /**
+     * A phrase whose end must be confirmed ([confirmedCompletion]) and whose engine already looks idle may still have its
+     * end on the way: `isSpeaking()` turns false when the audio is handed to the mixer, while `onDone` crosses binder and
+     * then waits its turn on the main looper. The phrase is given this long, from the first idle look, for that end to
+     * arrive before it counts as unconfirmed. Without it a readback that was heard in full could be reported "Readback
+     * incomplete" when the guard looked in that gap (HOLOC-95 F-Q4, the idle-DONE window).
+     */
+    const val SPEECH_DONE_GRACE_MS = 1_000L
+
     enum class Guard { WAIT, DONE, CUT }
 
     /**
@@ -103,9 +112,12 @@ object SpeechTail {
      * start) hostage: DONE. One that is still speaking must never have the next sound started over it: WAIT, and past
      * [maxMs] (see [speechMaxMs]) CUT it (stop the engine first, then go on). The old rule moved on after 4 s whatever the
      * engine did; on the sim a 4.45 s echo ("Holocene heard: Driving timing test, check the date with a") outlived it.
+     * A [strict] phrase (its end must be confirmed) that has been idle for [idleForMs] waits until [SPEECH_DONE_GRACE_MS]
+     * for its end callback before DONE: a lost end is still reported, a late one no longer is. A cue that is not strict
+     * goes on at once (its DONE reports success anyway; the arming prompt must not delay the mic).
      */
-    fun speechGuard(elapsedMs: Long, speaking: Boolean, maxMs: Long = SPEECH_MAX_MS): Guard = when {
-        !speaking -> Guard.DONE
+    fun speechGuard(elapsedMs: Long, speaking: Boolean, maxMs: Long = SPEECH_MAX_MS, strict: Boolean = false, idleForMs: Long = 0L): Guard = when {
+        !speaking -> if (strict && idleForMs < SPEECH_DONE_GRACE_MS) Guard.WAIT else Guard.DONE
         elapsedMs >= maxMs -> Guard.CUT
         else -> Guard.WAIT
     }

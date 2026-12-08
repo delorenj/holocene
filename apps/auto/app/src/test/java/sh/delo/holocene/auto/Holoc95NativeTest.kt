@@ -26,6 +26,22 @@ class Holoc95NativeTest {
         assertEquals(SpeechTail.Guard.CUT, SpeechTail.speechGuard(max, speaking = true, maxMs = max))
     }
 
+    // ---- F-Q4 idle window: an engine that reads idle just before its onDone is not an incomplete readback ----
+    @Test fun aStrictPhraseGetsAGraceForItsEndBeforeAnIdleEngineMeansIncomplete() {
+        val grace = SpeechTail.SPEECH_DONE_GRACE_MS
+        // Not strict (a short cue, the arming prompt): idle goes on at once, as before.
+        assertEquals(SpeechTail.Guard.DONE, SpeechTail.speechGuard(4_000, speaking = false))
+        assertEquals(SpeechTail.Guard.DONE, SpeechTail.speechGuard(4_000, speaking = false, strict = false, idleForMs = 0))
+        // Strict: the end is waited for, then a truly lost end is still DONE (reported incomplete by the caller).
+        assertEquals(SpeechTail.Guard.WAIT, SpeechTail.speechGuard(4_000, speaking = false, strict = true, idleForMs = 0))
+        assertEquals(SpeechTail.Guard.WAIT, SpeechTail.speechGuard(4_900, speaking = false, strict = true, idleForMs = grace - 1))
+        assertEquals(SpeechTail.Guard.DONE, SpeechTail.speechGuard(5_000, speaking = false, strict = true, idleForMs = grace))
+        // Speaking still waits and still cuts at its budget, strict or not.
+        assertEquals(SpeechTail.Guard.WAIT, SpeechTail.speechGuard(5_000, speaking = true, maxMs = 10_000, strict = true, idleForMs = 5_000))
+        assertEquals(SpeechTail.Guard.CUT, SpeechTail.speechGuard(10_000, speaking = true, maxMs = 10_000, strict = true))
+        assertTrue("the grace stays small next to the 15 s arming watchdog", grace <= 2_000L)
+    }
+
     // ---- N1: a short heard cue never turns into "Readback incomplete" ----
     @Test fun onlyReadbacksNeedAConfirmedEnd() {
         assertFalse("a short cue", SpeechTail.confirmedCompletion(arming = false, privateReadback = false, spokenParts = 1))

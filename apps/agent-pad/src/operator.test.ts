@@ -163,3 +163,25 @@ test('F-Q8 dropped phase: an older native host never sends it and nothing change
   o.acceptState(o.state)
   assert.equal(sent.length, 1, 'no phase, no guess')
 })
+
+test('HOLOC-95 R2Q: a queued readback native cancelled on pause is gone; the next admission edge does not resurrect it', () => {
+  const now = 1700000000000
+  const o = new OperatorObserver(false, fetch, () => now, null)
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  const sent: { id: string; text: string }[] = [], cancelled: string[] = []
+  const host: any = { __hnDigestNonce: 'fixture', HoloceneNative: {
+    privateSpeechAdmission() {}, speakPrivateUi: (id: string, text: string) => sent.push({ id, text }), cancelPrivateUi: (id: string) => cancelled.push(id) } }
+  const p = new PrivateSpeech(o, host)
+  p.request('queued then paused', true)
+  assert.equal(sent.length, 1)
+  // The activity paused while the readback was queued: native removes it (SpeechHost.clearPrivate / dropFeedback) and says so.
+  host.__hnPrivateUi(sent[0].id, 'cancelled')
+  o.acceptState(noteCall(o.state, { onCall: true, call: 'active', since: 1 }, now))
+  o.acceptState(noteCall(o.state, { onCall: false, call: null, since: null }, now))
+  assert.equal(sent.length, 1, 'stale text was spoken again after a call ended')
+  assert.deepEqual(cancelled, [])
+  // A new request is untouched by the old one.
+  p.request('fresh', true)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].text, 'fresh')
+})

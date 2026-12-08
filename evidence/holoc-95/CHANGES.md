@@ -90,3 +90,26 @@ refused to speak in the first place. A private cue that is not a retained readba
 is retried once and then silently left, as before. The recording-start clear of the Replay timer is covered by the same
 helper but has no browser case of its own (the two cases above fail without the fix; the recording case is a one-line clear
 of the same ref).
+
+## Round 2 repairs (REPAIR implementer, on 6163e13)
+
+Fail-without-fix below was verified by this implementer with local reverts (never committed): each regression was run against
+the unfixed code, failed for the stated reason, and the fix was restored (APK hash identical before and after the reverts).
+No operator-edit-only file, version, manifest or board state was touched. Old-host/new-pad and new-host/old-pad: the new
+behaviour is native-only (no new phase name, no new bridge call). The page already handles `cancelled`, so an older pad
+simply gets the phase it already knows; a new pad on an older host keeps the round 1 behaviour.
+
+| Item | What changed | Where | Regression | Fail-without-fix (verified) |
+|---|---|---|---|---|
+| F-Q4 idle-DONE window (items 1 and 3, FQ4-IDLE-DONE-WINDOW) | The stuck-TTS guard no longer treats the first idle look as a lost end for a phrase whose end must be confirmed (private, multi-part, marked readback). `isSpeaking()` turns false when audio is handed to the mixer, while `onDone` still crosses binder and the main looper, so the old `Guard.DONE -> finished(id, !strict)` could say "Readback incomplete" about a readback that was heard whole. A strict phrase now gets `SPEECH_DONE_GRACE_MS` (1 s) from the first idle look (the guard rechecks every 250 ms and resets the clock if the engine speaks again) for its end to arrive; only a truly lost end is still reported incomplete, about 1 s later than before. Non-strict cues and the arming prompt are unchanged (immediate DONE), so the mic is never delayed. | SpeechTail.speechGuard (`strict`, `idleForMs`), SpeechTail.SPEECH_DONE_GRACE_MS, DriveFeedback.speakNow guard | JVM `Holoc95NativeTest.aStrictPhraseGetsAGraceForItsEndBeforeAnIdleEngineMeansIncomplete`; probe `idleDoneGrace` (engine idle at 4 s, onDone at 4.3 s: no incomplete cue; and none queued after every pending timer fires); `shortPublicReadbackEndLost` now first checks the readback survives the first idle look, then reports incomplete after the grace | JVM test fails (Holoc95NativeTest.kt:36); probe fails with `a strict phrase was judged lost the moment the engine read idle (F-Q4 idle window)` |
+| SR2-NATIVE-UNTESTED (item 2) | Real: nothing exercised the native emit. New probe `pendingPermissionSignal` drives the real `beginCapture` -> `requestPermissions` path and asserts the WebView script `__hnCapturePermission("<attempt>",'pending')` is emitted for a correlated attempt and not for a legacy `startFor`. No product change. | ReviewBoundaryProbe.pendingPermissionSignal | probe `pendingPermissionSignal` | with the `js(...__hnCapturePermission...)` line deleted from AgentPad.beginNativeAttempt the probe fails with `native never told the page its attempt waits on the permission dialog (SR-2): []` |
+| R2Q-STALE-PRIVATE-RESEND (item 4) | Real: removing a queued private readback halts nothing, so no phase ever reached the page, which still believed the item was native's and resent the same text at the next admission edge (a regression against main). `SpeechHost.clearPrivate` (from AgentPad.onPause, teardown, pageStarted) now reports `cancelled` for every queued private readback it removes (queued ones first, current last, so cancelling the current cannot start a queued one on the way), and `SpeechHost.dropFeedback` (MainActivity.onPause, which removes queued CUEs and so queued private readbacks) reports `cancelled` for the private ones it removed. The page already clears its request on `cancelled`, so the stale text is gone and no resend happens. | SpeechHost.clearPrivate, SpeechHost.dropFeedback | probe `queuedPrivateCancelled` (both paths: queued behind a cue, removed, exactly one `cancelled`); pad `operator.test.ts` "HOLOC-95 R2Q: a queued readback native cancelled on pause is gone..." (contract: after `cancelled`, a call ending sends nothing and cancels nothing) | probe fails twice with the fix removed from each method: `clearPrivate removed a queued private readback without telling the page (R2Q): []` and `dropFeedback removed ... (R2Q): []`. The pad test passes without any fix because the page already handled `cancelled`; it pins the contract the native fix relies on |
+
+Not done, with the reason: the reviewer's optional page-side guard "against an old host that never reports". The page cannot tell
+a host that silently dropped a queued readback from one that is quietly holding it, and there is no capability flag for the
+new reports. A guard would either suppress the F-Q8 recovery that real silent drops need or add a protocol flag for a window
+that needs a pause while a private readback is queued followed by an admission edge, on a host older than this build. The
+old-host behaviour is unchanged from round 1 and is limited to that window.
+
+Honest limit of the F-Q4 fix: it removes the race in the guard path, not a native engine that never reports `onDone` while
+`isSpeaking()` stays true (that is still cut at the proportional budget and reported incomplete, as designed).

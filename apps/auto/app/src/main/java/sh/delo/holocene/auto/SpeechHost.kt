@@ -207,8 +207,11 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
     fun cancelPrivate(id: String) = arbiter.cancel(id)
     fun clearPrivate() {
+        // Queued ones first, each reported "cancelled": removing a queued item halts nothing, so no phase would ever tell the
+        // page, which would believe the readback is still native's and send it again at the next admission edge (HOLOC-95
+        // R2Q). The current one is cancelled last, so finishing it cannot start a queued one on the way (its halt reports).
+        arbiter.queued.filter { it.privateReadback }.forEach { arbiter.cancel(it.id); onPrivatePhase?.invoke(it.id, "cancelled") }
         arbiter.current?.takeIf { it.privateReadback }?.let { arbiter.cancel(it.id) }
-        arbiter.queued.filter { it.privateReadback }.forEach { arbiter.cancel(it.id) }
         updatePrivateAdmission(false, false, emptyList())
     }
 
@@ -290,7 +293,12 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         recordingFocus.release()
     }
 
-    fun dropFeedback() = arbiter.dropFeedback()
+    /** The activity left the screen: cues and acks are dropped. A private readback is a cue, so each one waiting is reported "cancelled" (HOLOC-95 R2Q). */
+    fun dropFeedback() {
+        val waiting = arbiter.queued.filter { it.privateReadback }
+        arbiter.dropFeedback()
+        waiting.forEach { onPrivatePhase?.invoke(it.id, "cancelled") }
+    }
 
     fun reset() {
         arbiter.reset()

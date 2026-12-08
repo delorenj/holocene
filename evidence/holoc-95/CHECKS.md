@@ -49,3 +49,24 @@ new dropped-phase test; `SpeechHost` without the `u.readback` argument fails pro
 `privateDroppedAndHeld` at its first check; without the queued `held` report fails it at the held check; `navigationLost`
 forced true fails the JVM SR3-CUE assertion; without `cancelReplayWait()` in `chooseAgent` and `backToGrid` the browser F2
 group fails on the first assertion.
+
+## Round 2 repairs: checks (tree = 6163e13 plus the round 2 commit)
+
+Scratch `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc95-r2` (removed afterwards). No adb/device/emulator, no
+deploy, no restart. Pad source is unchanged this round (only `operator.test.ts`), so the Vite bundle is byte-identical to round 1.
+
+| Gate | Result |
+|---|---|
+| native `testDebugUnitTest lintDebug assembleDebug --max-workers=1` (same init-script pattern) | BUILD SUCCESSFUL; 31 XML suites, 266 tests (265 + 1 new), 0 failures/errors/skips; lint 0 errors, 20 warnings; debug APK sha256 `a90fa8f7f6bd3dfe61f3656d38d44b89a2dbdcd343e15adabac1743882e73423` (plain debug, not installed) |
+| boundaries `check_review_boundaries.py` | exit 0; 25 PASS receipts (22 + `idleDoneGrace`, `queuedPrivateCancelled`, `pendingPermissionSignal`) |
+| pad node | 161 tests, 161 pass (160 + 1 R2Q contract test) |
+| pad tsc | exit 0 |
+| pad build (programmatic Vite, `configLoader: "runner"`, fresh outDir) | exit 0; `assets/index-yIuuO9Do.js` 333.98 kB; sha256 `98b183bd3d40484e81ef2ab867a90cd4d001bb04a31b3d0d9d3606616d402089` (same as round 1) |
+| browser (env -i, PAD_TEST_DIST, PLAYWRIGHT_MODULE, CHROMIUM_PATH, TMPDIR=profile scratch root) | driving 3, cold-audio 6, focus 1, wingman 2, tile-stability 8, activity 10, review-repairs 22, holoc95-native 3; all exit 0, 0 FAIL |
+| api / web typecheck | not touched (no `apps/api`, `apps/web` or `packages` change); not rerun |
+| whitespace | `git diff --check` clean |
+
+Local revert checks (fix removed, regression run, fix restored, nothing committed): `speechGuard` with the strict grace removed
+fails the JVM test and probe `shortPublicReadbackEndLost`/`idleDoneGrace` at the new "judged lost the moment the engine read
+idle" check; the `__hnCapturePermission` js line removed fails probe `pendingPermissionSignal`; `SpeechHost.clearPrivate` at
+HEAD fails `queuedPrivateCancelled` (clearPrivate), and `dropFeedback` without its report fails it again (dropFeedback).
