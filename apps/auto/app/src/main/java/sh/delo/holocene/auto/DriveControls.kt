@@ -219,12 +219,24 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         fun fromStored(text: String?): KeyMapping = parse(text).mapping
 
         /** What [DriveSettings] loads: a stored mapping that cannot be operated is replaced by the defaults and flagged. */
-        data class Loaded(val mapping: KeyMapping, val repaired: Boolean)
+        data class Loaded(val mapping: KeyMapping, val repaired: Boolean, val navigationLost: Boolean = false) {
+            /**
+             * What the driver hears once after a repair (null when nothing was repaired). "Could not open the menu" is said
+             * only when the stored mapping really had no route to it; a mapping that only lost Cancel, a selection key or
+             * Confirm still opened the menu, so it is told it was incomplete (HOLOC-95 SR3-CUE).
+             */
+            fun repairNotice(): String? {
+                if (!repaired) return null
+                val why = if (navigationLost) "Saved key bindings could not open the menu." else "Saved key bindings were incomplete."
+                return "$why Defaults restored. ${mapping.navigationGuidance()}"
+            }
+        }
 
         fun load(text: String?): Loaded {
             val stored = fromStored(text)
             val complete = stored.completed()
-            return Loaded(complete, repaired = !text.isNullOrBlank() && complete !== stored)
+            val repaired = !text.isNullOrBlank() && complete !== stored
+            return Loaded(complete, repaired, navigationLost = repaired && !stored.navigationReachable())
         }
     }
 }

@@ -13,6 +13,8 @@ export class PrivateSpeech {
   private browserPlaying = false
   private generation = 0
   private incomplete = false
+  /** Native said 'dropped' for the current request this many times (HOLOC-95 F-Q8): one resend, then an honest outcome. */
+  private dropRetries = 0
   private previousAllowed = false
   private serial = 0
   private observer: Pick<OperatorObserver, 'admission' | 'subscribe'>
@@ -27,15 +29,26 @@ export class PrivateSpeech {
         if (phase === 'ended' && this.pending.retain) this.failedText = null
         this.pending = null; this.inNative = false; this.nativeHeld = false
       }
-      if (phase === 'incomplete') {
-        if (this.pending?.retain) this.failedText = this.pending.text
-        this.inNative = false; this.nativeHeld = false; this.incomplete = true
-        if (this.failedText && host.CustomEvent) host.dispatchEvent?.(new host.CustomEvent('hn-private-incomplete'))
+      if (phase === 'incomplete') this.markIncomplete()
+      // HOLOC-95 F-Q8: native refused the request at its door (its admission gate was closed or stale, the page was not the
+      // trusted visible one, a note was recording) and nothing else would ever tell the page. An older host never sends this
+      // phase, and an older page ignores it. Send the admission first (it re-opens a native gate that only went stale), then
+      // the request once more under a new id; a second drop is an incomplete readback the driver can retry on purpose.
+      if (phase === 'dropped') {
+        this.inNative = false; this.nativeHeld = false
+        if (this.dropRetries < 1) { this.dropRetries++; if (this.pending) this.pending.id = `private:${++this.serial}`; this.update() }
+        else this.markIncomplete()
       }
     }
   }
+  private markIncomplete() {
+    if (this.pending?.retain) this.failedText = this.pending.text
+    this.inNative = false; this.nativeHeld = false; this.incomplete = true
+    if (this.failedText && this.host.CustomEvent) this.host.dispatchEvent?.(new this.host.CustomEvent('hn-private-incomplete'))
+  }
   request(text: string, retain = false) {
     this.cancel()
+    this.dropRetries = 0
     this.pending = { id: `private:${++this.serial}`, text, retain }
     this.incomplete = false
     this.update()

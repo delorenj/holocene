@@ -27,3 +27,25 @@ this is the merged tree.
 - The implementers' fail-without-fix reverts were not re-run by the integrator, except for the integration fix.
 - No device, Honda simulator or Play-trust run was done; those acceptance items stay parked for the parent's Honda check.
 - Existing unset npm-token interpolation and Vite runner/Android deprecation warnings remain visible.
+
+## Round 1 repairs: checks (tree = 91c05ca plus the round 1 commit)
+
+Scratch `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc95-r1` (removed afterwards). Chrome needs the short
+profile scratch root as TMPDIR (a deeper TMPDIR fails with "Socket path too long"). No adb/device/emulator, no deploy, no restart.
+
+| Gate | Result |
+|---|---|
+| native `testDebugUnitTest lintDebug assembleDebug --max-workers=1` (same init-script pattern) | BUILD SUCCESSFUL; 31 XML suites, 265 tests, 0 failures/errors/skips (new assertions live in existing tests); lint 0 errors, 20 warnings; debug APK sha256 `a18fbbbb69c2589446f5c8b8b068be107c54ea2e00011800b5ce1cb3388f15a5` (plain debug, not installed) |
+| boundaries `check_review_boundaries.py` | exit 0; 22 PASS receipts (20 prior + `shortPublicReadbackEndLost` + `privateDroppedAndHeld`) |
+| pad node | 160 tests, 160 pass (158 + 2 new F-Q8 dropped-phase tests) |
+| pad tsc | exit 0 |
+| pad build (programmatic Vite, `configLoader: "runner"`, fresh outDir) | exit 0; `assets/index-yIuuO9Do.js` 333.98 kB; sha256 `98b183bd3d40484e81ef2ab867a90cd4d001bb04a31b3d0d9d3606616d402089` |
+| browser (env -i, PAD_TEST_DIST, PLAYWRIGHT_MODULE, CHROMIUM_PATH) | driving 3, cold-audio 6, focus 1, wingman 2, tile-stability 8, activity 10, review-repairs 22 (21 + F2), holoc95-native 3; all exit 0, 0 FAIL |
+| api / web typecheck | not touched by this round (no `apps/api`, `apps/web` or `packages` change); not rerun |
+| whitespace | `git diff --check` clean |
+
+Local revert checks (fix removed, regression run, fix restored, nothing committed): pad `private-speech.ts` at HEAD fails the
+new dropped-phase test; `SpeechHost` without the `u.readback` argument fails probe F1; without the `dropped` report fails probe
+`privateDroppedAndHeld` at its first check; without the queued `held` report fails it at the held check; `navigationLost`
+forced true fails the JVM SR3-CUE assertion; without `cancelReplayWait()` in `chooseAgent` and `backToGrid` the browser F2
+group fails on the first assertion.

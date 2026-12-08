@@ -319,7 +319,27 @@ try {
     await choose(c.page, 'Replay selected session summary')
     assert.equal(await c.page.evaluate(() => window.__spoken.at(-1)), 'On a call. Summary held.')
     await c.context.close()
+    // F2 (HOLOC-95 round 1): a Replay still waiting for its digest is cancelled by a new selection, so its 8 s cue never
+    // speaks about the agent that is no longer in front. The host never delivers here, so only the timer can speak.
+    const w = await rig('pad', 'driving')
+    await w.page.waitForSelector('.tile'); await w.page.waitForTimeout(80)
+    await w.page.evaluate(() => { window.HoloceneNative.selectDigest = () => {} })
+    await choose(w.page, 'Replay selected session summary')
+    await w.page.waitForFunction(() => window.__spoken.includes('Refreshing the summary.'))
+    await command(w.page, 'select_next')
+    const unavailable = () => w.page.evaluate(() => window.__spoken.filter(x => x === 'Summary voice unavailable. Nothing played.').length)
+    await w.page.waitForTimeout(8600)
+    assert.equal(await unavailable(), 0, 'a stale Replay timer spoke about the previous agent after a new selection (F2)')
+    // and a Replay that is still waiting when the driver goes back to the grid is cancelled too
+    await w.page.evaluate(() => { window.__spoken.length = 0 })
+    await choose(w.page, 'Replay selected session summary')
+    await w.page.waitForFunction(() => window.__spoken.includes('Refreshing the summary.'))
+    await command(w.page, 'back')
+    await w.page.waitForTimeout(8600)
+    assert.equal(await unavailable(), 0, 'a stale Replay timer spoke after leaving the agent (F2)')
+    await w.context.close()
     console.log('PASS N4 Replay after a reload refreshes the restored selection digest and plays it; a missing one is spoken; a call holds it')
+    console.log('PASS F2 a pending Replay is cancelled by a new selection and by leaving the agent: no stale "Summary voice unavailable"')
   }
   {
     // N6: the empty Wingman readback has no stray period.

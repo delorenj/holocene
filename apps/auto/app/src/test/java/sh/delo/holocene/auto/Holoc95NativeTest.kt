@@ -31,6 +31,8 @@ class Holoc95NativeTest {
         assertFalse("a short cue", SpeechTail.confirmedCompletion(arming = false, privateReadback = false, spokenParts = 1))
         assertTrue("a private readback", SpeechTail.confirmedCompletion(arming = false, privateReadback = true, spokenParts = 1))
         assertTrue("a long readback split in parts", SpeechTail.confirmedCompletion(arming = false, privateReadback = false, spokenParts = 2))
+        assertTrue("F1: a one-part public readback marked as content", SpeechTail.confirmedCompletion(arming = false, privateReadback = false, spokenParts = 1, readback = true))
+        assertFalse("F1: the marker never reaches the arming prompt", SpeechTail.confirmedCompletion(arming = true, privateReadback = false, spokenParts = 1, readback = true))
         assertFalse("the arming prompt keeps its readiness fallback", SpeechTail.confirmedCompletion(arming = true, privateReadback = true, spokenParts = 3))
     }
 
@@ -76,6 +78,16 @@ class Holoc95NativeTest {
         val broken = KeyMapping.load(noCancel)
         assertTrue(broken.repaired)
         assertEquals(KeyMapping.DEFAULT, broken.mapping)
+        // SR3-CUE: this mapping still had a long MEDIA_PREVIOUS=MENU route, so "could not open the menu" would be false.
+        assertFalse(broken.navigationLost)
+        assertFalse("a repair that kept the menu reachable must not claim it could not open", broken.repairNotice()!!.contains("could not open the menu"))
+        assertTrue(broken.repairNotice()!!.contains("incomplete"))
+        assertTrue(broken.repairNotice()!!.contains("Defaults restored"))
+        val noRoute = KeyMapping.load("ENTER=TOGGLE_RECORD;ESCAPE=CANCEL")
+        assertTrue(noRoute.navigationLost)
+        assertTrue(noRoute.repairNotice()!!.contains("could not open the menu"))
+        assertNull(KeyMapping.load(KeyMapping.DEFAULT.serialize()).repairNotice())
+        assertNull(KeyMapping.load(null).repairNotice())
         val menuOnly = KeyMapping.load("F2=MENU")
         assertTrue(menuOnly.repaired); assertTrue(menuOnly.mapping.operationComplete())
         val fine = KeyMapping.load(KeyMapping.DEFAULT.serialize())

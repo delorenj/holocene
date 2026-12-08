@@ -423,6 +423,47 @@ public class ReviewBoundaryProbe {
     check(v.getArbiter().getQueued().stream().noneMatch(q->text(q).contains("Readback incomplete")),"incomplete cue queued for a short cue (N1)");
     System.out.println("PASS actual SpeechHost -> DriveFeedback: a short non-private cue whose end callback is lost ends quietly, no false Readback incomplete");
   }
+  /** HOLOC-95 F1: a SHORT public readback the driver relies on (host text, bindings) whose end is lost is still reported as incomplete. */
+  static void shortPublicReadbackEndLost()throws Exception {
+    SpeechHost v=voice();DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);
+    android.os.Handler handler=new android.os.Handler();android.speech.tts.TextToSpeech engine=new android.speech.tts.TextToSpeech();engine.speaking=false;
+    feedbackWith(f,v,engine,handler);
+    Utterance u=new Utterance("action:host",SpeechKind.CUE,List.of(new SpeechPart.Say("Installed from the Play Store. Wheel session is held.")),null,0,null,Long.MAX_VALUE,false,0,null,null,false,true);
+    put(v.getArbiter(),"current",u);v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
+    v.play(u);android.os.SystemClock.now=1000+SpeechTail.SPEECH_CHECK_MS;handler.delayed.get(0).run();
+    Utterance now=v.getArbiter().getCurrent();
+    boolean said=(now!=null&&text(now).contains("Readback incomplete"))||v.getArbiter().getQueued().stream().anyMatch(q->text(q).contains("Readback incomplete"));
+    check(said,"a short public readback whose end was lost was never reported incomplete (F1)");
+    System.out.println("PASS actual SpeechHost -> DriveFeedback: a one-part public readback marked as content says Readback incomplete when its end is lost");
+  }
+  /** HOLOC-95 F-Q8: a private readback native does not take is reported "dropped", and one it keeps waiting is reported "held". */
+  static void privateDroppedAndHeld()throws Exception {
+    SpeechHost v=voice();PrivateAdmission gate=(PrivateAdmission)get(v,"privateAdmission");
+    v.getArbiter().setPrivateAllowed(()->gate.allows(System.currentTimeMillis()));
+    List<String> phases=new ArrayList<>();put(v,"onPrivatePhase",(kotlin.jvm.functions.Function2<String,String,Unit>)(id,phase)->{phases.add(id+":"+phase);return Unit.INSTANCE;});
+    // 1. The gate is closed at the instant of the call: the page used to hear nothing at all.
+    v.privateReadback("p:1","closed gate");
+    check(phases.equals(List.of("p:1:dropped")),"a readback dropped at a closed native gate was not reported: "+phases);
+    // 2. A private readback waits behind other speech, then the gate closes: it is held, not left unreported (page must not resend).
+    v.updatePrivateAdmission(true,true,List.of());phases.clear();
+    Utterance other=new Utterance("cue:other",SpeechKind.CUE,List.of(new SpeechPart.Say("Other cue")),null,0,null,Long.MAX_VALUE,false,0,null,null,false);
+    put(v.getArbiter(),"current",other);
+    v.privateReadback("p:2","queued behind a cue");
+    check(phases.isEmpty()&&v.getArbiter().getQueued().stream().anyMatch(q->q.getId().equals("p:2")),"queued private readback was reported or lost: "+phases);
+    v.updatePrivateAdmission(true,false,List.of());
+    check(phases.equals(List.of("p:2:held")),"a queued private readback held by a closed gate was not reported held: "+phases);
+    // 3. A note is being recorded: the non-deferrable readback is dropped by the arbiter and said so.
+    v.updatePrivateAdmission(true,true,List.of());phases.clear();
+    v.getArbiter().recordingStarted();
+    v.privateReadback("p:3","during a note");
+    check(phases.equals(List.of("p:3:dropped")),"a readback dropped during a recording was not reported: "+phases);
+    // 4. The page that is not the trusted visible one is told too, instead of waiting forever.
+    SpeechHost w=voice();AgentPadHost pad=readyPad(w);List<String> padPhases=new ArrayList<>();
+    put(w,"onPrivatePhase",(kotlin.jvm.functions.Function2<String,String,Unit>)(id,phase)->{padPhases.add(id+":"+phase);return Unit.INSTANCE;});
+    invoke(bridge(pad),"speakPrivateUi",new Class[]{String.class,String.class,String.class},"p:4","stale page","not-the-page-nonce");
+    check(padPhases.equals(List.of("p:4:dropped")),"an untrusted page's readback was dropped silently: "+padPhases);
+    System.out.println("PASS actual SpeechHost/AgentPadHost: a private readback native does not take is reported dropped (closed gate, recording, untrusted page); a queued one held by a closed gate is reported held");
+  }
   static long grantCues(SpeechHost v){
     long n=0;Utterance c=v.getArbiter().getCurrent();if(c!=null&&text(c).equals(DriveSpeech.MIC_GRANTED_RETRY))n++;
     for(Utterance q:v.getArbiter().getQueued())if(text(q).equals(DriveSpeech.MIC_GRANTED_RETRY))n++;return n;
@@ -509,5 +550,5 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats");
   }
 
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();privateDroppedAndHeld();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
 }

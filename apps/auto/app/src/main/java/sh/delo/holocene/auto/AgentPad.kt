@@ -690,7 +690,8 @@ class AgentPadHost(
             } catch (_: Exception) { speech.updatePrivateAdmission(false, false, emptyList()) }
         } }
         @JavascriptInterface fun speakPrivateUi(id: String, text: String, nonce: String) { activity.runOnUiThread {
-            if (trustedPage(nonce)) speech.privateReadback(id, text)
+            // Not the trusted, visible page: nothing is spoken, and the page is told so instead of waiting forever (F-Q8).
+            if (trustedPage(nonce)) speech.privateReadback(id, text) else speech.onPrivatePhase?.invoke(id, "dropped")
         } }
         @JavascriptInterface fun cancelPrivateUi(id: String, nonce: String) { activity.runOnUiThread {
             if (trustedPage(nonce)) speech.cancelPrivate(id)

@@ -59,7 +59,7 @@ sealed class SpeechPart {
     class Clip(val bytes: ByteArray, val ext: String) : SpeechPart()
 }
 
-data class Utterance(
+data class Utterance @JvmOverloads constructor(
     val id: String,
     val kind: SpeechKind,
     val parts: List<SpeechPart>,
@@ -78,6 +78,8 @@ data class Utterance(
     /** Absolute UTC source/projection deadline; mandatory for summaries, unused for replies. */
     val expiresAt: Long? = null,
     val privateReadback: Boolean = false,
+    /** A public readback the driver relies on hearing whole (host text, bindings, results): its lost end is "Readback incomplete" (HOLOC-95 F1). */
+    val readback: Boolean = false,
 )
 
 data class SpeechDecision(

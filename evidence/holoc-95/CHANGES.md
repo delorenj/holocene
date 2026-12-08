@@ -67,3 +67,26 @@ build.gradle.kts, AndroidManifest.xml, DiagnosticSession.kt, Fixtures.kt, AckPol
 - No Honda/simulator or device run of any item. AC7/AC9 acceptance, a real permission-dialog run of SR-2 and the grant-cue
   dedupe remain on the parent's post-landing Honda check.
 - F-Q8 silent-drop-without-admission-change gap (above).
+
+## Round 1 repairs (REPAIR implementer, on 91c05ca)
+
+Fail-without-fix below was verified by this implementer with local reverts (never committed): each regression was run
+against the unfixed code and failed for the stated reason, then the fix was restored. Old-host/new-pad and
+new-host/old-pad: the new `dropped` phase is ignored by an older pad (it only reacts to the phases it knows) and an
+older host never sends it (the new pad then behaves as before: the admission-edge resend from F-Q8 stays). No operator-edit-only
+file, version, manifest or board state was touched.
+
+| Item | What changed | Where | Regression | Fail-without-fix (verified) |
+|---|---|---|---|---|
+| F-Q8 residual (items 1, 2, FQ8-RESIDUAL) | Native reports a new private phase `dropped` when it does not take a private readback: the gate is closed or stale at the call, a note is recording (the readback is non-deferrable), or the caller is not the trusted visible page (`AgentPad.speakPrivateUi`). The page resends once under a new id, sending the admission first so a native gate that merely went stale re-opens (the `onPause` window: `clearPrivate()` closes the gate, the page re-sends admission only every 2.5 s), and a second drop becomes an incomplete readback (`hn-private-incomplete`, the existing "Retry incomplete readback" action). A new request gets its own single resend; stale ids are ignored. | SpeechHost.privateReadback; AgentPad.kt speakPrivateUi; private-speech.ts `dropped`/`markIncomplete` | operator.test.ts "F-Q8 dropped phase: ..." (2 tests); probe `privateDroppedAndHeld` (closed gate, recording, untrusted page) | pad test fails on the old private-speech.ts; probe fails with `a readback dropped at a closed native gate was not reported: []` |
+| FQ8-RESIDUAL (2), the 45 s edge | A private readback that is queued (not current) when the gate closes is now reported `held` (`SpeechHost.privacyEdge`, also on the transition-deadline edge), so the page does not resend it at the false-to-true edge; before, only a halted current one said `held`, and a queued one that native resumed by itself was cut by the page's resend and spoken again from the start. | SpeechHost.updatePrivateAdmission / privacyEdge | probe `privateDroppedAndHeld` (queued behind a cue, gate closes) | probe fails with `a queued private readback held by a closed gate was not reported held: []` |
+| SR3-CUE | `Loaded.navigationLost` records whether the stored mapping really had no route to the menu; `Loaded.repairNotice()` says "could not open the menu" only then, and "Saved key bindings were incomplete." otherwise (a mapping that only lost Cancel, a selection key or Confirm). MainActivity speaks the notice text once on resume. | DriveControls.kt Loaded/load; MainActivity.kt | JVM `Holoc95NativeTest.incompleteStoredMappingIsRepairedToDefaults` (noCancel keeps its MENU binding: not "could not open"; a no-route mapping still says it) | fails (line 82) with `navigationLost` forced true |
+| F1 | A public readback the driver relies on hearing is marked (`Utterance.readback`, `SpeechHost.cue(readback=)`, `MainActivity.sayReadback`) and is held to a confirmed end however short: a one-part host/bindings/capabilities/recent-keys/upload/policy/fixtures/preview readback whose end is lost or cut now says "Readback incomplete". Short cues stay unconfirmed (N1 unchanged); the arming prompt keeps its readiness fallback. `Utterance` got `@JvmOverloads`, so the 12-argument constructor the probes use still resolves. | SpeechArbiter.kt, SpeechHost.runParts, SpeechTail.confirmedCompletion, MainActivity.sayReadback | JVM `onlyReadbacksNeedAConfirmedEnd` (two new assertions); probe `shortPublicReadbackEndLost` | probe fails with `a short public readback whose end was lost was never reported incomplete (F1)` |
+| F2 | `cancelReplayWait()` clears a pending Replay's 8 s timer on a new selection (`chooseAgent`), on `backToGrid` and on a recording start, so "Summary voice unavailable. Nothing played." is never said about the previous agent. | main.tsx (cancelReplayWait, chooseAgent, backToGrid, startRecording) | review-repairs browser group F2 (new selection, then back to grid, with a host that never delivers; waits 8.6 s) | fails with `a stale Replay timer spoke about the previous agent after a new selection (F2)` |
+
+Honest limits: a dropped readback that the page retries once is not a guarantee of speech. If the retry is dropped again
+(for example a note is being recorded) the driver gets the incomplete-readback action, not a spoken cue, because native
+refused to speak in the first place. A private cue that is not a retained readback (`sayPrivateUi`, such as the spoken state)
+is retried once and then silently left, as before. The recording-start clear of the Replay timer is covered by the same
+helper but has no browser case of its own (the two cases above fail without the fix; the recording case is a one-line clear
+of the same ref).

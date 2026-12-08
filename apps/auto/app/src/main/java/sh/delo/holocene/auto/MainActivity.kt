@@ -76,7 +76,7 @@ class MainActivity : Activity() {
     /** The page on screen reports its menu state (the Wingman page does since HOLOC-95 F-Q5); older pages never do. */
     private var pageMenuReported = false
     /** Saved bindings could not be operated and were replaced by the defaults: said once, when the screen is up (HOLOC-95 SR-3). */
-    private var mappingRepairNotice = false
+    private var mappingRepairNotice: String? = null
     private var pageTextFocus = false
     private var diagnosticArming = false
     private var diagnosticStartToken = 0
@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         settings = DriveSettings(this)
         val loadedMapping = settings.loadMapping()
         controls.mapping = loadedMapping.mapping
-        mappingRepairNotice = loadedMapping.repaired
+        mappingRepairNotice = loadedMapping.repairNotice()
         inspector = KeyInspector(this).also {
             it.meta = { mapOf("mapping" to controls.mapping.serialize(), "installer" to installSource(), "session" to (wheelSession?.held == true).toString()) }
             it.onChanged = { refreshInspector() }
@@ -306,7 +306,7 @@ class MainActivity : Activity() {
 
     private fun openPrivacyPolicy() {
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) && !unrestricted) {
-            sayAction(AUTO_PRIVACY_NOTICE)
+            sayReadback(AUTO_PRIVACY_NOTICE)
             return
         }
         try {
@@ -735,9 +735,14 @@ class MainActivity : Activity() {
 
     private fun hostUxForPermission() = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) hostUx else HostUx.PARKED
 
-    private fun sayAction(text: String) {
+    private fun sayAction(text: String) = say(text, readback = false)
+
+    /** Content the driver relies on hearing whole (host text, bindings, results): a lost end is "Readback incomplete" (HOLOC-95 F1). */
+    private fun sayReadback(text: String) = say(text, readback = true)
+
+    private fun say(text: String, readback: Boolean) {
         voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
-            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true)
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback)
     }
 
     private fun readPrivacyPolicy() {
@@ -771,7 +776,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 "Full policy unavailable. Summary only: $AUTO_PRIVACY_NOTICE"
             }
-            main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayAction(text) }
+            main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayReadback(text) }
         }
     }
 
@@ -832,14 +837,14 @@ class MainActivity : Activity() {
             SpokenRoute.MICROPHONE -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
             SpokenRoute.RELOAD -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
             SpokenRoute.INSPECT -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
-            SpokenRoute.RECENT_KEYS -> sayAction(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
+            SpokenRoute.RECENT_KEYS -> sayReadback(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
             SpokenRoute.CAPABILITIES -> {
                 val roles = getSystemService(RoleManager::class.java)
-                sayAction(DriverDiagnostics.capabilities(roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT), roles.isRoleHeld(RoleManager.ROLE_ASSISTANT),
+                sayReadback(DriverDiagnostics.capabilities(roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT), roles.isRoleHeld(RoleManager.ROLE_ASSISTANT),
                     SpeechRecognizer.isRecognitionAvailable(this), SpeechRecognizer.isOnDeviceRecognitionAvailable(this),
                     Settings.Secure.getString(contentResolver, "voice_recognition_service").orEmpty()))
             }
-            SpokenRoute.MAPPING -> sayAction(DriverDiagnostics.bindings(controls.mapping))
+            SpokenRoute.MAPPING -> sayReadback(DriverDiagnostics.bindings(controls.mapping))
             SpokenRoute.RESET -> enterActions(listOf(SpokenActions.Item("reset-confirm", "Confirm reset mapping to defaults"), SpokenActions.Item("diagnostics", "Cancel reset")))
             SpokenRoute.RESET_CONFIRM -> {
                 resetMapping()
@@ -849,10 +854,10 @@ class MainActivity : Activity() {
             }
             SpokenRoute.FEEDBACK -> { settings.spokenFeedback = !settings.spokenFeedback; sayAction("Drive feedback ${if (settings.spokenFeedback) "on" else "off"}. Menu feedback remains available."); render() }
             SpokenRoute.MEDIA -> { settings.wheelControl = !settings.wheelControl; syncWheel(); sayAction("Media session ${if (settings.wheelControl) "on" else "off"}. Activity navigation remains available."); render() }
-            SpokenRoute.UPLOAD -> inspector.upload { result -> sayAction(result) }
-            SpokenRoute.HOST -> sayAction(DriverDiagnostics.host(installSource(), PLAY_STORE, wheelSession?.held == true, hostUx))
-            SpokenRoute.FIXTURES -> sayAction(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
-            SpokenRoute.PREVIEW -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayAction("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
+            SpokenRoute.UPLOAD -> inspector.upload { result -> sayReadback(result) }
+            SpokenRoute.HOST -> sayReadback(DriverDiagnostics.host(installSource(), PLAY_STORE, wheelSession?.held == true, hostUx))
+            SpokenRoute.FIXTURES -> sayReadback(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
+            SpokenRoute.PREVIEW -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayReadback("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
             SpokenRoute.PROBE -> {
                 spokenActions.close(); recomputeNavigation()
                 if (!hasMicPermission()) return
@@ -1059,9 +1064,9 @@ class MainActivity : Activity() {
         syncWheel()
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
-        if (mappingRepairNotice) {
-            mappingRepairNotice = false
-            sayAction("Saved key bindings could not open the menu. Defaults restored. ${controls.mapping.navigationGuidance()}")
+        mappingRepairNotice?.let { notice ->
+            mappingRepairNotice = null
+            sayAction(notice)
         }
 
     }

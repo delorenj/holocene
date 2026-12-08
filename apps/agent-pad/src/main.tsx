@@ -1681,6 +1681,7 @@ function App() {
     // again, and leave the first start waiting for an answer that goes to the second (the wheel path already refuses).
     if (arming.current || recordingRef.current) return
     cancelEntry.current()
+    { const w = replayWait.current; if (w) { window.clearTimeout(w.timer); replayWait.current = null } } // F2: no stale Replay cue after the note starts
     nativeDigest() && (window as any).HoloceneNative?.interruptSummary?.(digestNonce.current)
     const agent = selected
     const epoch = ++captureEpoch.current
@@ -1948,6 +1949,12 @@ function App() {
   // A deliberate Replay on a selection whose digest is not loaded (a restored selection after the page reloaded on a tab
   // round-trip, or an expired digest): ask the host for a fresh one and play it, or say why not. One at a time.
   const replayWait = useRef<{ id: string; timer: number } | null>(null)
+  // A new selection, leaving the agent, or a recording start ends a pending Replay without saying anything: its 8 s outcome
+  // would otherwise speak "Summary voice unavailable" about an agent that is no longer the one in front (HOLOC-95 F2).
+  const cancelReplayWait = () => {
+    const w = replayWait.current
+    if (w) { window.clearTimeout(w.timer); replayWait.current = null }
+  }
   const settleReplay = (id: string, say?: string) => {
     const w = replayWait.current
     if (!w || w.id !== id) return false
@@ -2001,6 +2008,7 @@ function App() {
     setFocused(true)
     setDigest(null)
     setSummaryStatus('')
+    cancelReplayWait()
     armDigest(a, true)
     setSelected(a)
     setSelectionScroll((n) => n + 1)
@@ -2014,6 +2022,7 @@ function App() {
   const backToGrid = () => {
     if (recordingRef.current || arming.current) return
     focusEpoch.current++
+    cancelReplayWait()
     nativeDigest() && (window as any).HoloceneNative?.clearDigest?.(digestNonce.current)
     cancelEntry.current()
     delete (window as any).__hnDigest

@@ -88,13 +88,13 @@ object SpeechTail {
 
     /**
      * Whether the end of a spoken part must be confirmed by the engine ("Readback incomplete" when it is not).
-     * Only a readback is held to that: a private one, or a long one split into several parts. A short cue (a grant or
+     * Only a readback is held to that: a private one, one the caller marked as content the driver relies on ([readback], however short: HOLOC-95 F1), or a long one split into several parts. A short cue (a grant or
      * denial, "Cancelled.", a selection) was heard whether or not the engine's end callback survived the system
      * permission window churn, and must never be followed by a false "Readback incomplete" (HOLOC-95 N1). The arming
      * prompt keeps its deliberate readiness fallback.
      */
-    fun confirmedCompletion(arming: Boolean, privateReadback: Boolean, spokenParts: Int): Boolean =
-        !arming && (privateReadback || spokenParts > 1)
+    fun confirmedCompletion(arming: Boolean, privateReadback: Boolean, spokenParts: Int, readback: Boolean = false): Boolean =
+        !arming && (privateReadback || readback || spokenParts > 1)
 
     enum class Guard { WAIT, DONE, CUT }
 
