@@ -1962,6 +1962,21 @@ function App() {
     if (say) sayUi(say)
     return true
   }
+  // Replay is outcome-owned until the host says it is playing (or that it is not): the 8 s timer is re-armed when the summary is
+  // asked for, and a "loading" phase buys the fetch another window, so a refused or failed summary is said aloud instead of
+  // leaving silence after "Refreshing the summary." (HOLOC-95 N4-SILENT).
+  // After "loading" the host is rendering the voice: native PadDigestClient gives that fetch 30 s and a real render takes 8-19 s, so the
+  // wait outlasts the host's own budget (it answers "unavailable" itself when it gives up) instead of calling a slow summary a failure
+  // and then playing it (HOLOC-95 R4-N4-FALSE-UNAVAILABLE). Before "loading" a silent refusal is still caught after 8 s.
+  const REPLAY_WAIT_MS = 8000
+  const REPLAY_RENDER_WAIT_MS = 35000
+  const rearmReplay = (id: string, ms = REPLAY_WAIT_MS) => {
+    const w = replayWait.current
+    if (!w || w.id !== id) return false
+    window.clearTimeout(w.timer)
+    w.timer = window.setTimeout(() => settleReplay(id, 'Summary voice unavailable. Nothing played.'), ms)
+    return true
+  }
   // Selecting an agent arms the host digest for it. `narrate` is the one-time entry summary of a deliberate choice;
   // a silent re-arm (Replay) never narrates by itself, it only delivers the digest the caller is waiting for.
   const armDigest = useCallback((a: Agent, narrate: boolean) => {
@@ -1971,7 +1986,8 @@ function App() {
     ;(window as any).__hnSummary = (id: string, value: string) => {
       if (focusEpoch.current === epoch && id === a.id) {
         if (value === 'unavailable') { setSummaryStatus('Summary voice unavailable'); settleReplay(id, 'Summary voice unavailable. Nothing played.') }
-        else if (value === 'loading') setSummaryStatus('')
+        else if (value === 'loading') { setSummaryStatus(''); rearmReplay(id, REPLAY_RENDER_WAIT_MS) }
+        else if (value === 'playing') settleReplay(id) // the summary itself is the answer
       }
     }
     ;(window as any).__hnDigest = (id: string, value: any) => {
@@ -1993,8 +2009,10 @@ function App() {
       if (replayWait.current?.id === id) {
         if (onCallNow()) settleReplay(id, 'On a call. Summary held.')
         else if (!valid) settleReplay(id, `No current session summary for ${a.name}. Nothing played.`)
-        else if (document.visibilityState !== 'visible') settleReplay(id, 'Summary held while the screen is hidden. Nothing played.')
-        else if (settleReplay(id)) nativeDigest() && (window as any).HoloceneNative?.playSummary?.(id, value.sourceSessionId, value.digestId, digestNonce.current)
+        // Hidden screen: the native speech bridge refuses to speak while the screen is hidden, so a cue here could never be heard.
+        // The wait ends quietly and the visible status says why (HOLOC-95 N4-HIDDEN-CUE).
+        else if (document.visibilityState !== 'visible') { if (settleReplay(id)) setSummaryStatus('Summary held while the screen is hidden') }
+        else if (rearmReplay(id)) nativeDigest() && (window as any).HoloceneNative?.playSummary?.(id, value.sourceSessionId, value.digestId, digestNonce.current)
       }
     }
     nativeDigest() && (window as any).HoloceneNative?.selectDigest?.(a.id, digestNonce.current)
@@ -2317,7 +2335,7 @@ function App() {
   const refreshAndReplay = (a: Agent) => {
     if (!nativeDigest()) { sayUi('Summary voice unavailable. Nothing played.'); return }
     if (replayWait.current) window.clearTimeout(replayWait.current.timer)
-    replayWait.current = { id: a.id, timer: window.setTimeout(() => settleReplay(a.id, 'Summary voice unavailable. Nothing played.'), 8000) }
+    replayWait.current = { id: a.id, timer: window.setTimeout(() => settleReplay(a.id, 'Summary voice unavailable. Nothing played.'), REPLAY_WAIT_MS) }
     sayUi('Refreshing the summary.')
     armDigest(a, false)
   }

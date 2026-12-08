@@ -18,7 +18,7 @@ public class ReviewBoundaryProbe {
     SpeechHost v=(SpeechHost)alloc(SpeechHost.class);
     SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(p,m,a)->null);
     SpeechArbiter arbiter=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);
-    put(v,"arbiter",arbiter);put(v,"main",new android.os.Handler());put(v,"privateAdmission",new PrivateAdmission());
+    put(v,"arbiter",arbiter);put(v,"heardCallbacks",new HashMap<String,Object>());put(v,"main",new android.os.Handler());put(v,"privateAdmission",new PrivateAdmission());
     Object focus=alloc(Class.forName("sh.delo.holocene.auto.RecordingFocus"));put(focus,"audio",new android.media.AudioManager());put(focus,"main",new android.os.Handler());put(v,"recordingFocus",focus);
     return v;
   }
@@ -460,11 +460,15 @@ public class ReviewBoundaryProbe {
     v.getArbiter().recordingStarted();
     v.privateReadback("p:3","during a note");
     check(phases.equals(List.of("p:3:dropped")),"a readback dropped during a recording was not reported: "+phases);
-    // 4. The page that is not the trusted visible one is told too, instead of waiting forever.
+    // 4. The current page instance that is not trusted-and-visible is told too, instead of waiting forever; a caller holding any
+    //    other nonce (a stale or foreign page) is not answered at all, since its ids are only unique within its own page (FQ8-IDCOLLIDE).
     SpeechHost w=voice();AgentPadHost pad=readyPad(w);List<String> padPhases=new ArrayList<>();
     put(w,"onPrivatePhase",(kotlin.jvm.functions.Function2<String,String,Unit>)(id,phase)->{padPhases.add(id+":"+phase);return Unit.INSTANCE;});
-    invoke(bridge(pad),"speakPrivateUi",new Class[]{String.class,String.class,String.class},"p:4","stale page","not-the-page-nonce");
-    check(padPhases.equals(List.of("p:4:dropped")),"an untrusted page's readback was dropped silently: "+padPhases);
+    invoke(bridge(pad),"speakPrivateUi",new Class[]{String.class,String.class,String.class},"private:4","stale page","not-the-page-nonce");
+    check(padPhases.isEmpty(),"a stale page's readback id was reported to the current page (FQ8-IDCOLLIDE): "+padPhases);
+    put(pad,"visible",false);
+    invoke(bridge(pad),"speakPrivateUi",new Class[]{String.class,String.class,String.class},"private:5","hidden page",(String)get(pad,"digestPageNonce"));
+    check(padPhases.equals(List.of("private:5:dropped")),"the current page's readback was dropped silently while hidden: "+padPhases);
     System.out.println("PASS actual SpeechHost/AgentPadHost: a private readback native does not take is reported dropped (closed gate, recording, untrusted page); a queued one held by a closed gate is reported held");
   }
   /** HOLOC-95 F-Q4 (idle-DONE window): a strict readback whose engine reads idle just before onDone arrives is not reported incomplete. */
@@ -600,5 +604,84 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats");
   }
 
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
+
+  /** HOLOC-95 round 4: the parked Reset button removes the stored mapping like the spoken route (QR3-PARKED); the key inspector is a navigation flow (NIT-INSPECT-NAV). */
+  static void parkedResetAndInspector()throws Exception {
+    SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);
+    DriveControls c=(DriveControls)get(a,"controls");c.setActive(true);
+    Map<String,String> stored=new HashMap<>();KeyMapping custom=KeyMapping.Companion.getDEFAULT().bind(Keys.F7,DriveAction.SELECT_NEXT,false);
+    stored.put("mapping",custom.serialize());DriveSettings settings=preferences(a,stored);c.setMapping(custom);
+    check(invoke(a,"resetMappingFromScreen",new Class[]{}).equals("Mapping reset"),"parked reset did not report");
+    check(c.getMapping().equals(KeyMapping.Companion.getDEFAULT())&&settings.getMapping().equals(KeyMapping.Companion.getDEFAULT()),"parked reset did not restore the defaults");
+    check(!stored.containsKey("mapping"),"the parked Reset button persisted a snapshot of today's defaults instead of removing the stored mapping (QR3-PARKED)");
+    // The key inspector is a flow Cancel leaves: on the Pad tab (not navigating otherwise) a mapped Cancel must reach it, not the radio.
+    put(a,"tab",PadTab.PAD);invoke(a,"recomputeNavigation",new Class[]{});
+    check(!c.getNavigating()&&!c.onCommand(Keys.MEDIA_STOP,70000).getConsumed(),"idle Pad did not hand the radio's Stop back");
+    put(a,"inspectingKeys",true);invoke(a,"recomputeNavigation",new Class[]{});
+    check(c.getNavigating()&&c.onCommand(Keys.MEDIA_STOP,71000).getAction()==DriveAction.CANCEL,"Cancel could not leave the key inspector (NIT-INSPECT-NAV)");
+    // R4-INSPECT-RATIONALE: with the spoken menu closed, a mapped Cancel really leaves the inspector (it promises "Cancel leaves"), and does not reach the page.
+    put(a,"showingPad",true);int scriptsBefore=scripts(readyPadOf(a)).size();
+    invoke(a,"perform",new Class[]{DriveResult.class},c.onCommand(Keys.MEDIA_STOP,72000));
+    check(!(boolean)get(a,"inspectingKeys"),"Cancel did not leave the key inspector with the menu closed (R4-INSPECT-RATIONALE)");
+    check(scripts(readyPadOf(a)).size()==scriptsBefore,"the Cancel that left the inspector also reached the page");
+    check(!c.getNavigating()&&!c.onCommand(Keys.MEDIA_STOP,73000).getConsumed(),"after leaving the inspector the Pad did not hand Stop back to the radio");
+    System.out.println("PASS actual Activity: the parked Reset button removes the stored mapping (no snapshot); the key inspector keeps a mapped Cancel for itself and Cancel leaves it");
+  }
+  static AgentPadHost readyPadOf(MainActivity a)throws Exception{return (AgentPadHost)get(a,"pad");}
+  /** HOLOC-95 FQ5-RESELECT / NIT-MENU-REPORTED: "the page reports its menu" belongs to the live page, not to the tab. */
+  static void menuReportedFollowsThePage()throws Exception {
+    SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);preferences(a,new HashMap<>());
+    invoke(a,"bindPadMenuReport",new Class[]{}); // the real onCreate wiring: a dropped report recomputes the navigation by itself
+    put(a,"tab",PadTab.WINGMAN);put(a,"showingPad",true);put(p,"surface",AgentPadPolicy.SURFACE_WINGMAN);DriveControls c=(DriveControls)get(a,"controls");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));
+    check(c.getCancelIdle()&&p.getMenuReported(),"idle Wingman did not hand Cancel back");
+    // Re-selecting the Wingman tab that is already showing does not reload its page: Cancel stays the radio's.
+    invoke(a,"showView",new Class[]{PadTab.class},PadTab.WINGMAN);
+    check(c.getCancelIdle(),"re-selecting the Wingman tab left Cancel swallowed (FQ5-RESELECT)");
+    // ...and a menu the page reports open stays open across it.
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","open"));
+    invoke(a,"showView",new Class[]{PadTab.class},PadTab.WINGMAN);
+    check(!c.getCancelIdle()&&c.getNavigating(),"re-selecting the tab handed Cancel back with the page menu open");
+    // A new page (reload, retry, an older pad that never reports) re-learns it.
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));check(p.getMenuReported(),"report lost");
+    invoke(p,"pageStarted",new Class[]{android.webkit.WebView.class},(android.webkit.WebView)get(p,"web"));
+    check(!p.getMenuReported(),"a reloaded page kept the old page's menu report (NIT-MENU-REPORTED)");
+    check(!c.getCancelIdle(),"a page that stopped reporting still let Cancel pass until the next key (R4-MENU-REPORT-NO-RECOMPUTE)");
+    // R4-MENU-REPORT-TAB-LEAK: the Pad page reports its menu too; switching Pad -> Wingman must not carry that report into the Wingman tab
+    // (an older Wingman build never reports), so a mapped Cancel stays ours until the new page says it is idle.
+    SpeechHost v2=voice();AgentPadHost p2=readyPad(v2);MainActivity a2=activity(v2,p2);preferences(a2,new HashMap<>());invoke(a2,"bindPadMenuReport",new Class[]{});
+    DriveControls c2=(DriveControls)get(a2,"controls");c2.setActive(true);put(a2,"tab",PadTab.PAD);put(a2,"showingPad",true);put(p2,"surface","");
+    invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("menu_state","","","closed"));
+    try{invoke(a2,"showView",new Class[]{PadTab.class},PadTab.WINGMAN);}catch(Throwable swapNeedsARealWebView){} // the probe cannot finish a WebView swap; teardown clears the report first
+    check(get(a2,"tab")==PadTab.WINGMAN&&!p2.getMenuReported(),"the page swap did not drop the old page's menu report");
+    c2.setActive(true); // syncWheel deactivated the controls (the probe Activity is not resumed); in production it is
+    check(!c2.getCancelIdle()&&c2.onCommand(Keys.MEDIA_STOP,90000).getConsumed(),"the Pad page's menu report leaked into the Wingman tab (R4-MENU-REPORT-TAB-LEAK)");
+    System.out.println("PASS actual Activity/AgentPadHost: the menu report follows the live page; same-tab re-select keeps it, a new page or a tab change clears it and recomputes Cancel at once");
+  }
+  /** HOLOC-95 NIT-REPAIR-NOTICE: the repair notice survives a dropped cue and is consumed only once it was heard to its end. */
+  static void repairNoticeHeard()throws Exception {
+    SpeechHost v=voice();DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);android.os.Handler handler=new android.os.Handler();
+    android.speech.tts.TextToSpeech engine=new android.speech.tts.TextToSpeech();engine.speaking=false;feedbackWith(f,v,engine,handler);
+    v.getArbiter().setPrivateAllowed(()->true);android.os.SystemClock.now=1000;
+    AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);String notice="Saved key bindings were incomplete.";put(a,"mappingRepairNotice",notice);
+    Utterance other=new Utterance("cue:other",SpeechKind.CUE,List.of(new SpeechPart.Say("Other cue")),null,0,null,Long.MAX_VALUE,false,0,null,null,false);
+    put(v.getArbiter(),"current",other); // something else is speaking: the notice waits in the queue
+    invoke(a,"speakRepairNotice",new Class[]{});
+    check(v.getArbiter().getQueued().stream().anyMatch(q->q.getId().startsWith("mapping-repair:")),"the repair notice was not offered");
+    check(get(a,"mappingRepairNotice")!=null,"the notice was consumed when merely offered");
+    v.dropFeedback(); // leaving the screen drops queued cues
+    check(get(a,"mappingRepairNotice")!=null,"a notice dropped by onPause was lost (NIT-REPAIR-NOTICE)");
+    put(v.getArbiter(),"current",null);
+    invoke(a,"speakRepairNotice",new Class[]{});
+    Utterance u=v.getArbiter().getCurrent();
+    if(u==null)u=v.getArbiter().getQueued().stream().filter(q->q.getId().startsWith("mapping-repair:")).findFirst().orElse(null);
+    check(u!=null&&text(u).equals(notice),"the notice was not offered again after the drop");
+    put(v.getArbiter(),"current",u);v.play(u);android.os.SystemClock.now+=SpeechTail.SPEECH_CHECK_MS;
+    // The engine reports the end (the real TTS onDone path): the cue was heard, so the notice is consumed.
+    var callbacks=(Map<String,Object>)get(f,"callbacks");check(!callbacks.isEmpty(),"the notice never reached the engine");
+    for(Object cb:new ArrayList<>(callbacks.values()))((kotlin.jvm.functions.Function1<Boolean,Unit>)cb).invoke(true);
+    check(get(a,"mappingRepairNotice")==null,"a notice heard to its end was kept for ever");
+    System.out.println("PASS actual MainActivity/SpeechHost: the SR-3 repair notice survives a dropped cue and is consumed only when heard to its end");
+  }
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }

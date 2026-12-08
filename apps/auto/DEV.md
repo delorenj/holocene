@@ -218,11 +218,16 @@ testing on a device or the sim:
 
 ### Key mapping notes (HOLOC-95)
 
-- **Implicit hold-to-MENU is deliberate (F-Q6).** With no explicit MENU binding left, holding a mapped Previous (else
-  Next) key for two seconds still opens navigation. That is the wheel-first recovery route (the Honda delivers
-  MEDIA_PREVIOUS, not F2) and the last spoken way back for a driver who removed every explicit MENU binding. Limiting it to
-  explicit bindings would strand exactly that driver, so a unit test pins it
-  (`Holoc95NativeTest.heldPreviousStillOpensNavigationWhenNoExplicitMenuBindingRemains`).
+- **Implicit hold-to-MENU is deliberate (F-Q6).** A mapped Previous key (Next only when no Previous is mapped) opens
+  navigation when held, with no MENU entry for it in the mapping text, and it does so whether or not another key is bound
+  to MENU: with no long binding of its own, a hold of 600 ms resolves to MENU (in the stock defaults a 600 ms hold of
+  DPAD_LEFT, Select prev with no long binding, opens the menu although F2 and a MEDIA_PREVIOUS hold are bound to MENU). A Next-only map keeps Next's immediate
+  short press and opens the menu at a two-second hold. A navigation key that has its own long binding keeps that binding and
+  gets the two-second MENU hold only while no key at all is bound to MENU. That is the wheel-first recovery route (the Honda
+  delivers MEDIA_PREVIOUS, not F2) and the last spoken way back for a driver who removed every explicit MENU binding.
+  Limiting it to explicit bindings would strand exactly that driver, so unit tests pin it
+  (`Holoc95NativeTest.heldPreviousStillOpensNavigationWhenNoExplicitMenuBindingRemains`,
+  `Holoc95NativeTest.heldNavigationKeyOpensMenuAtTheLongThresholdEvenWhenAnotherKeyIsBoundToMenu`).
 - A stored mapping that cannot be operated (no entry, selection, Confirm or Cancel; saved by a build before the operation
   guard) loads as the defaults, is dropped from storage and is announced once when the screen is up.
 - Reset removes the stored mapping instead of saving a copy of the defaults, so later default changes reach drivers who reset.

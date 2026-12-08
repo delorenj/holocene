@@ -234,6 +234,28 @@ class AgentPadHost(
     var onPadEvent: ((PadEvent) -> Unit)? = null
 
     /**
+     * The live page has reported its menu state ([PadEvent] type `menu_state`; the Wingman page does since HOLOC-95 F-Q5, older
+     * pages never do). It describes one page instance, so it clears when a new page starts (reload, retry, surface change) and
+     * on teardown, but not when the tab that is already showing is selected again (HOLOC-95 FQ5-RESELECT, NIT-MENU-REPORTED).
+     */
+    var menuReported = false
+        private set
+    /**
+     * The owner re-derives anything built from [menuReported] when the report is dropped (a page started or was torn down), so a
+     * stale "the page reports its menu" never outlives its page (HOLOC-95 R4-MENU-REPORT-NO-RECOMPUTE, R4-MENU-REPORT-TAB-LEAK).
+     */
+    var onMenuReportChanged: (() -> Unit)? = null
+
+    /** The live page reported its menu state (any value): the Wingman page does since HOLOC-95 F-Q5. */
+    fun pageReportedMenu() { menuReported = true }
+
+    private fun dropMenuReport() {
+        if (!menuReported) return
+        menuReported = false
+        onMenuReportChanged?.invoke()
+    }
+
+    /**
      * Called when the page wants to open the mic. Return true if you took over (announcing first) and will call
      * `go` once it is safe to record; return false to start immediately.
      */
@@ -334,6 +356,7 @@ class AgentPadHost(
 
     fun teardown() {
         visible = false
+        dropMenuReport()
         speech.clearPrivate()
         focusBridge.interrupt()
         focusPending = false
@@ -387,6 +410,7 @@ class AgentPadHost(
      */
     private fun pageStarted(view: WebView) {
         if (view !== web) return
+        dropMenuReport()
         captureAttempt?.let { cancelNativeAttempt(it) }
         nativeConsentPage = null
         digestFocused = false
@@ -690,8 +714,11 @@ class AgentPadHost(
             } catch (_: Exception) { speech.updatePrivateAdmission(false, false, emptyList()) }
         } }
         @JavascriptInterface fun speakPrivateUi(id: String, text: String, nonce: String) { activity.runOnUiThread {
-            // Not the trusted, visible page: nothing is spoken, and the page is told so instead of waiting forever (F-Q8).
-            if (trustedPage(nonce)) speech.privateReadback(id, text) else speech.onPrivatePhase?.invoke(id, "dropped")
+            // Not the trusted, visible page: nothing is spoken. The current page instance is told so instead of waiting forever
+            // (F-Q8). A caller holding any other nonce (a stale or foreign page) gets nothing: its ids are only unique within
+            // its own page instance, so a report addressed to the current page could land on one of that page's live requests
+            // (HOLOC-95 FQ8-IDCOLLIDE).
+            if (trustedPage(nonce)) speech.privateReadback(id, text) else if (nonce == digestPageNonce) speech.onPrivatePhase?.invoke(id, "dropped")
         } }
         @JavascriptInterface fun cancelPrivateUi(id: String, nonce: String) { activity.runOnUiThread {
             if (trustedPage(nonce)) speech.cancelPrivate(id)

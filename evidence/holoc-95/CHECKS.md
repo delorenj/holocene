@@ -70,3 +70,43 @@ Local revert checks (fix removed, regression run, fix restored, nothing committe
 fails the JVM test and probe `shortPublicReadbackEndLost`/`idleDoneGrace` at the new "judged lost the moment the engine read
 idle" check; the `__hnCapturePermission` js line removed fails probe `pendingPermissionSignal`; `SpeechHost.clearPrivate` at
 HEAD fails `queuedPrivateCancelled` (clearPrivate), and `dropFeedback` without its report fails it again (dropFeedback).
+
+## Round 4 repairs: checks (tree = a7c8489 plus the round 4 commit)
+
+Scratch `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc95r4-w` (removed afterwards). Chrome needs the short
+profile scratch root as TMPDIR. No adb/device/emulator, no deploy, no restart, no push to main.
+
+| Gate | Result |
+|---|---|
+| native `clean testDebugUnitTest lintDebug assembleDebug --max-workers=1` (init-script pattern) | BUILD SUCCESSFUL from a clean build; 31 XML suites, 267 tests (266 + 1 new), 0 failures/errors/skips; lint 0 errors, 20 warnings; clean-build debug APK sha256 `511ae60504a42d9f6a05992cb037b0e9c6f4dd1af08f794710e8ed291c87fe37` (plain debug, not installed; an earlier incremental build in the same session had a different hash and is not the one recorded) |
+| boundaries `check_review_boundaries.py` | exit 0; 28 PASS receipts (25 + `parkedResetAndInspector`, `menuReportedFollowsThePage`, `repairNoticeHeard`); `privateDroppedAndHeld` case 4 rewritten for FQ8 |
+| pad node | 161 tests, 161 pass (no pad node test added: the page changes are covered by the browser groups) |
+| pad tsc | exit 0 |
+| pad build (programmatic Vite, `configLoader: "runner"`, fresh outDir) | exit 0; `assets/index-DO0ItXDH.js` 334.43 kB; sha256 `6f9be4768e119108e7f44febcb2faaf87321b2ebc6250e56d44356fc3b04720a` (built twice, identical) |
+| browser (env -i, PAD_TEST_DIST, PLAYWRIGHT_MODULE, CHROMIUM_PATH, TMPDIR=profile scratch root) | driving 3, cold-audio 6, focus 1, wingman 2, tile-stability 8, activity 10, review-repairs 22, holoc95-native 5 (sr2, fq3, fq5 + new `fq3cancel`, `n4`); all exit 0, 0 FAIL |
+| api / web typecheck | not touched (no `apps/api`, `apps/web` or `packages` change); not rerun |
+| whitespace | `git diff --check` clean |
+
+Local revert checks are listed per item in CHANGES.md "Round 4 repairs". The browser regressions were also run against a bundle
+built from the unfixed pad source (both new groups fail there), then against a bundle with only the hidden-cue hunk restored.
+
+## Round 4.2 repairs: checks (tree = 02350e1 plus the round 4.2 commit)
+
+Scratch `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc95r4-w2` (removed afterwards). Chrome needs the short
+profile scratch root as TMPDIR. No adb/device/emulator, no deploy, no restart, no push to main.
+
+| Gate | Result |
+|---|---|
+| native `clean testDebugUnitTest lintDebug assembleDebug --max-workers=1` (init-script pattern) | BUILD SUCCESSFUL from a clean build (run twice, the second after the mutation checks, same source); 31 XML suites, 267 tests, 0 failures/errors/skips (no JVM test added: the changes are covered by probes); lint 0 errors, 20 warnings; clean-build debug APK sha256 `83be0aa0d2a5cc1ffc5f382ba779ae43059e92c0d4c8fcb009f75f4959ba74cf` (plain debug, not installed; identical in both clean builds) |
+| boundaries `check_review_boundaries.py` | exit 0; 28 PASS receipts (same count; `menuReportedFollowsThePage` and `parkedResetAndInspector` extended) |
+| pad node | 161 tests, 161 pass |
+| pad tsc | exit 0 |
+| pad build (programmatic Vite, `configLoader: "runner"`, fresh outDir) | exit 0; `assets/index-CBfVcTzA.js` 334.44 kB; sha256 `d3dc41e688843d6383b80df5b96f9e997bc2adbe7e9cfc659e00a6b7b166d8e7` |
+| browser (env -i, PAD_TEST_DIST, PLAYWRIGHT_MODULE, CHROMIUM_PATH, TMPDIR=profile scratch root) | driving 3, cold-audio 6, focus 1, wingman 2, tile-stability 8, activity 10, review-repairs 22, holoc95-native 5 (n4 extended with 7.9/12/25 s renders and a stalled render); all exit 0, 0 FAIL |
+| api / web typecheck | not touched (no `apps/api`, `apps/web` or `packages` change); not rerun |
+| whitespace | `git diff --check` clean |
+
+Local revert checks (fix removed, regression run, fix restored, nothing committed): n4 against a bundle with `loading` re-armed for
+8 s fails at the 12 s render; boundaries with `pageStarted` not notifying fails at R4-MENU-REPORT-NO-RECOMPUTE; with `teardown`
+not notifying fails at R4-MENU-REPORT-TAB-LEAK; with the inspector-Cancel block disabled fails at R4-INSPECT-RATIONALE. Each
+native mutation was a separate compile and probe run.

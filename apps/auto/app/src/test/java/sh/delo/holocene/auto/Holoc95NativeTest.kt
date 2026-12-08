@@ -127,6 +127,26 @@ class Holoc95NativeTest {
         assertEquals(DriveAction.MENU, c.onKeyDown(Keys.MEDIA_PREVIOUS, 1, 1000 + DriveControls.NAVIGATION_ESCAPE_MS).action)
     }
 
+    // FQ6-DOC: the documented rule is the real one. A navigation key with no long binding opens MENU at the 600 ms threshold even
+    // though other keys are bound to MENU; a long binding of its own is kept and only gets the 2 s hold while no key is bound to MENU.
+    @Test fun heldNavigationKeyOpensMenuAtTheLongThresholdEvenWhenAnotherKeyIsBoundToMenu() {
+        val m = KeyMapping.DEFAULT
+        assertEquals("another key is bound to MENU", DriveAction.MENU, m.short(Keys.F2))
+        assertNull("DPAD_LEFT has no long binding of its own", m.long(Keys.DPAD_LEFT))
+        assertEquals(DriveAction.MENU, m.hold(Keys.DPAD_LEFT))
+        val c = DriveControls(m).also { it.active = true }
+        c.onKeyDown(Keys.DPAD_LEFT, 0, 1000)
+        assertEquals(DriveAction.MENU, c.onKeyDown(Keys.DPAD_LEFT, 1, 1000 + DriveControls.LONG_MS).action)
+        // A navigation key with its own long binding keeps it while another key opens the menu...
+        val own = KeyMapping.DEFAULT.bind(Keys.DPAD_LEFT, DriveAction.TOGGLE_RECORD, hold = true)
+        assertEquals(DriveAction.TOGGLE_RECORD, own.hold(Keys.DPAD_LEFT))
+        assertFalse("no 2 s MENU hold while another key is bound to MENU", own.escapeHold(Keys.DPAD_LEFT))
+        // ...and only gets the 2 s MENU hold when no key at all is bound to MENU.
+        val noMenu = own.unbind(Keys.F2).unbind(Keys.MEDIA_PREVIOUS, hold = true).unbind(Keys.NAVIGATE_PREVIOUS, hold = true)
+        assertTrue(noMenu.escapeHold(Keys.DPAD_LEFT))
+        assertEquals(DriveAction.TOGGLE_RECORD, noMenu.hold(Keys.DPAD_LEFT))
+    }
+
     // ---- F-Q7: readbacks a driver can follow ----
     @Test fun bindingsCapabilitiesAndHostAreSpokenWithoutRawTokens() {
         val bindings = DriverDiagnostics.bindings(KeyMapping.DEFAULT)

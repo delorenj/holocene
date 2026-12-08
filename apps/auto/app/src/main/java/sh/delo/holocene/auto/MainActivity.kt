@@ -73,8 +73,12 @@ class MainActivity : Activity() {
     private var pendingLearn: Pair<Int, DriveAction>? = null
     private var inspectingKeys = false
     private var pageMenu = false
-    /** The page on screen reports its menu state (the Wingman page does since HOLOC-95 F-Q5); older pages never do. */
-    private var pageMenuReported = false
+    /**
+     * Whether the page on screen reports its menu state (the Wingman page does since HOLOC-95 F-Q5); older pages never do.
+     * It belongs to the live page, not to the tab: [AgentPadHost.menuReported] clears when a page starts or is torn down,
+     * so a reload or retry that swaps in an older page re-learns it, and re-selecting the tab that is already showing keeps it.
+     */
+    private val pageMenuReported get() = pad.menuReported
     /** Saved bindings could not be operated and were replaced by the defaults: said once, when the screen is up (HOLOC-95 SR-3). */
     private var mappingRepairNotice: String? = null
     private var pageTextFocus = false
@@ -116,6 +120,7 @@ class MainActivity : Activity() {
             it.onChanged = { refreshInspector() }
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
+        bindPadMenuReport()
         pad.beforeRecord = { name, go -> announceRecording(name, go) }
         pad.echoAllowed = { speaking() }
         tabs = LinearLayout(this).apply {
@@ -176,10 +181,11 @@ class MainActivity : Activity() {
         if (!PadTabs.allowed(destination, mode())) return
         spokenActions.close()
         recomputeNavigation()
+        // Only a real surface change clears the page menu: re-selecting the tab on screen does not reload its page, so a
+        // menu the page reports open stays open (HOLOC-95 FQ5-RESELECT; the page's report, not this flag, is the truth).
+        if (destination != tab) pageMenu = false
         tab = destination
         privacyReadToken++
-        pageMenu = false
-        pageMenuReported = false
         pageTextFocus = false
         showingPad = destination != PadTab.DIAGNOSTICS
         syncWheel()
@@ -562,8 +568,18 @@ class MainActivity : Activity() {
         packageManager.getInstallSourceInfo(packageName).installingPackageName ?: "none"
     } catch (e: Exception) { "unknown" }
 
+    /**
+     * Anything derived from "the page reports its menu" (the idle-Wingman Cancel hand-back) is recomputed the moment the report is
+     * dropped, not at the next consumed key: a tab change, reload or retry that ends the reporting page must not leave a stale
+     * [DriveControls.cancelIdle] behind (HOLOC-95 R4-MENU-REPORT-NO-RECOMPUTE, R4-MENU-REPORT-TAB-LEAK).
+     */
+    private fun bindPadMenuReport() { pad.onMenuReportChanged = { recomputeNavigation() } }
+
     /** Foreground activity input survives switching surfaces and disabling the optional media route. */
     private fun recomputeNavigation() {
+        // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves (performInput
+        // ends it on Cancel with the menu closed, and the menu's Cancel clears it with the menu open), so a mapped Cancel must
+        // reach it instead of being handed back to the radio.
         val flow = spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
@@ -706,6 +722,11 @@ class MainActivity : Activity() {
                 if (pad.recordingLive()) { sayAction("Microphone busy. Stop or cancel first."); return }
                 openActions(); return
             }
+            // Key inspection promises "Cancel leaves": with the spoken menu closed Cancel ends the inspection itself (R4-INSPECT-RATIONALE),
+            // except while a note is being recorded, where Cancel is the page's to cancel it. With the menu open Cancel closes both below.
+            if (inspectingKeys && action == DriveAction.CANCEL && !spokenActions.open && !pad.recordingLive()) {
+                inspectingKeys = false; recomputeNavigation(); sayAction("Key inspection off."); return
+            }
             if (inspectingKeys && action != DriveAction.CANCEL) return
             if (spokenActions.open) {
                 when (action) {
@@ -736,6 +757,20 @@ class MainActivity : Activity() {
     private fun hostUxForPermission() = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) hostUx else HostUx.PARKED
 
     private fun sayAction(text: String) = say(text, readback = false)
+
+    /**
+     * The SR-3 repair notice is kept until it has actually been played to its end, not merely offered: leaving the screen drops
+     * queued cues, and a slow TTS start drops one that waited too long, so an unheard notice is said again on the next resume
+     * (HOLOC-95 NIT-REPAIR-NOTICE). It is a readback: its end must be confirmed, so a TTS engine that never became ready,
+     * a refused audio focus or a lost end never count as heard.
+     */
+    private fun speakRepairNotice() {
+        val notice = mappingRepairNotice ?: return
+        voice.cue("mapping-repair:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(notice),
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = true, replaceCurrentGroup = true, readback = true) {
+            if (mappingRepairNotice == notice) mappingRepairNotice = null
+        }
+    }
 
     /** Content the driver relies on hearing whole (host text, bindings, results): a lost end is "Readback incomplete" (HOLOC-95 F1). */
     private fun sayReadback(text: String) = say(text, readback = true)
@@ -884,7 +919,7 @@ class MainActivity : Activity() {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
-            pageMenuReported = true
+            pad.pageReportedMenu()
             controls.onPadEvent("navigation")
             recomputeNavigation()
             syncWheel()
@@ -955,6 +990,12 @@ class MainActivity : Activity() {
         settings.resetMapping()
         controls.mapping = KeyMapping.DEFAULT
         recomputeNavigation()
+    }
+
+    /** The parked Reset button: the same removal as the spoken route, never a saved snapshot of today's defaults (HOLOC-95 QR3-PARKED). */
+    private fun resetMappingFromScreen(): String {
+        resetMapping()
+        return "Mapping reset"
     }
 
     private fun confirmLearn() {
@@ -1031,9 +1072,9 @@ class MainActivity : Activity() {
             report(if (parsed.errors.isEmpty()) "Mapping saved" else "Mapping saved; skipped: ${parsed.errors.joinToString("; ")}")
         })
         addView(btn("Reset mapping to defaults") {
-            if (!applyMapping(KeyMapping.DEFAULT)) return@btn
+            val message = resetMappingFromScreen()
             render()
-            report("Mapping reset")
+            report(message)
         })
         addView(btn("Upload key log now") {
             inspector.upload { result -> report(result) }
@@ -1064,11 +1105,7 @@ class MainActivity : Activity() {
         syncWheel()
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
-        mappingRepairNotice?.let { notice ->
-            mappingRepairNotice = null
-            sayAction(notice)
-        }
-
+        speakRepairNotice()
     }
 
     override fun onPause() {
