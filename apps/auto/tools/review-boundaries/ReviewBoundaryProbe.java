@@ -103,7 +103,9 @@ public class ReviewBoundaryProbe {
     v.play(u);check(engine.spoken.size()==1,"first part not played");
     // The cut is proportional to the first part (HOLOC-95 N2): one millisecond before it the engine is still left to finish.
     long budget=SpeechTail.INSTANCE.speechMaxMs(((SpeechPart.Say)parts.get(0)).getText().length(),SpeechTail.SPEECH_CAP_MS);
-    android.os.SystemClock.now=1000+budget-1;handler.delayed.get(0).run();check(!engine.stopped,"cut before its proportional budget: "+budget);
+    check(((SpeechPart.Say)parts.get(0)).getText().length()>100,"probe chunk too short to prove the flat 10 s cut");
+    android.os.SystemClock.now=11500;handler.delayed.get(0).run();check(!engine.stopped,"a long readback chunk was cut at the old flat 10 s (N2)");
+    android.os.SystemClock.now=1000+budget-1;handler.delayed.get(handler.delayed.size()-1).run();check(!engine.stopped,"cut before its proportional budget: "+budget);
     android.os.SystemClock.now=1000+budget;handler.delayed.get(handler.delayed.size()-1).run();
     check(engine.stopped,"hard watchdog did not stop slow engine");check(engine.spoken.size()==1,"advanced over unconfirmed remainder");
     if(privateReadback)check(phases.equals(List.of("incomplete")),"unsupported completion: "+phases);

@@ -18,8 +18,10 @@ async function pendingStart() {
   return r
 }
 
+const only = process.env.HOLOC95_ONLY // run one group (used to prove each fails on the pre-fix build)
+const on = name => !only || only === name
 try {
-  {
+  if (on('sr2')) {
     // SR-2: the 20 s start watchdog must not cancel the attempt while the permission dialog is the driver's to answer.
     const { page, context } = await pendingStart()
     await page.evaluate(() => window.__hnCapturePermission(window.__attempt, 'pending'))
@@ -31,7 +33,7 @@ try {
     assert.equal(await cancels(page), 0, 'a late answer was followed by a cancel')
     await context.close()
   }
-  {
+  if (on('sr2')) {
     // Bounded: the page does not wait on a dialog for ever. The host ends a real attempt itself; this is the safety net.
     const { page, context } = await pendingStart()
     await page.evaluate(() => window.__hnCapturePermission(window.__attempt, 'pending'))
@@ -41,7 +43,7 @@ try {
     assert.equal(await cancels(page), 1, 'a dialog that never answers must still release the attempt at the ceiling')
     await context.close()
   }
-  {
+  if (on('sr2')) {
     // Unchanged: no pending signal (a host that never answered) still times out at 20 s; a stale attempt id extends nothing.
     for (const stale of [false, true]) {
       const { page, context } = await pendingStart()
@@ -53,9 +55,9 @@ try {
       await context.close()
     }
   }
-  console.log('PASS SR-2 page start watchdog: pending permission suspends it to a bounded ceiling; no signal or a stale attempt keeps 20 s')
+  if (on('sr2')) console.log('PASS SR-2 page start watchdog: pending permission suspends it to a bounded ceiling; no signal or a stale attempt keeps 20 s')
 
-  {
+  if (on('fq3')) {
     // F-Q3: one owner speaks a capture state. The host says it natively and tells the page; the page stays quiet for that
     // exact message, and still speaks it when told the host did not (or when an older host says nothing).
     const { page, context } = await rig('wingman', 'driving')
@@ -75,7 +77,7 @@ try {
     console.log('PASS F-Q3 Wingman capture state: spoken by one owner (host-told skip, host-silent or older-host speak)')
   }
 
-  {
+  if (on('fq5')) {
     // F-Q5: the Wingman page reports whether anything is open, so the host can hand a mapped Cancel back to the radio.
     const { page, context } = await rig('wingman', 'driving')
     await page.waitForFunction(() => window.__calls.some(c => c.path?.endsWith('/projects')))
