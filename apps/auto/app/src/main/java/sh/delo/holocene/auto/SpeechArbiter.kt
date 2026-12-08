@@ -77,6 +77,7 @@ data class Utterance(
     val note: String? = null,
     /** Absolute UTC source/projection deadline; mandatory for summaries, unused for replies. */
     val expiresAt: Long? = null,
+    val privateReadback: Boolean = false,
 )
 
 data class SpeechDecision(
@@ -202,6 +203,32 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
     /** A heard echo cut by a transient loss is waiting for the focus to come back ([focusReturned]). */
     val waitingForFocus: Boolean get() = queue.any { it.awaitFocus }
 
+    var privateAllowed: () -> Boolean = { false }
+
+    /** A hold cuts private speech and keeps the whole readback for the same explicit request after release. */
+    fun privacyChanged() {
+        val c = current
+        if (c != null && c.privateReadback && !privateAllowed()) {
+            current = null
+            log("halt", c, "privacy_hold")
+            out.halt(c, "privacy_hold")
+            queue.add(0, Entry(c, now(), replay = true))
+        }
+        pump()
+    }
+
+    /** Deliberate navigation replaces only ordinary UI in its own group, never reply/private/arming safety. */
+    fun offerReplacingCue(u: Utterance): Boolean {
+        val c = current
+        if (mic == Mic.IDLE && u.kind == SpeechKind.CUE && !u.privateReadback && u.group != null &&
+            c?.kind == SpeechKind.CUE && !c.privateReadback && c.group == u.group) {
+            current = null
+            log("halt", c, "navigation_replaced")
+            out.halt(c, "navigation_replaced")
+        }
+        return offer(u) // normal tail-drain, mic rules, queued replacement and admission remain authoritative
+    }
+
     /** Offer an utterance. Returns true if it was queued or started, false if dropped. */
     fun offer(u: Utterance): Boolean {
         if (u.kind == SpeechKind.ARMING) return drop(u, "use_arm")
@@ -289,6 +316,7 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
 
     /** A chunked reply that has waited longer than [CHUNK_WAIT_MS] for its next chunk is given up (and the queue moves on). */
     fun tick() {
+        privacyChanged()
         val c = current
         if (c == null) {
             if (pendingPrompt != null) startPrompt() else pump()
@@ -567,8 +595,9 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
         // A sound that was just cut off is still coming out of the speakers: nothing starts over its tail.
         val left = drainLeft()
         if (left > 0) { out.wakeAfter(left); return }
-        val ready = queue.withIndex().filter { !it.value.awaitFocus && it.value.notBefore <= t }
+        val ready = queue.withIndex().filter { !it.value.awaitFocus && it.value.notBefore <= t && (!it.value.u.privateReadback || privateAllowed()) }
         // A cut echo waits for the focus to come back, not for a time: only its window closing wakes the queue for it.
+        if (ready.isEmpty() && queue.all { it.u.privateReadback && !privateAllowed() }) return
         if (ready.isEmpty()) { out.wakeAfter(maxOf(1L, queue.minOf { if (it.awaitFocus) it.at + it.maxWaitMs + 1 else it.notBefore } - t)); return }
         // The note just recorded is answered first (oldest ack first: the STOP tone + ack, then the SENT tone).
         val next = ready.firstOrNull { it.value.noteAck }

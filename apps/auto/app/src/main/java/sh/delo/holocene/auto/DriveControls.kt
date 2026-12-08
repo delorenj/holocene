@@ -76,6 +76,37 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
     private val long = longMap.toSortedMap()
 
     fun short(code: Int): DriveAction? = short[code]
+    /** Escape uses only an already mapped selection key. Prefer Previous; otherwise use Next.
+     * Explicit long bindings remain on release; with no explicit MENU, an extended hold opens navigation.
+     * Removing an entry really unmaps that key; updates with no reachable escape are refused by the host.
+     */
+    private fun escapeKeys(): Set<Int> {
+        val previous = short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_PREV }.keys
+        return previous.ifEmpty { short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_NEXT }.keys }
+    }
+    fun navigationHold(code: Int): Boolean = code in escapeKeys()
+    // A Next-only custom map keeps its original immediate short press. The two-second escape
+    // may follow that one selection; it never suppresses/steals an explicit long binding.
+    fun immediateEscape(code: Int): Boolean = navigationHold(code) && short[code] == DriveAction.SELECT_NEXT && long[code] == null
+    fun hold(code: Int): DriveAction? = long[code] ?: if (navigationHold(code) && !immediateEscape(code)) DriveAction.MENU else null
+    fun escapeHold(code: Int): Boolean = navigationHold(code) && long[code] != null && !explicitMenu()
+    private fun explicitMenu(): Boolean = short.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU } ||
+        long.any { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }
+    fun navigationReachable(): Boolean = explicitMenu() || escapeKeys().isNotEmpty()
+    fun navigationGuidance(): String {
+        // Wheel-first: Honda intercepts F2. Prefer the already delivered Previous escape if present.
+        escapeKeys().sortedBy { when (it) { Keys.MEDIA_PREVIOUS -> 0; Keys.NAVIGATE_PREVIOUS -> 1; else -> 2 } }.firstOrNull { short[it] == DriveAction.SELECT_PREV && (hold(it) == DriveAction.MENU || escapeHold(it)) }?.let { code ->
+            return "Hold ${Keys.name(code)}${if (escapeHold(code)) " for two seconds" else ""} to open navigation."
+        }
+        short.entries.firstOrNull { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }?.let {
+            return "Press ${Keys.name(it.key)}${if (it.key == Keys.F2) " if delivered by the host" else ""} to open navigation."
+        }
+        long.entries.firstOrNull { it.key !in Keys.PROTECTED && it.value == DriveAction.MENU }?.let {
+            return "Hold ${Keys.name(it.key)} to open navigation."
+        }
+        val code = escapeKeys().firstOrNull() ?: return "No mapped navigation route. Restore defaults from Diagnostics."
+        return "Hold ${Keys.name(code)}${if (long[code] != null || immediateEscape(code)) " for two seconds" else ""} to open navigation."
+    }
     fun long(code: Int): DriveAction? = long[code]
     val shortEntries: Map<Int, DriveAction> get() = short
     val longEntries: Map<Int, DriveAction> get() = long
@@ -207,6 +238,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     private class Press(val downAt: Long) {
         var done = false
+        var escapeDone = false
     }
 
     private val pressed = HashMap<Int, Press>()
@@ -237,11 +269,23 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     fun onKeyDown(code: Int, repeat: Int, now: Long): DriveResult {
         if (!active || code in Keys.PROTECTED) return DriveResult.PASS
         val short = mapping.short(code)
-        val long = mapping.long(code)
+        val long = mapping.hold(code)
         if (short == null && long == null) return DriveResult.PASS
+        if (repeat == 0 && mapping.navigationHold(code) && (short == DriveAction.SELECT_PREV || mapping.long(code) == null) && locked(now)) {
+            pressed[code] = Press(now).also { it.done = true }
+            return fire(short!!, now)
+        }
         if (repeat > 0) {
             val p = pressed[code] ?: return DriveResult.PASS // a repeat of a key we never took: not ours
-            if (long != null && !p.done && now - p.downAt >= LONG_MS) {
+            if (mapping.immediateEscape(code) && !p.escapeDone && now - p.downAt >= NAVIGATION_ESCAPE_MS) {
+                p.escapeDone = true
+                return fire(DriveAction.MENU, now)
+            }
+            if (mapping.escapeHold(code) && !p.done && now - p.downAt >= NAVIGATION_ESCAPE_MS) {
+                p.done = true
+                return fire(DriveAction.MENU, now)
+            }
+            if (long != null && !mapping.escapeHold(code) && !p.done && now - p.downAt >= LONG_MS) {
                 p.done = true
                 return fire(long, now)
             }
@@ -258,12 +302,14 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     fun onKeyUp(code: Int, now: Long): DriveResult {
         val p = pressed.remove(code) ?: return DriveResult.PASS
+        if (mapping.immediateEscape(code) && !p.escapeDone && now - p.downAt >= NAVIGATION_ESCAPE_MS) return fire(DriveAction.MENU, now)
         if (p.done) return DriveResult.SWALLOW
-        val long = mapping.long(code)
+        val long = mapping.hold(code)
         // No repeat ever arrived, so only arrival time says "held". That clock includes head-unit lag (a tap whose UP
         // showed up 700 ms late was read as a hold and toggled the mic), so a release-only hold needs a long margin;
         // a real hold produces repeat events and fires from onKeyDown at LONG_MS.
-        val action = if (long != null && now - p.downAt >= LONG_UP_ONLY_MS) long else mapping.short(code)
+        val action = if (mapping.escapeHold(code) && now - p.downAt >= NAVIGATION_ESCAPE_MS) DriveAction.MENU
+            else if (long != null && now - p.downAt >= LONG_UP_ONLY_MS) long else mapping.short(code)
         return if (action == null) DriveResult.SWALLOW else fire(action, now)
     }
 
@@ -310,6 +356,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     }
 
     companion object {
+        const val NAVIGATION_ESCAPE_MS = 2000L
         const val LONG_MS = 600L
         const val LONG_UP_ONLY_MS = 1100L
         const val SELECT_DEBOUNCE_MS = 150L
@@ -341,6 +388,14 @@ object DriveSpeech {
         // Stop is not successful delivery; silence/refusal can still be the outcome.
         "stopped" -> "Recording stopped. Checking audio before sending."
         "ready" -> "Microphone granted. Ready; explicitly retry recording."
+        "sound" -> when (e.reason) {
+            "native_ready" -> "Native reply sound is ready. Browser audio unlock is not required."
+            "unlocked" -> "Reply sound unlocked."
+            "already_ready" -> "Reply sound is already ready."
+            "held" -> "Reply sound is held during a call. Retry after the call."
+            "busy" -> "Reply sound is busy. Retry after recording or playback finishes."
+            else -> "Reply sound is still locked. Use Enable reply sound and confirm again."
+        }
         "failed" -> if (e.reason.startsWith("permission")) "Microphone not granted. Use the microphone access action and retry. Nothing recorded." else "Microphone unavailable. Nothing recorded."
         "refused" -> when (e.reason) {
             "recording" -> "Recording. Stop first."

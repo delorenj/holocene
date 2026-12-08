@@ -40,10 +40,10 @@ class NativeRecorder(private val context: Context) {
     val active: Boolean get() = rec != null
 
     /** Fired when MediaRecorder ends the note by itself (max duration); the caller should [stop] and deliver it. */
-    var onAutoStopped: (() -> Unit)? = null
+    var onAutoStopped: ((String) -> Unit)? = null
 
     /** Returns null on success, else a short error name. */
-    fun start(): String? {
+    fun start(attempt: String): String? {
         cancel()
         lastSummary = null
         var f: File? = null
@@ -52,7 +52,8 @@ class NativeRecorder(private val context: Context) {
             f = File.createTempFile("pad-", ".ogg", context.cacheDir)
             r = MediaRecorder(context)
             r.setOnInfoListener { _, what, _ ->
-                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) onAutoStopped?.invoke()
+                // Capture both identities: a delayed event from a released recorder is never B's limit.
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED && rec === r) onAutoStopped?.invoke(attempt)
             }
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
             r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
@@ -101,7 +102,15 @@ class NativeRecorder(private val context: Context) {
     }
 
     fun cancel() {
-        stop()
+        val r = rec
+        rec = null
+        handler.removeCallbacks(sampler)
+        stats = null
+        lastSummary = null
+        try { r?.stop() } catch (_: RuntimeException) { /* discard does not need a finalized container */ }
+        try { r?.release() } catch (_: RuntimeException) { }
+        file?.delete()
+        file = null
     }
 
     companion object { private const val TAG = "HoloceneNativeRec" }

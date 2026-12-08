@@ -33,7 +33,9 @@ class DriveFeedback(context: Context) {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var failed = false
-    private val queued = ArrayList<Triple<String, Boolean, (Boolean) -> Unit>>()
+    private data class PendingSay(val text: String, val ownFocus: Boolean, val then: (Boolean) -> Unit, val strict: Boolean)
+    private val queued = ArrayList<PendingSay>()
+    private val strictCallbacks = HashSet<String>()
     private val callbacks = HashMap<String, (Boolean) -> Unit>()
     private var focus: AudioFocusRequest? = null
     /** Phrases spoken under the caller's own focus (ownFocus = false): their end gives nothing back. */
@@ -77,9 +79,9 @@ class DriveFeedback(context: Context) {
                     // QUEUE_FLUSH drops the phrase being spoken: without this its continuation (the "Recording for X" ->
                     // beep -> open the mic chain) waited for the 4 s SPEECH_MAX_MS fallback, so a second wheel press while
                     // arming delayed the mic by ~3 s and clipped the first words of the note.
-                    override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { finished(utteranceId) } }
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { finished(utteranceId, false) } }
                     @Deprecated("Required by UtteranceProgressListener")
-                    override fun onError(utteranceId: String?) { main.post { finished(utteranceId) } }
+                    override fun onError(utteranceId: String?) { main.post { finished(utteranceId, false) } }
                 })
                 ready = true
                 drain()
@@ -91,17 +93,17 @@ class DriveFeedback(context: Context) {
      * Speak [text] now (drops what is being said); [then] runs when it finished or could not be spoken: `false` when the
      * audio focus was refused and nothing was said.
      */
-    fun say(text: String, ownFocus: Boolean = true, then: (Boolean) -> Unit = {}) {
+    fun say(text: String, ownFocus: Boolean = true, then: (Boolean) -> Unit = {}, strict: Boolean = false) {
         Log.i(TAG, "say \"$text\"") // the only record of what the car was told; no TTS engine logs the words
         prepare()
-        if (failed) { then(true); return }
-        if (!ready) { queued += Triple(text, ownFocus, then); guard(then); return }
-        speakNow(text, ownFocus, then)
+        if (failed) { then(!strict); return }
+        if (!ready) { queued += PendingSay(text, ownFocus, then, strict); guard(then, strict); return }
+        speakNow(text, ownFocus, then, strict)
     }
 
-    private fun speakNow(text: String, ownFocus: Boolean, then: (Boolean) -> Unit) {
+    private fun speakNow(text: String, ownFocus: Boolean, then: (Boolean) -> Unit, strict: Boolean) {
         val t = tts
-        if (t == null) { then(true); return }
+        if (t == null) { then(!strict); return }
         if (ownFocus && !requestFocus()) {
             Log.w(TAG, "focus refused; not saying \"$text\"")
             then(false)
@@ -109,9 +111,10 @@ class DriveFeedback(context: Context) {
         }
         val id = "wheel-${++seq}"
         callbacks[id] = then
+        if (strict) strictCallbacks += id
         if (!ownFocus) unfocused += id
         if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
-            finished(id)
+            finished(id, false)
             return
         }
         // A silent engine must never hold the recording start hostage, and one still talking must never have the next
@@ -124,13 +127,14 @@ class DriveFeedback(context: Context) {
                 val speaking = try { t.isSpeaking } catch (e: RuntimeException) { false }
                 when (SpeechTail.speechGuard(elapsed, speaking)) {
                     SpeechTail.Guard.WAIT -> main.postDelayed(this, SpeechTail.SPEECH_RECHECK_MS)
-                    SpeechTail.Guard.DONE -> { Log.w(TAG, "no end reported after $elapsed ms, engine idle; going on"); finished(id) }
+                    SpeechTail.Guard.DONE -> { Log.w(TAG, "no end reported after $elapsed ms, engine idle; going on"); finished(id, !strict) }
                     SpeechTail.Guard.CUT -> {
                         Log.w(TAG, "still speaking after $elapsed ms; cut")
                         val cb = callbacks.remove(id)
+                        strictCallbacks.remove(id)
                         t.stop()
                         if (!unfocused.remove(id)) releaseFocus()
-                        cb?.invoke(true)
+                        cb?.invoke(!strict)
                     }
                 }
             }
@@ -138,24 +142,25 @@ class DriveFeedback(context: Context) {
         main.postDelayed(guard, SpeechTail.SPEECH_CHECK_MS)
     }
 
-    private fun guard(then: (Boolean) -> Unit) {
+    private fun guard(then: (Boolean) -> Unit, strict: Boolean) {
         // If TTS never becomes ready, run the continuation anyway.
         main.postDelayed({
-            val i = queued.indexOfFirst { it.third === then }
-            if (i >= 0) { queued.removeAt(i); then(true) }
+            val i = queued.indexOfFirst { it.then === then }
+            if (i >= 0) { queued.removeAt(i); then(!strict) }
         }, INIT_MAX_MS)
     }
 
     private fun drain() {
         val pending = ArrayList(queued)
         queued.clear()
-        for ((text, own, then) in pending) if (ready) speakNow(text, own, then) else then(true)
+        for ((text, own, then, strict) in pending) if (ready) speakNow(text, own, then, strict) else then(!strict)
     }
 
-    private fun finished(id: String?) {
+    private fun finished(id: String?, success: Boolean = true) {
         val cb = callbacks.remove(id ?: return) ?: return
+        val strict = strictCallbacks.remove(id)
         if (!unfocused.remove(id)) releaseFocus()
-        cb(true)
+        cb(success || !strict)
     }
 
     /** Play an earcon; [then] runs after it ends (its last frame reported presented; see SpeechTail): `false` = focus refused. */
@@ -269,6 +274,7 @@ class DriveFeedback(context: Context) {
     fun stop() {
         queued.clear()
         callbacks.clear()
+        strictCallbacks.clear()
         unfocused.clear()
         tts?.stop()
         track?.let { try { it.release() } catch (_: RuntimeException) {} }

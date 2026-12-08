@@ -143,7 +143,7 @@ class DriveControlsTest {
         assertNull(r.action)
         c.onKeyUp(Keys.DPAD_LEFT, 1040)
         c.onPadEvent("stopped")
-        assertEquals(DriveAction.SELECT_PREV, c.onKeyDown(Keys.DPAD_LEFT, 0, 2000).action)
+        assertEquals(DriveAction.SELECT_PREV, c.onCommand(Keys.DPAD_LEFT, 2000).action)
     }
 
     @Test fun selectionIsLockedWhileTheMicIsArming() {

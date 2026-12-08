@@ -73,3 +73,13 @@ export function commandKey(e: KeyboardEvent): string | null {
   if (e.target instanceof HTMLElement && e.target.closest('input,textarea,[contenteditable=true]')) return null
   return ({ ArrowRight: 'select_next', ArrowLeft: 'select_prev', Enter: 'toggle_record', Escape: 'cancel', F2: 'menu' } as Record<string, string>)[e.key] ?? null
 }
+
+/** Public UI outcomes only: never a claim that a physical native speaker was heard. */
+export const SOUND_STATUS = {
+  native_ready: 'Native reply sound is ready. Browser audio unlock is not required.',
+  unlocked: 'Reply sound unlocked.',
+  already_ready: 'Reply sound is already ready.',
+  held: 'Reply sound is held during a call. Retry after the call.',
+  busy: 'Reply sound is busy. Retry after recording or playback finishes.',
+  locked: 'Reply sound is still locked. Use Enable reply sound and confirm again.',
+} as const

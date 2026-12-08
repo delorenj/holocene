@@ -24,6 +24,8 @@ async function fixture(scenario = 'active', prefs) {
   page.on('pageerror', e => errors.push(e.message))
   await page.route('**/*', route => {
     const u = new URL(route.request().url())
+    if (u.pathname === '/upload/operator') return route.fulfill({ contentType: 'application/json', body: '{"on_call":false,"gate":true}' })
+    if (u.pathname === '/upload/events') return route.fulfill({ status: 503, body: '{}' })
     if (u.origin !== base || u.pathname.startsWith('/api/')) { forbidden.push(u.pathname); return route.fulfill({ status: 401, body: '{}' }) }
     return route.continue()
   })

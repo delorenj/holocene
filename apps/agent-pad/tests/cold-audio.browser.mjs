@@ -73,4 +73,60 @@ try {
     await context.close()
     console.log(`PASS cold ${native ? 'native-bridge fixture' : 'real browser autoplay'} driving reply: ${native ? 'no HTML audio unlock needed' : 'allowed keyboard input unlocks actual HTML audio playback'}, started/ended receipts; speakers/Honda UNPROVEN`)
   }
+  for (const scenario of ['success', 'failure', 'held', 'busy']) {
+    const context = await browser.newContext(), page = await context.newPage(), errors = []
+    page.on('pageerror', e => errors.push(e.message)); page.setDefaultTimeout(6000)
+    await page.route('**/*', route => {
+      const u = new URL(route.request().url())
+      if (u.pathname === '/roster/roster.json') return route.fulfill({ contentType:'application/json', body:JSON.stringify({ agents:[{id:'alpha',name:'Alpha',color:'#4f8cff'}] }) })
+      if (u.pathname === '/upload/operator') return route.fulfill({ contentType:'application/json', body:JSON.stringify({on_call:scenario === 'held',gate:true}) })
+      if (u.pathname.startsWith('/upload') || u.pathname.startsWith('/api')) return route.fulfill({ status:503, body:'{}' })
+      if (u.origin !== base) return route.fulfill({contentType:'application/xml',body:'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>'})
+      return route.continue()
+    })
+    await page.addInitScript(() => {
+      window.__spoken=[];window.__audioMode='deny';window.__playReceipts=0;window.__playAttempts=0
+      window.speechSynthesis.speak = u => window.__spoken.push(u.text);window.speechSynthesis.cancel = () => {}
+      const play=HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play=function(){
+        window.__playAttempts++
+        if(window.__audioMode==='deny')return Promise.reject(new DOMException('fixture autoplay denial','NotAllowedError'))
+        const receipt=play.call(this).then(()=>{window.__playReceipts++})
+        if(window.__audioMode==='defer')return new Promise((resolve,reject)=>{window.__releasePlay=()=>receipt.then(resolve,reject)})
+        return receipt
+      }
+    })
+    await page.goto(base+'/?driving=1');await page.waitForSelector('.tile');await page.waitForTimeout(80)
+    assert.deepEqual(await page.evaluate(()=>window.__spoken),[],'mount/automatic audio attempts stay silent')
+    await page.evaluate(()=>window.__hnControl({action:'menu',via:'fixture'}))
+    for(let i=0;i<15;i++){
+      if(await page.evaluate(()=>window.__spoken.at(-1)==='Enable reply sound'))break
+      await page.evaluate(()=>window.__hnControl({action:'select_next',via:'fixture'}));await page.waitForTimeout(25)
+    }
+    assert.equal(await page.evaluate(()=>window.__spoken.at(-1)),'Enable reply sound')
+    await page.evaluate(scenario=>{window.__audioMode=scenario==='success'?'real':scenario==='busy'?'defer':'deny'},scenario)
+    const attempts=await page.evaluate(()=>window.__playAttempts)
+    await page.keyboard.press('Enter') // genuine user activation; only this explicit action announces its outcome
+    if(scenario==='success'){
+      await page.waitForFunction(()=>window.__spoken.includes('Reply sound unlocked.'))
+      assert.ok(await page.evaluate(()=>window.__playReceipts>0),'success must follow a real Chromium HTMLMediaElement.play receipt')
+      const receipts=await page.evaluate(()=>window.__playReceipts)
+      await page.keyboard.press('Enter');assert.equal(await page.evaluate(()=>window.__spoken.at(-1)),'Reply sound is already ready.')
+      assert.equal(await page.evaluate(()=>window.__playReceipts),receipts,'already-ready does not play another unlock clip')
+    }else if(scenario==='busy'){
+      await page.waitForFunction(()=>typeof window.__releasePlay==='function')
+      assert.equal(await page.evaluate(()=>window.__spoken.includes('Reply sound unlocked.')),false,'no success before awaited play promise')
+      await page.keyboard.press('Enter');assert.match(await page.evaluate(()=>window.__spoken.at(-1)),/Reply sound is busy/)
+      await page.evaluate(()=>window.__releasePlay());await page.waitForFunction(()=>window.__spoken.includes('Reply sound unlocked.'))
+    }else if(scenario==='held'){
+      assert.match(await page.evaluate(()=>window.__spoken.at(-1)),/Reply sound is held during a call/)
+      assert.equal(await page.evaluate(()=>window.__playAttempts),attempts,'held explicit action never tries playback')
+    }else{
+      await page.waitForFunction(()=>window.__spoken.some(x=>x.startsWith('Reply sound is still locked.')))
+      assert.equal(await page.evaluate(()=>window.__playReceipts),0)
+    }
+    assert.deepEqual(errors,[]);await context.close()
+    console.log(`PASS explicit browser reply-sound ${scenario}: truthful outcome, real play receipt before success, silent automatic attempts; physical speaker outcome UNPROVEN`)
+  }
+
 } finally { await browser.close(); await new Promise(done => server.close(done)) }

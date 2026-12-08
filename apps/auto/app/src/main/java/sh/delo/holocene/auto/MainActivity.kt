@@ -67,7 +67,7 @@ class MainActivity : Activity() {
     private var lastWheelAt = 0L
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
-    private var askedMic = false
+    private val microphoneConsent = MicrophoneConsent()
     private val spokenActions = SpokenActions()
     private var learnHold = false
     private var pendingLearn: Pair<Int, DriveAction>? = null
@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private var diagnosticStartToken = 0
     private var diagnosticAckId: String? = null
     private var privacyReadToken = 0
+    private var actionSpeechSeq = 0L
     private var inspectorLog: TextView? = null
     private var inspectorInfo: TextView? = null
     private var recognizer: SpeechRecognizer? = null
@@ -101,7 +102,7 @@ class MainActivity : Activity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val devUrl = AgentPadPolicy.devPadUrlOrNull(intent.getStringExtra(EXTRA_PAD_URL), debuggable)
         voice = SpeechHost(this)
-        pad = AgentPadHost(this, content, devUrl, voice)
+        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
         controls.mapping = settings.mapping
         inspector = KeyInspector(this).also {
@@ -168,7 +169,7 @@ class MainActivity : Activity() {
         }
         if (!PadTabs.allowed(destination, mode())) return
         spokenActions.close()
-        controls.navigating = false
+        recomputeNavigation()
         tab = destination
         privacyReadToken++
         pageMenu = false
@@ -240,10 +241,10 @@ class MainActivity : Activity() {
         Log.i(TAG, "event=$event t=${SystemClock.elapsedRealtime()} gen=${session.generation} $detail".trim())
     }
 
-    private fun report(message: String) {
+    private fun report(message: String, driverMessage: String = message) {
         Log.i(TAG, message)
         status.text = if (mode() == PadMode.DRIVING && hostUx.noText) "" else if (hostUx.maxLabel > 0) message.take(hostUx.maxLabel) else message
-        if (!showingPad && mode() == PadMode.DRIVING) sayAction(message)
+        if (!showingPad && mode() == PadMode.DRIVING) sayAction(driverMessage)
     }
 
     @Suppress("DEPRECATION") // The int-flags overload also works on the Honda's Android 12L.
@@ -325,23 +326,26 @@ class MainActivity : Activity() {
                 applyMode()
                 refreshPad()
             },
-            onStatus = { message -> if (::status.isInitialized) report(message) },
+            onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
             onUx = { ux -> hostUx = ux },
         )
         carHost = host
         host.connect(this, main)
     }
 
-    private fun hasMicPermission(): Boolean {
-        return when (MicrophoneAccess.step(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, hostUxForPermission())) {
-            MicrophoneAccess.Step.RECORD -> true
-            MicrophoneAccess.Step.REQUEST -> {
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_PREGRANT_MIC)
-                sayAction("Microphone permission requested. Grant consent, then explicitly retry.")
-                false
-            }
-            MicrophoneAccess.Step.BLOCKED_NO_SETUP -> { sayAction(MicrophoneAccess.BLOCKED); false }
+    private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
+
+    /** Called only by a deliberate menu/probe/access action, never by resume. */
+    private fun hasMicPermission(): Boolean = when (microphoneConsent.request(REQUEST_PREGRANT_MIC, "diagnostics",
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, hostUxForPermission().noSetup)) {
+        MicrophoneConsent.Step.READY -> true
+        MicrophoneConsent.Step.REQUEST -> {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_PREGRANT_MIC)
+            sayAction("Microphone permission requested. Grant consent, then explicitly retry.")
+            false
         }
+        MicrophoneConsent.Step.PENDING -> { sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes."); false }
+        MicrophoneConsent.Step.BLOCKED -> { sayAction(MicrophoneAccess.BLOCKED); false }
     }
 
     private fun requestFocus(gain: Int, usage: Int, content: Int, stopsOnLoss: Boolean): Boolean {
@@ -552,13 +556,17 @@ class MainActivity : Activity() {
     } catch (e: Exception) { "unknown" }
 
     /** Foreground activity input survives switching surfaces and disabling the optional media route. */
+    private fun recomputeNavigation() {
+        controls.navigating = spokenActions.open || pageMenu || tab == PadTab.WINGMAN || learning != null || pendingLearn != null
+    }
+
     private fun syncWheel() {
         if (!::settings.isInitialized) return
         // The activity route is always available, even after MediaSession has been switched off.
         val on = DriveRoutes.activity(resumed)
         if (controls.active != on) controls.reset()
         controls.active = on
-        controls.navigating = spokenActions.open || pageMenu || tab == PadTab.WINGMAN || learning != null
+        recomputeNavigation()
         // The MediaSession is the price of getting media keys on a car that routes them there: held only in front.
         val wantSession = DriveRoutes.media(resumed, settings.wheelControl, CarHost.isCarHostAvailable(this))
         if (wantSession) {
@@ -589,7 +597,7 @@ class MainActivity : Activity() {
         if (typing) return super.dispatchKeyEvent(e)
         inspectKey(e.keyCode, e.action, "activity")
         if (learning != null && e.keyCode == Keys.ESCAPE) {
-            if (e.action == KeyEvent.ACTION_DOWN) { learning = null; controls.navigating = false; sayAction("Learning cancelled. Mapping unchanged.") }
+            if (e.action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
             return true
         }
         val target = learning
@@ -639,7 +647,7 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         inspectKey(code, action, "MediaSession")
         if (learning != null && code == Keys.ESCAPE) {
-            if (action == KeyEvent.ACTION_DOWN) { learning = null; controls.navigating = false; sayAction("Learning cancelled. Mapping unchanged.") }
+            if (action == KeyEvent.ACTION_DOWN) { learning = null; recomputeNavigation(); sayAction("Learning cancelled. Mapping unchanged.") }
             return true
         }
         val target = learning
@@ -674,6 +682,10 @@ class MainActivity : Activity() {
     }
 
     private fun perform(r: DriveResult) {
+        try { performInput(r) } finally { recomputeNavigation() }
+    }
+
+    private fun performInput(r: DriveResult) {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
@@ -689,7 +701,7 @@ class MainActivity : Activity() {
                 when (action) {
                     DriveAction.SELECT_PREV -> sayAction(spokenActions.move(-1))
                     DriveAction.SELECT_NEXT -> sayAction(spokenActions.move(1))
-                    DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; controls.navigating = false; sayAction("Menu cancelled.") }
+                    DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
                     DriveAction.TOGGLE_RECORD -> executeAction(spokenActions.selected?.id ?: return)
                     else -> Unit
                 }
@@ -709,8 +721,8 @@ class MainActivity : Activity() {
     private fun hostUxForPermission() = if (packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) hostUx else HostUx.PARKED
 
     private fun sayAction(text: String) {
-        voice.cue("action:${SystemClock.elapsedRealtime()}", SpeechKind.CUE, UiReadback.parts(text),
-            SpeechArbiter.CUE_WAIT_MS, group = "actions", deferrable = false)
+        voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true)
     }
 
     private fun readPrivacyPolicy() {
@@ -749,9 +761,9 @@ class MainActivity : Activity() {
     }
 
     private fun enterActions(items: List<SpokenActions.Item>) {
-        controls.onPadEvent("focus_idle")
-        controls.navigating = true
-        sayAction(spokenActions.enter(items) + ". Previous or next to choose, confirm to apply, Cancel to leave.")
+        val label = spokenActions.enter(items)
+        recomputeNavigation()
+        sayAction(label + ". Previous or next to choose, confirm to apply, Cancel to leave.")
     }
 
     private fun openActions() {
@@ -775,6 +787,10 @@ class MainActivity : Activity() {
     }
 
     private fun executeAction(id: String) {
+        try { executeSelectedAction(id) } finally { recomputeNavigation() }
+    }
+
+    private fun executeSelectedAction(id: String) {
         if (id.startsWith("tab:")) {
             val destination = PadTab.valueOf(id.substringAfter(':'))
             showView(destination)
@@ -783,10 +799,9 @@ class MainActivity : Activity() {
         }
         if (id.startsWith("unbind-confirm:")) {
             val parts = id.split(':')
-            controls.mapping = controls.mapping.unbind(parts[1].toInt(), parts[2] == "hold")
-            settings.mapping = controls.mapping
-            spokenActions.close(); controls.navigating = false
-            sayAction("Binding removed. Other bindings unchanged. F2 opens navigation.")
+            if (!applyMapping(controls.mapping.unbind(parts[1].toInt(), parts[2] == "hold"))) return
+            spokenActions.close(); recomputeNavigation()
+            sayAction("Binding removed. Other bindings unchanged. ${controls.mapping.navigationGuidance()}")
             return
         }
         if (id.startsWith("unbind:")) {
@@ -797,18 +812,18 @@ class MainActivity : Activity() {
         if (id.startsWith("learn:")) {
             val parts = id.split(':')
             learning = DriveAction.valueOf(parts[1]); learnHold = parts[2] == "hold"
-            spokenActions.close(); controls.navigating = true
-            sayAction("Press the key to bind ${learning?.name}, ${parts[2]}. Escape cancels. Reserved keys stay with the car. Hold previous returns to navigation after learning.")
+            spokenActions.close(); recomputeNavigation()
+            sayAction("Press the key to bind ${learning?.name}, ${parts[2]}. Escape cancels. Reserved keys stay with the car. ${controls.mapping.navigationGuidance()}")
             return
         }
         when (id) {
             "learn-confirm" -> confirmLearn()
             "learn-cancel" -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
-            "page" -> { spokenActions.close(); controls.navigating = false; pad.control(DriveAction.MENU, "wheel") }
+            "page" -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
             "microphone" -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
-            "reload" -> { spokenActions.close(); controls.navigating = false; if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
+            "reload" -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
             "inspect" -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
-            "recent-keys" -> sayAction(inspector.buffer.recent(6).joinToString(". ").ifBlank { "No keys observed." })
+            "recent-keys" -> sayAction(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
             "capabilities" -> {
                 val roles = getSystemService(RoleManager::class.java)
                 sayAction("Assistant role available ${roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)}, held ${roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)}. No role change. Recognition available ${SpeechRecognizer.isRecognitionAvailable(this)}, on-device available ${SpeechRecognizer.isOnDeviceRecognitionAvailable(this)}. ${recognitionProvider()}")
@@ -823,7 +838,7 @@ class MainActivity : Activity() {
             "fixtures" -> sayAction(Fixtures.agents.joinToString(". ") { "Fixture ${it.employee}, ${it.state}, ${it.runtime}, ${it.nativeSession}, observed ${it.observedAt}" } + ". " + Fixtures.normalized(Fixtures.events).joinToString(". "))
             "preview" -> { preview.select("fixture-thread-1"); preview.finalTranscript("Summarize recent work"); sayAction("Diagnostic preview: ${preview.preview}. ${preview.state}. Never sent.") }
             "mic-probe", "asr-probe" -> {
-                spokenActions.close(); controls.navigating = false
+                spokenActions.close(); recomputeNavigation()
                 if (!hasMicPermission()) return
                 // Use the same pre-capture drain and readiness tone as notes, then acquire the probe mic.
                 diagnosticArming = true
@@ -849,10 +864,12 @@ class MainActivity : Activity() {
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
             controls.onPadEvent("navigation")
+            recomputeNavigation()
             syncWheel()
             return
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
+        if (ev.type == "failed" && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return // already spoken by the permission owner; state/lock still updated
         if (!speaking()) return
         val parts = ArrayList<SpeechPart>()
         DriveSpeech.toneFor(ev)?.let { parts += SpeechPart.Tone(it) }
@@ -872,6 +889,7 @@ class MainActivity : Activity() {
                 voice.cue("ack:$id", SpeechKind.ACK, parts, if (note != null) SpeechArbiter.SENT_WAIT_MS else SpeechArbiter.ACK_WAIT_MS, note = note)
             }
             // A newer selection replaces an older one that has not been said yet; a stale name is dropped.
+            "sound" -> voice.cue("cue:$id", SpeechKind.CUE, parts, SpeechArbiter.CUE_WAIT_MS, group = "sound-status")
             "selected" -> voice.cue("cue:$id", SpeechKind.CUE, parts, SpeechArbiter.SELECT_WAIT_MS, group = "select")
             // "Recording. Stop first." belongs to the moment; it is never said into or after the note.
             "refused" -> voice.cue("cue:$id", SpeechKind.CUE, parts, 2_000L, group = "refused", deferrable = ev.reason != "recording")
@@ -896,13 +914,23 @@ class MainActivity : Activity() {
             SpokenActions.Item("learn-cancel", "Cancel binding, keep mapping")))
     }
 
+    /** Every settings path uses the same reachability invariant before persisting a destructive update. */
+    private fun applyMapping(next: KeyMapping): Boolean {
+        if (!next.navigationReachable()) {
+            sayAction("Binding unchanged: keep a mapped navigation or selection key. ${controls.mapping.navigationGuidance()}")
+            return false
+        }
+        controls.mapping = next
+        settings.mapping = next
+        recomputeNavigation()
+        return true
+    }
+
     private fun confirmLearn() {
         val (code, action) = pendingLearn ?: return
         pendingLearn = null
         spokenActions.close()
-        controls.mapping = controls.mapping.bind(code, action, learnHold)
-        controls.navigating = false
-        settings.mapping = controls.mapping
+        if (!applyMapping(controls.mapping.bind(code, action, learnHold))) return
         inspector.note("learned ${KeyEvent.keyCodeToString(code)} -> ${action.name}")
         render()
         report("${KeyEvent.keyCodeToString(code)} now means ${action.name}")
@@ -966,8 +994,7 @@ class MainActivity : Activity() {
         addView(editor)
         addView(btn("Save mapping text (KEY=ACTION, L prefix = hold)") {
             val parsed = KeyMapping.parse(editor.text.toString())
-            controls.mapping = parsed.mapping
-            settings.mapping = parsed.mapping
+            if (!applyMapping(parsed.mapping)) return@btn
             inspector.note("mapping saved")
             render()
             report(if (parsed.errors.isEmpty()) "Mapping saved" else "Mapping saved; skipped: ${parsed.errors.joinToString("; ")}")
@@ -1006,11 +1033,8 @@ class MainActivity : Activity() {
         refreshPad()
         syncWheel()
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
-        // Permission prompts are "setup": ask once while parked so a first recording never needs one while driving.
-        if (CarHost.isCarHostAvailable(this) && !hostUx.noSetup && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            askedMic = true
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_PREGRANT_MIC)
-        }
+        // Consent is explicit-only. Resume, denial and host changes never request a dialog.
+
     }
 
     override fun onPause() {
@@ -1030,7 +1054,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         pad.onPermissionsResult(requestCode, grantResults)
-        if (requestCode == REQUEST_PREGRANT_MIC) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
             "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available.")
     }
 

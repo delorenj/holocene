@@ -15,7 +15,10 @@ import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_W
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
-import { ActionNavigator, commandKey, normHost, readHost, sayUi, type DrivingAction, type HostInfo } from './driving'
+import { ActionNavigator, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo } from './driving'
+import { rosterDb } from './pad-store'
+import { getOperatorObserver } from './operator'
+import { sayPrivateUi } from './private-speech'
 import { WingmanSurface } from './wingman.tsx'
 import { surfaceFromSearch } from './wingman'
 
@@ -242,22 +245,6 @@ const outboxDel = (key: string) => idbRun('readwrite', (s) => s.delete(key))
 
 // The last good roster, in its own database (never in the outbox's store, which is read whole as pending uploads).
 // IndexedDB is what survives a cold start in the car: localStorage is emptied and the native prefs take one key.
-function rosterDb<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open('agentpad-roster', 1)
-      req.onupgradeneeded = () => req.result.createObjectStore('kv')
-      req.onerror = () => resolve(null)
-      req.onsuccess = () => {
-        try {
-          const r = fn(req.result.transaction('kv', mode).objectStore('kv'))
-          r.onsuccess = () => resolve(r.result)
-          r.onerror = () => resolve(null)
-        } catch { resolve(null) }
-      }
-    } catch { resolve(null) }
-  })
-}
 const rosterDbGet = async () => {
   const raw = await rosterDb<unknown>('readonly', (s) => s.get('roster'))
   const list = normRoster(raw)
@@ -440,6 +427,7 @@ function Swatch({ a }: { a: Agent }) {
 }
 
 function App() {
+  const [operatorCalls] = useState(getOperatorObserver)
   const [cachedRoster] = useState(rosterGet)
   const [agents, setAgents] = useState<Agent[]>(() => cachedRoster || FALLBACK_AGENTS)
   const [rosterReady, setRosterReady] = useState(!!cachedRoster)
@@ -480,6 +468,8 @@ function App() {
   const [phase, setPhase] = useState<PadPhase>('idle')
   const arming = useRef(false)
   const captureEpoch = useRef(0)
+  const nativeAttempt = useRef<string | null>(null)
+  const cancellingCapture = useRef(false)
   const actionNavigator = useRef(new ActionNavigator()).current
   const closeActions = () => { actionNavigator.close(); emitHost({ t: 'menu_state', reason: 'closed' }) }
   const discardRef = useRef(false)
@@ -645,7 +635,7 @@ function App() {
   const onCallNow = () => holding(callState.current, Date.now(), HOST_KIND === 'car')
   const applyCallRef = useRef<(next: CallState) => void>(() => {})
   // A push `call` event or an on_call refusal: newer than any endpoint read sent before it (askOperator)
-  const callEvent = (next: CallState) => { callEventAt.current = Date.now(); applyCallRef.current(next) }
+  const callEvent = (next: CallState) => { callEventAt.current = Date.now(); operatorCalls.acceptState(next); applyCallRef.current(next) }
   const holdFor = (key: string): Promise<ClaimAnswer> => {
     const cur = holdInflight.current.get(key)
     if (cur) return cur
@@ -1372,38 +1362,25 @@ function App() {
     else { setStatus('call ended'); pump.current() }
   }
   applyCallRef.current = (next: CallState) => { callState.current = next; evalCall() }
-  const askOperator = async () => {
-    const asked = callAsked.current = Date.now()
-    try {
-      const info = await fetchWithin('/upload/operator', CALL_FETCH_MS, async (r) => parseCall(await r.json()), { cache: 'no-store' })
-      // In order: a push event or a claim refusal that landed while this read was out is newer than its answer, and so
-      // is a read sent after this one that already answered. Two reads overlapping (hello, resync, the recheck) are
-      // ordered by when they were sent, not by which landed first.
-      if (info && asked >= callEventAt.current && asked > callReadAsked.current) {
-        callReadAsked.current = asked
-        applyCallRef.current(noteCall(callState.current, info, Date.now()))
-      }
-    } catch { /* fail-open: an older proxy (404) or no answer changes nothing; a believed call fades after CALL_TRUST_MS */ }
-  }
+  const askOperator = async () => { await operatorCalls.refresh(); applyCallRef.current(operatorCalls.state) }
   const askOperatorRef = useRef(askOperator)
   askOperatorRef.current = askOperator
-  // Once at boot, then every few seconds: re-read while a call is believed (a missed hang-up event, a proxy gone quiet),
-  // and while the push stream is not live (its `call` event cannot arrive: the read is what catches a call starting).
-  useEffect(() => {
-    void askOperatorRef.current()
-    const t = window.setInterval(() => {
-      const now = Date.now()
-      if (recheckDue(callState.current, callAsked.current, now, pushLive(push.current.heardAt, push.current.nats, now))) void askOperatorRef.current().then(() => applyCallRef.current(callState.current))
-      else applyCallRef.current(callState.current)
-    }, 2_500)
-    return () => window.clearInterval(t)
-  }, [])
+  useEffect(() => operatorCalls.subscribe(() => applyCallRef.current(operatorCalls.state)), [operatorCalls])
 
   // Unlock audio on first user gesture (browser autoplay policy)
   const unlockAudio = useCallback(async (explicit = true) => {
-    if (nativeReply()) { unlockedRef.current = true; setSoundUnlocked(true); pump.current(); return }
+    const outcome = (reason: keyof typeof SOUND_STATUS) => {
+      if (!explicit) return
+      setStatus(SOUND_STATUS[reason])
+      if ((window as any).HoloceneNative) emitHost({ t: 'sound', reason }) // existing single native arbiter, including mic-safe queueing
+      else sayUi(SOUND_STATUS[reason])
+    }
+    if (onCallNow()) { outcome('held'); return }
+    if (recordingRef.current || arming.current || playingKey.current || unlockingRef.current) { outcome('busy'); return }
+    if (nativeReply()) { unlockedRef.current = true; setSoundUnlocked(true); outcome('native_ready'); pump.current(); return }
+    if (unlockedRef.current) { outcome('already_ready'); return }
     const el = audioRef.current
-    if (!el || unlockedRef.current || unlockingRef.current || recordingRef.current || arming.current || playingKey.current || onCallNow()) return
+    if (!el) { outcome('locked'); return }
     unlockingRef.current = true
     let cleanup = () => {}
     try {
@@ -1419,11 +1396,13 @@ function App() {
       await ended
       el.pause()
       await new Promise(resolve => window.setTimeout(resolve, 0))
+      if (onCallNow()) { outcome('held'); return }
+      if (recordingRef.current || arming.current) { outcome('busy'); return }
       unlockedRef.current = true
       setSoundUnlocked(true)
-      setStatus('sound on')
+      if (explicit) outcome('unlocked')
     } catch {
-      if (explicit) { setStatus('use an input again to enable sound'); sayUi('Audio is still locked. Use Enable reply sound and confirm again.') }
+      outcome('locked')
     } finally {
       cleanup()
       unlockingRef.current = false
@@ -1508,55 +1487,15 @@ function App() {
     if (f && !f.finalAt) pollFlightSoon(ev.memo_id)
   }
   useEffect(() => {
-    if (typeof EventSource === 'undefined') return
-    let es: EventSource | null = null
-    let stopped = false
-    let failures = 0
-    let retry = 0
-    let openedAt = 0
-    const heard = (nats?: unknown) => {
-      push.current.heardAt = Date.now()
-      if (typeof nats === 'boolean') push.current.nats = nats
-    }
-    const data = (e: Event) => { try { return JSON.parse((e as MessageEvent).data) } catch { return null } }
-    const close = () => { try { es?.close() } catch { /* already closed */ } es = null; push.current.heardAt = 0 }
-    const open = () => {
-      if (stopped || es) return
-      // device + host: the proxy knows which car is live, so the watcher can leave the Earshot phone copy out for it.
-      const url = `/upload/events?device=${encodeURIComponent(DEVICE.id)}&host=${HOST_KIND}`
-      try { es = new EventSource(url) } catch { schedule(); return }
-      openedAt = Date.now()
-      // catch up on what a gap missed (the call state too: a hang-up may have happened while the stream was down)
-      es.addEventListener('hello', (e) => { failures = 0; heard(data(e)?.nats); pollNow.current(); void askOperatorRef.current() })
-      es.addEventListener('beat', (e) => heard(data(e)?.nats))
-      // an overflow may have dropped a `call` event too: re-read the call state, not only the replies
-      es.addEventListener('resync', () => { heard(); pollNow.current(); void askOperatorRef.current() })
-      es.addEventListener('memo', (e) => {
-        heard()
-        const ev = parsePush((e as MessageEvent).data)
-        if (ev) { try { onPushRef.current(ev) } catch { /* never let one event stop the stream */ } }
-      })
-      // The operator's phone call began or ended (callhold.ts): its own event, so the memo parser above is untouched.
-      es.addEventListener('call', (e) => {
-        heard()
-        const info = parseCall((e as MessageEvent).data)
-        if (info) { try { callEvent(noteCall(callState.current, info, Date.now())) } catch { /* never stop the stream */ } }
-      })
-      // CONNECTING: the browser retries by itself (retry: 3000). CLOSED: an error status, start again with a backoff.
-      es.onerror = () => { if (es && es.readyState === EventSource.CLOSED) { close(); schedule() } }
-    }
-    const schedule = () => {
-      window.clearTimeout(retry)
-      if (!stopped) retry = window.setTimeout(open, pushBackoff(failures++))
-    }
-    void ready.current!.then(open)
-    // A stream that stopped speaking is dropped and opened again (the proxy beats every 15 s).
-    const watch = window.setInterval(() => {
-      const last = push.current.heardAt || openedAt
-      if (es && es.readyState !== EventSource.CLOSED && last && Date.now() - last > PUSH_STALE_MS) { close(); schedule() }
-    }, 10_000)
-    return () => { stopped = true; window.clearTimeout(retry); window.clearInterval(watch); close() }
-  }, [])
+    const unsubscribe = operatorCalls.feed((kind, data) => {
+      push.current.heardAt = operatorCalls.heardAt
+      push.current.nats = operatorCalls.nats
+      if (kind === 'hello' || kind === 'resync') pollNow.current()
+      if (kind === 'memo') { const ev = parsePush(data); if (ev) onPushRef.current(ev) }
+    })
+    void ready.current!.then(() => operatorCalls.device(DEVICE.id))
+    return unsubscribe
+  }, [operatorCalls])
 
   // Live level from whichever capture source is active (native host callback or browser analyser).
   const onLevel = useCallback((l: number) => {
@@ -1754,8 +1693,15 @@ function App() {
     const mk = (ext: string) => `${INBOX_PREFIX}/${agent.id}/${todayPrefix()}/${ts()}.${ext}`
     // Inside the Holocene Auto app the WebView's own mic capture is unreliable on car audio stacks,
     // so the host injects a native recorder. Same upload path, different capture source.
-    const native = (window as any).HoloceneNative as { start(): void; startFor?(name: string): void; stop(): void; micClosed?(): void } | undefined
+    const native = (window as any).HoloceneNative as any
     if (native) {
+      if (native.captureVersion?.() !== 2 || !native.beginCapture || !native.cancelCapture || !native.stopCapture) {
+        setPhase('error'); setStatus('native host update required for safe recording')
+        emitHost({ t: 'failed', reason: 'native_capture_protocol' }); return
+      }
+      const attempt = `pad:${crypto.randomUUID()}`
+      nativeAttempt.current = attempt
+      cancellingCapture.current = false
       const key = mk('ogg')
       noteKey.current = key
       const w = window as any
@@ -1765,15 +1711,30 @@ function App() {
       const started = await new Promise<{ ok: boolean; err: string }>((resolve) => {
         // A host that never answers (its arming watchdog gave up after 15 s) must not leave the pad refusing every
         // later start: after 20 s this start counts as interrupted.
-        const t = window.setTimeout(() => resolve({ ok: false, err: 'interrupted' }), 20000)
-        w.__hnStarted = (ok: boolean, err: string) => { window.clearTimeout(t); resolve({ ok, err }) }
-        // startFor names the agent so the host can say "Recording for X" before the mic opens (never recorded).
-        if (native.startFor) native.startFor(agent.name)
-        else native.start()
+        const t = window.setTimeout(() => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }, 20000)
+        w.__hnCaptureStarted = (id: string, ok: boolean, err: string) => {
+          if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
+          window.clearTimeout(t); resolve({ ok, err })
+        }
+        w.__hnCaptureCancelled = (id: string) => {
+          if (id !== attempt || nativeAttempt.current !== id) return
+          window.clearTimeout(t)
+          nativeAttempt.current = null
+          nativeActive.current = false
+          recordingRef.current = false
+          cancellingCapture.current = false
+          arming.current = false
+          captureEpoch.current++
+          setRecording(false); setPhase('cancelled'); setStatus('cancelled')
+          emitHost({ t: 'cancelled', name: agent.name })
+          resolve({ ok: false, err: 'cancelled' })
+        }
+        native.beginCapture(attempt, agent.name)
       })
       if (epoch !== captureEpoch.current) return
       arming.current = false
       if (!started.ok) {
+        nativeAttempt.current = null
         setPhase(started.err === 'interrupted' || started.err === 'permission_granted_retry' ? 'idle' : 'error')
         if (started.err === 'permission_granted_retry') {
           emitHost({ t: 'ready', reason: 'permission_granted_retry' })
@@ -1789,7 +1750,9 @@ function App() {
       recordingRef.current = true // at once, not only after the next render: no pump in between
       recStart.current = Date.now()
       clientEvent({ event: 'record_started', key })
-      w.__hnStopped = async (b64: string, mime: string, cap?: unknown) => {
+      w.__hnCaptureStopped = async (id: string, b64: string, mime: string, cap?: unknown) => {
+        if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
+        nativeAttempt.current = null
         nativeActive.current = false
         setRecording(false)
         noteEnded(agent)
@@ -1942,26 +1905,29 @@ function App() {
     stopEmitted.current = true
     // The car says the short "Got it, sending." (pace.ts): the name was said at the start, and the reply waits behind it.
     emitHost({ t: 'stopped', name: stopAckName(HOST_KIND, selectedRef.current?.name) })
-    if (nativeActive.current) { (window as any).HoloceneNative.stop(); return }
+    if (nativeActive.current) { (window as any).HoloceneNative.stopCapture(nativeAttempt.current); return }
     mediaRecorder.current?.stop()
   }, [])
 
   // Throw the note away (wheel: hold play/pause, or the stop key). Goes through the normal stop path, which drops it.
   const cancelRecording = useCallback(() => {
+    if (nativeAttempt.current) {
+      cancellingCapture.current = true
+      stopEmitted.current = true
+      setStatus('cancelling; waiting for native discard acknowledgement')
+      ;(window as any).HoloceneNative.cancelCapture(nativeAttempt.current)
+      return // keep attempt and input lock until native confirms the mic is closed
+    }
     if (arming.current && !recordingRef.current) {
-      captureEpoch.current++
-      arming.current = false
-      ;(window as any).HoloceneNative?.cancelStart?.()
-      ;(window as any).__hnStarted?.(false, 'cancelled')
+      captureEpoch.current++; arming.current = false
       setPhase('cancelled'); setStatus('cancelled')
-      emitHost({ t: 'cancelled', name: selectedRef.current?.name })
-      return
+      emitHost({ t: 'cancelled', name: selectedRef.current?.name }); return
     }
     if (!recordingRef.current) { sayUi('No active capture. Nothing discarded.'); return }
     discardRef.current = true
     stopEmitted.current = true
     emitHost({ t: 'cancelled', name: selectedRef.current?.name })
-    if (nativeActive.current) { (window as any).HoloceneNative.stop(); return }
+    if (nativeActive.current) return
     mediaRecorder.current?.stop()
   }, [])
 
@@ -2024,7 +1990,7 @@ function App() {
   // record start, and a spoken name that does not match the memo would be worse than no switch.
   controlRef.current = (c) => {
     const a = c.action
-    if (!unlockedRef.current) void unlockAudio() // synchronous play() begins within a real keyboard gesture
+    if (!unlockedRef.current && !(actionNavigator.open && a === 'toggle_record' && actionNavigator.id === 'sound')) void unlockAudio(false) // synchronous play() begins within a real keyboard gesture
     if (a === 'menu' && !recordingRef.current && !arming.current) {
       emitHost({ t: 'menu_state', reason: 'open' })
       sayUi((actionNavigator.enter(pageActions)?.label ?? 'No actions available') + '. Previous or next chooses, confirm applies, Cancel leaves.')
@@ -2314,7 +2280,7 @@ function App() {
     } },
     { id: 'state', label: 'Read selected agent and delivery state', run: () => {
       if (onCallNow()) return
-      sayUi(`${selected?.name ?? 'No agent selected'}. ${focusStatus}. ${status}. ${outboxCount} notes queued. ${rejectedCount} rejected notes retained. ${stale ? stalenessText(stale) : ''}`)
+      sayPrivateUi(`${selected?.name ?? 'No agent selected'}. ${focusStatus}. ${status}. ${outboxCount} notes queued. ${rejectedCount} rejected notes retained. ${stale ? stalenessText(stale) : ''}`)
     } },
     { id: 'sound', label: 'Enable reply sound', run: () => { void unlockAudio() } },
     ...(['mine', 'all'] as const).map(scope => ({ id: `replies-${scope}`, label: `Set future reply scope to ${scope}`, run: () => {

@@ -49,8 +49,10 @@ async function rig({ native = false, touch = false } = {}) {
       window.HoloceneNative = {
         hostState: () => JSON.stringify({ driving: false, noVideo: true, noText: false, maxItems: 0 }),
         padEvent: (json) => window.__stub.events.push(JSON.parse(json)),
-        startFor: (name) => { window.__stub.starts.push(name); setTimeout(() => window.__hnStarted(true, ''), 0) },
-        stop: () => { window.__stub.stops++; window.__hnStopped('T0dH', 'audio/ogg', { peak_dbfs: -20, rms_dbfs: -30 }) },
+        captureVersion: () => 2,
+        beginCapture: (id, name) => { window.__attempt = id; window.__stub.starts.push(name); setTimeout(() => window.__hnCaptureStarted(id, true, ''), 0) },
+        cancelCapture: id => window.__hnCaptureCancelled(id),
+        stopCapture: id => { window.__stub.stops++; window.__hnCaptureStopped(id, 'T0dH', 'audio/ogg', { peak_dbfs: -20, rms_dbfs: -30 }) },
       }
     }
   }, { agents, native })

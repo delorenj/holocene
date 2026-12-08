@@ -1,6 +1,7 @@
 # HOLOC-94 — existing-feature driving-path audit
 
-Candidate at base `1b40f4a7f6305382f1765a1130cd59af2d00fe37`, branch `holoc-94-driving-paths`.
+Initial candidate `8ddc454332f2baf8fb143e23d9ec74b85f2a405b` on base `1b40f4a7f6305382f1765a1130cd59af2d00fe37` was checkpointed/pushed by the supervisor and rejected by independent review.
+Current branch `holoc-94-driving-paths` preserves both commits; the repaired checkpoint containing this audit requires second independent exact-candidate review before landing. `REVIEW-REPAIRS.md`, `REPAIR-SUPERVISOR.md` and current `CHECKS.md` supersede initial candidacy claims.
 Scope is **apps/auto + apps/agent-pad**, not services/agent-pad. Pillars: `belsky-doctrine`, `nothing-parked-only`.
 The neighbouring level is every existing Auto interaction, not another product or a redesign.
 
@@ -12,7 +13,7 @@ No row is an AC7 PASS. A fixture/native bridge callback never establishes OS per
 
 ## Common input strategies
 
-- **N:** Hold previous (MEDIA_PREVIOUS/NAVIGATE_PREVIOUS), or F2 → native spoken menu. Short previous/next or
+- **N:** Wheel-first: hold mapped MEDIA_PREVIOUS (default), then another delivered mapped Previous → native spoken menu. Parent rejected-debug Honda check delivered hold MEDIA_PREVIOUS but consumed F2 in VehicleInputService; F2 is only a conditional non-Honda/keyboard route, never a Honda promise. Legacy custom maps get a derived mapped-selection escape (Previous preferred, otherwise Next), never an arbitrary unmapped key. Next-only/no-long keeps its original immediate selection before a two-second escape; destructive updates leaving no MENU or selection key are refused. Explicit-long/no-MENU maps use the documented deliberate two-second escape; shorter explicit holds apply on release. Short previous/next or
   rotary chooses; play/pause/centre/Enter confirms; Cancel exits. Reserved host keys are not captured.
 - **D:** N → Diagnostics. Same spoken cursor; no text editor, role dialog or browser launch under restrictions.
 - **P:** N → Agent Pad → N → Current page actions. Page action cursor uses previous/next/confirm/Cancel.
@@ -35,7 +36,7 @@ All source names below are in `apps/auto/app/src/main/java/sh/delo/holocene/auto
 | Installer/source/session inspection and sideload badge | `inspectorInfoText`, `installSource` | D → Inspect host | Installer and session-held state, not a trust claim | J menu presence only; live package metadata UNPROVEN |
 | Assistant role and recognition/provider capability labels | `render`, `executeAction("capabilities")` | D → Read assistant and recognition capabilities | Role available/held and provider availability; **no role changes** | J menu presence; Android provider enumeration UNPROVEN |
 | Key inspection (code/route/mapping) | `dispatchKeyEvent`, `sessionKey`, `sessionCallback`, `inspectKey` | D → Toggle spoken key inspection → press keys → Cancel | Route/code/binding or reserved-host status | J `windowAndMediaSessionInputsReachTheSameMenuWithoutArming`; `KeyRouteDedupeTest`; actual routes UNPROVEN |
-| Full recent key/rotary log detail | `KeyInspector`, `KeyLog`, `executeAction("recent-keys")` | D → Read recent full key diagnostics | Recent recorded lines, including source/device/scan/repeat/timing | J menu + existing `KeyLogBuffer`/format tests; Android input data UNPROVEN |
+| Recent key/rotary diagnostics; raw log retained | `KeyInspector`, `KeyLog`, `DriverDiagnostics.recentKeys`, `executeAction("recent-keys")` | D → Read recent key diagnostics | Bounded route, key, event and action/refusal summary; raw timing/source/device/scan detail stays in log/upload | J `driverDiagnosticsNeverReadsRawLogBlobs`; compiled actual Activity executeAction verifies spoken projection and unchanged raw buffer; actual Android input data UNPROVEN |
 | Learn/rebind Previous | `learnKey`, `confirmLearn`, `KeyMapping.bind` | D → Learn SELECT_PREV press/hold → candidate key → confirm or cancel | Proposed binding then applied/cancelled outcome | J menu enumerates press/hold for every action; `DriveControlsTest` mapping tests; framework learning flow UNPROVEN |
 | Learn/rebind Next | same | D → Learn SELECT_NEXT → key → confirm/cancel | Same, exact action named | same J |
 | Learn/rebind Record/stop | same | D → Learn TOGGLE_RECORD → key → confirm/cancel | Same | same J |
@@ -85,7 +86,7 @@ Bloodbank producer. Replies, claims, call holds, ledger and assigned summary/rep
 ## Hosted Wingman inventory
 
 Source: `apps/agent-pad/src/wingman.tsx`; transport/mutation identity/ETag rules remain in
-`wingman.ts` / `focus-transport.ts`. NO_TEXT/NO_KEYBOARD replace the editor, not access to its operations.
+`wingman.ts` / `focus-transport.ts`. NO_TEXT/NO_KEYBOARD replace the editor, not access to its operations. Restricted visible cues are generic, including maxLabel=0; private labels exist only in shared privacy-gated speech.
 
 | Existing feature | Source gate / adapter | Driving input sequence | Audible result | Executable candidate evidence |
 |---|---|---|---|---|
@@ -117,3 +118,45 @@ Supervisor must record, per row: hub build/version, genuine installer provenance
 moving restrictions, input route/key/rotary/speech, the audible outcome and negative cases. Include cold start,
 parked→moving, MediaSession OFF/activity route, denied/revoked grant and call/privacy/recording holds.
 The source candidate does not claim this acceptance, wider Play eligibility, served Pad parity or installation.
+
+## Independent-review repair overlay (supersedes affected initial rows)
+
+| Boundary | Current executable proof | Remaining host limit |
+|---|---|---|
+| Legacy restore / explicit MENU removal | `ReviewRepairsTest.actualLegacySerializationHasNavigationWithoutChangingItsBindings`, `explicitHoldAndRemovalSemanticsKeepTheSafeMappedPreviousEscape`; real controls key and command inputs; `removingPreviousUsesOnlyAlreadyMappedNextAndPreservesItsExplicitHold`, `nextOnlyMapKeepsImmediateShortPressAndAddsOnlyExtendedHold`; compiled Activity last-MENU/remove/Learn/text-save transitions | Physical wheel repeat/long timing UNPROVEN |
+| Native menu cancel / page handoff / permanent Wingman mode | `check_review_boundaries.py` executes compiled `MainActivity.perform/executeAction` and controls, both window/session-shaped routes; no invented arming, real lock preserved | Android dispatch / rendering / binding persistence acceptance UNPROVEN |
+| Live-before-JS-ack cancellation | Same compiled NativeBridge → recorder discard/focus release probe; `review-repairs.browser.mjs` delayed success + ack + stale/new attempt + zero uploads | Physical microphone and OS permission dialogs UNPROVEN |
+| NO_TEXT private labels | Built adversary traverses every restricted action after dictating a sensitive mention; title/aria and visible text checked with maxLabel=0; parked editor and audible label retained | Actual moving host restriction rendering UNPROVEN |
+| Private output call/privacy policy | Shared observer + unchanged callhold; old call-wiring tests retained; built active boot/surface switch/mid-read/expiry/hangup; compiled SpeechHost/DriveFeedback/arbiter per-part deadline gate | Real speaker/HAL focus and timing UNPROVEN |
+| TTS timeout and exact retry | Actual compiled strict TTS watchdog returns incomplete, not ended; suffix does not advance; native resumed multipart request and browser retry retain exact text | Engine speaking-rate and physical audible completion UNPROVEN |
+
+Old native hosts without correlated capture/private-admission support are not treated as safe fallback success.
+No data/credential/backend/installer workaround is introduced; paired reviewed delivery remains parent-owned.
+
+## Follow-up boundary overlay — 2026-12-07 local
+
+All following rows are candidate executable proof, never an AC7/AC9 acceptance substitution.
+
+| Finding / source gate | Driving sequence and audible result | Executable proof | Real host |
+|---|---|---|---|
+| v2 bounded note / NativeRecorder.onInfo + AgentPadHost.finishNative | Record for the selected identity → native five-minute limit → matching Stop & Send result; summary preserved, cancelled bytes never delivered | `ReviewBoundaryProbe.autoStop`: actual NativeRecorder listener and installed host closure; queued/stale A after B, exact B bytes/summary/one completion; built `review-repairs.browser.mjs` duration completion sends one B-target memo | UNPROVEN mic/HAL/limit timing |
+| Legacy bridge ownership / NativeBridge.startFor,cancelStart,stop | Old page calls cannot interrupt v2 recording/readiness; own legacy Cancel discards without Send | `ReviewBoundaryProbe.legacyAndPermission`: real compiled entrypoints with live and arming v2 plus legacy live-before-ack | UNPROVEN WebView scheduling |
+| Outstanding consent / REQUEST_NATIVE_MIC | Cancel A → B refused until A dialog resolves → explicit C retry; grant is Ready, not Record | Same compiled probe invokes actual request/result handlers; denial, old grant, duplicate stale result, no overlap and NO_SETUP refusal | UNPROVEN actual permission dialog; fresh/revoked moving no-grant NO_SETUP BLOCKED |
+| Mapping reachability / applyMapping | Remove MENU → hear actual mapped fallback. Remove/rebind last escape → unchanged map + spoken refusal; no arbitrary key swallowed | Native `ReviewRepairsTest` plus compiled Activity removal/Learn/common editor-save safety gate | UNPROVEN physical wheel repeats/persistence |
+| Public/local readback / SpeechHost.runParts | Diagnostics → privacy/bindings/host readback; failed TTS Done → incomplete/retry, not suffix advancement. Reselect original action to retry | `ReviewBoundaryProbe.tailCase(false)` enters actual MainActivity.sayAction → SpeechHost → DriveFeedback hard watchdog; private variant and exact resume retained; `armingFallback` explicitly preserves readiness fallback | UNPROVEN slow real engine/speaker completion |
+| Unsupported native capture / page captureVersion check | Record on legacy/version-1/incomplete-v2 host → explicit protocol failure, never legacy fallback/mic/upload | Built `review-repairs.browser.mjs`, three explicit host variants | Paired delivery/installed parity UNPROVEN |
+
+## Parent Honda S4–S7 overlay — supersedes older consent/feedback claims
+
+Parent report was read in full, read-only from main: `evidence/holoc-94/honda-driving-check-candidate-8ddc454.md`.
+It exercised **rejected pre-review 8ddc454**, debug APK, **simulated installer trust** and **local Vite**.
+Its observations are defect evidence, NOT genuine Play/served acceptance of the current repairs.
+
+| Boundary / source gate | Driving sequence and audible result | Executable evidence | Real host limit |
+|---|---|---|---|
+| S4 explicit consent / MicrophoneConsent, MainActivity.hasMicPermission, AgentPad request/result paths | Explicit access → deny → resume/move: no second dialog. New explicit permitted retry is allowed. A pending Activity/native/focus/WebView request holds one original-owner slot; grants never Record | `ReviewRepairsTest.explicitConsentIsSharedAndResumeCannotAskAfterDenial`; compiled `hondaConsent` executes actual Activity request/result/three onResume calls, all cross-surface exclusions, stale page grant denial, explicit retry and moving NO_SETUP | Actual repaired Android prompt flow UNPROVEN; earlier acquisition → moving mic UNPROVEN; moving no-grant NO_SETUP BLOCKED |
+| S5 wheel-first recovery / KeyMapping.navigationGuidance | Hear hold MEDIA_PREVIOUS when usable, then actual mapped fallback; never assume Honda F2 delivery | `recoveryGuidanceIsWheelFirstWithoutChangingDefaultBindings` plus all restored legacy, last-safe-update, protected/unmapped and real controls tests | Parent saw hold Previous only on rejected debug/simulated-trust run; repaired genuine moving input UNPROVEN |
+| S6 Enable reply sound / main.unlockAudio + sound PadEvent + DriveSpeech | P → Enable reply sound → confirm: native ready/no browser gate; browser unlocked only after actual play receipt; already-ready, still-locked, held or busy. Automatic attempts silent; native mic-busy status queues until mic closes | Expanded `cold-audio.browser.mjs`: real Chromium play success/failure/held/busy/already-ready and inherited cold reply receipts; `review-repairs` native ready/held/mount silence; actual compiled Activity sound event admission/mic-safe queue | Physical native/browser speaker result and incoming native reply UNPROVEN |
+| S7 key/host readback / DriverDiagnostics | D → recent key diagnostics: bounded route/key/action/refusal, no timestamp/hex/scan. Host changes speak concise restrictions; exact logs remain available/uploadable | `driverDiagnosticsNeverReadsRawLogBlobs`; compiled actual executeAction("recent-keys") and reportHostStatus check spoken summary and retained raw log | Actual repaired speaker quality UNPROVEN |
+| S7 deliberate menu cue / offerReplacingCue navigation group | Hold mapped Previous after a UI/navigation cue → prior same-group public cue halts, menu actually starts after normal tail drain; private/reply/arming remain authoritative | `deliberateMenuReplacesOnlyItsOwnPublicUiGroupAndKeepsDrain`; compiled actual Activity sayAction → perform(MENU) → drain/tick → start | Physical HAL drain/speaker outcome UNPROVEN |
+| S7 single blocked message / BLOCKED_ANNOUNCED | Record without grant under NO_SETUP → one authoritative native blocked/retry message; page failed state and native lock release, no capture/upload | Built blocked-native fixture; actual compiled NativeBridge.beginCapture plus Activity failed-event path asserts one cue and lock release; unrelated permission_denied still speaks | Actual repaired Honda feedback UNPROVEN; case itself remains platform-BLOCKED |

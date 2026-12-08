@@ -30,6 +30,7 @@ object MicrophoneAccess {
         ux.noSetup -> Step.BLOCKED_NO_SETUP
         else -> Step.REQUEST
     }
+    const val BLOCKED_ANNOUNCED = "permission_needed_announced"
     const val BLOCKED = "Microphone not granted. The host forbids permission setup now. " +
         "Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
 }
@@ -39,7 +40,7 @@ object DrivingDiagnostics {
         SpokenActions.Item("host", "Inspect host, installer and restrictions"),
         SpokenActions.Item("capabilities", "Read assistant and recognition capabilities"),
         SpokenActions.Item("inspect", "Toggle spoken key inspection"),
-        SpokenActions.Item("recent-keys", "Read recent full key diagnostics"),
+        SpokenActions.Item("recent-keys", "Read recent key diagnostics"),
         SpokenActions.Item("mapping", "Read current key bindings"),
         SpokenActions.Item("reset", "Reset key bindings"),
         SpokenActions.Item("feedback", "Toggle drive feedback"),
@@ -64,7 +65,20 @@ object DriveRoutes {
 
 /** Android TTS has a per-call size bound. Readback keeps every character, without assigning a reply voice. */
 object UiReadback {
-    fun parts(text: String): List<SpeechPart> = text.chunked(1200).map { SpeechPart.Say(it) }
+    fun parts(text: String): List<SpeechPart> {
+        val parts = mutableListOf<SpeechPart>()
+        var start = 0
+        while (start < text.length) {
+            var end = minOf(start + 160, text.length)
+            if (end < text.length) {
+                val space = text.substring(start, end).indexOfLast { it.isWhitespace() }
+                if (space >= 0) end = start + space + 1
+            }
+            parts += SpeechPart.Say(text.substring(start, end))
+            start = end
+        }
+        return parts
+    }
 }
 
 const val AUTO_PRIVACY_NOTICE = "Holocene Auto records microphone audio only after explicit recording input and microphone consent. " +

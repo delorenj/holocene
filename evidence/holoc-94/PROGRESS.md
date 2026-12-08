@@ -1,5 +1,25 @@
 # HOLOC-94 supervised candidate progress
 
+## Current status — independent review repair supersedes the initial handoff
+
+- Supervisor checkpointed/pushed rejected candidate `8ddc454332f2baf8fb143e23d9ec74b85f2a405b` after
+  base `1b40f4a7f6305382f1765a1130cd59af2d00fe37`. Both are preserved. The repaired checkpoint is the
+  descendant commit containing this document, not the rejected candidate or the original base.
+- The same carrier repaired S1, S2/Q3, S3, Q1, Q2, the conditional TTS risk, and all six supervisor follow-ups
+  (duration identity, legacy isolation, permission owner, public TTS completion, safe mapping updates,
+  unsupported-host refusal), followed by parent Honda S4–S7 (explicit-only shared consent, wheel-first
+  guidance, truthful sound outcomes and bounded/single-arbiter spoken feedback). Supervisor independently
+  repeated the final gates before the scoped branch checkpoint. Second independent exact-SHA review remains required.
+- Current verification: **256 native JVM tests**, lint/debug assembly, **152 Pad tests**, Pad/API/web typechecks,
+  all six existing browser suites plus the expanded adversarial suite, and eleven compiled native boundary receipts PASS.
+- Source hashes, exact checks and boundaries are in current `CHECKS.md`; findings/repairs/results in
+  `REVIEW-REPAIRS.md`. Parent-owned `REPAIR-SUPERVISOR.md` is preserved, not rewritten by the carrier.
+- AC7 actual Play-delivered moving Honda/speakers and AC9 served/installed parity remain UNPROVEN.
+  Fresh/revoked no-grant moving NO_SETUP remains BLOCKED. No release/device/service/board/other-repo actions.
+
+## Historical first implementation checkpoints (not current SHA or acceptance)
+
+
 - Worktree: `.worktrees/holoc-94-driving-paths`; branch `holoc-94-driving-paths`
 - Base: `1b40f4a7f6305382f1765a1130cd59af2d00fe37`
 - Neighboring level: every existing Auto interaction (native + hosted Agent Pad/Wingman).
@@ -38,11 +58,10 @@ Preserve NO_TEXT/VIDEO/KEYBOARD/SETUP and maxItems/maxLabel; unknown host is DRI
 - Final exact-source verification and full audit table follow. AC7 and served/installed AC9 remain UNPROVEN.
 - No board/release/service/device/adb/install/commit/stage/merge activity performed by this carrier.
 
-## Final carrier handoff — source candidate, not ticket acceptance
+## Historical first carrier handoff — superseded by current status above
 
 The complete feature audit is `AUDIT.md`; exact commands/results/build/source hashes and remaining acceptance
-are in `CHECKS.md`. Parent-owned `SUPERVISOR-CHECKS.md` remains untouched. The carrier leaves all work
-unstaged and uncommitted as explicitly directed; branch/HEAD remain the supplied branch/base.
+are in `CHECKS.md`. Parent-owned `SUPERVISOR-CHECKS.md` remains untouched. The first carrier left its work unstaged; the supervisor subsequently committed/pushed 8ddc454. The current repair status above supersedes that historical base-only handoff.
 
 | AC | Candidate result | Acceptance still outstanding |
 |---|---|---|
@@ -60,3 +79,32 @@ No other repository source, service, board, release/version/tag, device, live di
 changed. One read-only dependency symlink remains under ignored apps/agent-pad/node_modules; root workspace
 node_modules was installed by the supervisor and preserved. The duplicate nested dependency symlink created
 by the carrier was removed; no shared dependency installation was modified.
+
+## Historical six-item follow-up repair checkpoint — 2026-12-07 local
+
+- Final required rerun: 252 native JVM tests / 30 XML suites, 0 failures/errors/skips; lintDebug and
+  assembleDebug PASS. Compiled native probes exercise actual NativeRecorder/host auto-stop, legacy/v2
+  entrypoints, permission-result identity, guarded Activity settings and public/private TTS cutoff.
+- Pad: 152 tests, TypeScript, fresh isolated Vite build and all seven browser suites PASS; adversarial suite
+  includes three explicit unsupported native variants and bounded native completion as well as prior races/privacy.
+- API/web typechecks PASS. Full final scoped source fingerprints (including unchanged scoped sources and
+  initial candidate files) are in `SOURCE-SHA256.txt`; build identities and exact boundaries in `CHECKS.md`.
+- Nothing staged or committed by this carrier. HEAD is still rejected 8ddc454; repaired SHA pending supervisor.
+  AC7 and AC9 remain UNPROVEN, and moving NO_SETUP without an earlier grant remains BLOCKED.
+
+## Current parent-Honda repair checkpoint — supersedes the prior follow-up counts
+
+- S4–S7 source repaired; the full parent report was read in main without edits. That report is rejected
+  pre-review debug 8ddc454, simulated installer attribution and local Vite, not genuine Play/served evidence.
+- Final native gate: **256 JVM tests / 30 XML suites**, zero failures/errors/skips; lintDebug/assembleDebug PASS.
+  **Eleven actual-bytecode receipts** include Activity deny → three resumes with zero repeat requests,
+  cross-surface outstanding-dialog ownership, public menu cue start, concise diagnostics, single blocked
+  cue and native sound-status admission/mic-safe deferral. Prior cancellation/privacy/TTS checks retained.
+- Pad **152 tests**, TypeScript, fresh isolated Vite; all seven browser suites PASS. Cold-audio now includes
+  four explicit outcome groups in addition to two inherited cold paths; review-repairs has fourteen groups.
+- API/web typechecks PASS; all source fingerprints refreshed. Source version/code remains 0.2.15 / 17.
+- Carrier left this work unstaged; supervisor then independently reran every final gate and made the
+  scoped checkpoint containing this document. All 159 source fingerprints verify, and the fresh supervisor
+  Vite asset matches CHECKS. Second independent exact-SHA review precedes parent-owned landing/delivery.
+- Parent-owned supervisor files were updated only by the supervisor. No device/adb/install/installer/deploy/
+  service/board/release/main or other-repo edits. AC7/AC9 remain UNPROVEN; moving NO_SETUP without earlier grant remains BLOCKED.

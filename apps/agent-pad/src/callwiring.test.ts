@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
+import { OperatorObserver } from './operator.ts'
 import * as callhold from './callhold.ts'
 import { CALL_FAIL_GRACE_MS, CALL_UNKNOWN } from './callhold.ts'
 import { CLAIM_CONFIRM_MAX_MS, CLAIM_RENEW_MS, CLAIM_WAIT_MS, claimAnswer, confirmDue, holdDue, noteClaim, phoneRecheckDue, PHONE_RECHECK_MAX_MS, startPlan, startVerdict } from './claim.ts'
@@ -97,9 +98,13 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     getBlob: async () => ({ size: 10 }), blobToBase64: async () => 'eA==', replyExt: () => 'ogg',
     readyChunks: (u: { chunks: Record<number, string> }, from: number) => Object.keys(u.chunks).map(Number).filter((i) => i >= from),
   }
+  const observer = new OperatorObserver(host === 'car', (async (url: string, init: any) =>
+    (ctx.fetchWithin as any)(url, callhold.CALL_FETCH_MS, async (r: any) => ({ ok: true, status: r.status, json: r.json }), init)) as any, () => now, null)
+  ctx.operatorCalls = observer
   const log: string[] = []
   vm.createContext(ctx)
   vm.runInContext(code, ctx)
+  observer.subscribe(() => (ctx.api as any).applyCallRef.current(observer.state))
   // the cut assigns the real pump: kept for the browser test, and a recorder stands in so a resume is seen
   const pump = ctx.pump as { current: () => unknown }
   const realPump = pump.current

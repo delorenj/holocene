@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { durableGet, durableSet } from './durable'
-import { ActionNavigator, commandKey, normHost, readHost, sayUi, type DrivingAction } from './driving'
+import { ActionNavigator, commandKey, normHost, readHost, type DrivingAction } from './driving'
+import { sayPrivateUi as sayUi, sayPrivateReadback, retryPrivateReadback, cancelPrivateUi } from './private-speech'
+import { getOperatorObserver } from './operator'
 import { limitLabel } from './display'
 import { focusTransport } from './focus-transport'
 import {
@@ -20,6 +22,7 @@ type Editor = 'amend' | 'replace' | 'end'
 function safeLs(): Storage | undefined { try { return localStorage } catch { return undefined } }
 
 export function WingmanSurface() {
+  useState(getOperatorObserver) // boot call observation exists on this surface too, before any private readback
   const [transport] = useState(() => focusTransport(window as any, fetch))
   const f = transport.fetcher
   const [phase, setPhase] = useState<'loading' | 'unavailable' | 'capture' | 'active'>('loading')
@@ -32,6 +35,7 @@ export function WingmanSurface() {
   // Immutable editor snapshot: background reads cannot silently advance the correction's precondition.
   const [editor, setEditor] = useState<{ kind: Editor; view: SessionView } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [incompleteReadback, setIncompleteReadback] = useState(false)
   const [host, setHost] = useState(readHost)
   const [actionLabel, setActionLabel] = useState('Session focus')
   const navigator = useRef(new ActionNavigator()).current
@@ -141,6 +145,7 @@ export function WingmanSurface() {
   }
   const record = (target: 'draft' | 'mention' = 'draft') => {
     if (capturing || busy) return
+    cancelPrivateUi()
     captureTarget.current = target
     setCapturing(true)
     setNote('Requesting spoken capture…')
@@ -241,7 +246,7 @@ export function WingmanSurface() {
     const selectedProjects = phase === 'capture' || editor ? choices : savedChoices(current?.session.projects ?? [])
     const original = phase === 'active' && !editor && current && current.session.original_text !== current.session.guidance
       ? `Original capture: ${current.session.original_text}. ` : ''
-    sayUi(`Focus ${focus || 'empty'}. ${original}${selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`).join('. ')}. ${current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved.'}`)
+    sayPrivateReadback(`Focus ${focus || 'empty'}. ${original}${selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`).join('. ')}. ${current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved.'}`)
   }
   const editing = phase === 'capture' || !!editor && editor.kind !== 'end'
   const canPick = phase === 'capture' || editor?.kind === 'replace'
@@ -254,6 +259,7 @@ export function WingmanSurface() {
     { id: 'cancel-capture', label: 'Cancel spoken capture', run: cancelCapture },
   ] : [
     { id: 'readback', label: 'Read focus and priorities back', run: readback },
+    ...(incompleteReadback ? [{ id: 'retry-readback', label: 'Retry incomplete readback', run: () => { retryPrivateReadback(); setIncompleteReadback(false) } }] : []),
     ...(phase === 'unavailable' ? [{ id: 'retry', label: 'Retry reconnect', run: () => { void boot() } }] : []),
     ...(editing ? [{ id: 'record', label: 'Record focus draft', run: () => record() }] : []),
     ...(canPick ? [
@@ -262,7 +268,7 @@ export function WingmanSurface() {
       } })),
       ...choices.map((p, i) => ({ id: `remove:${i}:${p.mention}`, label: `Remove priority ${i + 1}: ${p.mention}`, run: () => { setChoices(cur => cur.filter((_, n) => n !== i)); sayUi(`Removed ${p.mention}.`) } })),
       { id: 'record-mention', label: 'Record unresolved project mention', run: () => record('mention') },
-      { id: 'read-mention', label: 'Read unresolved project mention', run: () => sayUi(mention || 'No unresolved mention recorded.') },
+      { id: 'read-mention', label: 'Read unresolved project mention', run: () => sayPrivateReadback(mention || 'No unresolved mention recorded.') },
       ...(mention.trim() ? [{ id: 'add-mention', label: 'Add recorded unresolved mention', run: () => {
         setChoices(cur => [...cur, { mention: mention.trim() }]); setMention(''); sayUi('Unresolved mention added. No project ID inferred.')
       } }] : []),
@@ -283,7 +289,7 @@ export function WingmanSurface() {
       const current = viewRef.current
       if (!current) { sayUi('No saved focus.'); return }
       const m = monitoringAt(current.monitoring, Date.now(), readFailed)
-      sayUi(`${monitoringLine(m.status)}. ${m.projects.map(p => `${p.mention}: ${projectLine(p)}. ${p.observations.map(o => `${o.state || 'unavailable'}, ${o.reason || 'unavailable'}, ${o.freshness}, observed ${o.observed_at || 'unknown'}, last progress ${o.last_progress_at || 'unknown'}, unchanged since ${o.unchanged_since || 'unknown'}`).join('. ')}`).join('. ')}. Unchanged duration is not proof of a stall.`)
+      sayPrivateReadback(`${monitoringLine(m.status)}. ${m.projects.map(p => `${p.mention}: ${projectLine(p)}. ${p.observations.map(o => `${o.state || 'unavailable'}, ${o.reason || 'unavailable'}, ${o.freshness}, observed ${o.observed_at || 'unknown'}, last progress ${o.last_progress_at || 'unknown'}, unchanged since ${o.unchanged_since || 'unknown'}`).join('. ')}`).join('. ')}. Unchanged duration is not proof of a stall.`)
     } },
     { id: 'reconnect', label: 'Refresh saved focus and registry', run: () => { void refresh(); void registry(); sayUi('Refreshing. Saved identity and open editor precondition retained.') } },
   ]
@@ -319,15 +325,17 @@ export function WingmanSurface() {
       const typing = document.activeElement instanceof HTMLElement && !!document.activeElement.closest('input,textarea,[contenteditable=true]')
       w.HoloceneNative?.padEvent?.(JSON.stringify({ t: 'text_focus', reason: typing ? 'on' : 'off' }))
     }
+    const failed = () => setIncompleteReadback(true)
+    window.addEventListener('hn-private-incomplete', failed)
     document.addEventListener('focusin', textFocus)
     document.addEventListener('focusout', textFocus)
     document.addEventListener('keydown', key)
-    return () => { document.removeEventListener('keydown', key); document.removeEventListener('focusin', textFocus); document.removeEventListener('focusout', textFocus); delete w.__hnControl; delete w.__hnHost; browserCapture.current?.abort() }
+    return () => { window.removeEventListener('hn-private-incomplete', failed); document.removeEventListener('keydown', key); document.removeEventListener('focusin', textFocus); document.removeEventListener('focusout', textFocus); delete w.__hnControl; delete w.__hnHost; browserCapture.current?.abort(); cancelPrivateUi() }
   }, [])
   useEffect(() => { if (host.driving && note) sayUi(note) }, [note, host.driving])
   // One action label, never transcripts, project lists, editors, animation or a setup dialog in the restricted view.
   if (host.driving || host.noText || host.noKeyboard) return <div style={bg} data-driving="true">
-    <button style={btn} onClick={() => control.current('toggle_record')}>{limitLabel(actions.find(a => a.id === navigator.id)?.label ?? (navigator.id ? 'Choose action' : actionLabel), host.maxLabel)}</button>
+    <button style={btn} onClick={() => control.current('toggle_record')}>{limitLabel(host.noText ? 'Action' : 'Choose action', host.maxLabel)}</button>
   </div>
   const picker = <div>
     <p>Explicit project picks — tap order is priority order. No IDs or dates are inferred from speech.</p>

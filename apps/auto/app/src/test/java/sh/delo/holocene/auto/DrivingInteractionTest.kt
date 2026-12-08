@@ -74,8 +74,8 @@ class DrivingInteractionTest {
         assertEquals(DriveAction.MENU, c.onKeyDown(Keys.MEDIA_PREVIOUS, 1, 1700).action)
         c.onKeyUp(Keys.MEDIA_PREVIOUS, 1800)
         c.onPadEvent("focus_recording")
-        c.onKeyDown(Keys.MEDIA_PREVIOUS, 0, 3000)
-        assertEquals(Refusal.RECORDING_LOCKED, c.onKeyDown(Keys.MEDIA_PREVIOUS, 1, 3700).refusal)
+        assertEquals(Refusal.RECORDING_LOCKED, c.onKeyDown(Keys.MEDIA_PREVIOUS, 0, 3000).refusal)
+        assertNull(c.onKeyDown(Keys.MEDIA_PREVIOUS, 1, 3700).action)
         assertEquals(DriveAction.CANCEL, c.onCommand(Keys.ESCAPE, 4000).action)
         c.onPadEvent("focus_idle")
         assertFalse(c.locked(4100))
@@ -119,7 +119,7 @@ class DrivingInteractionTest {
         val text = "verbatim focus and original capture. ".repeat(150)
         val parts = UiReadback.parts(text).map { (it as SpeechPart.Say).text }
         assertEquals(text, parts.joinToString(""))
-        assertTrue(parts.all { it.length <= 1200 })
+        assertTrue(parts.all { it.length <= 160 })
     }
     @Test fun explicitCancelDuringArmingDoesNotWaitForTheRecordDebounce() {
         val c = DriveControls().also { it.active = true }

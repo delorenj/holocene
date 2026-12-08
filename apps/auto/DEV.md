@@ -101,7 +101,7 @@ cursor can reach entries outside a visual list cap without displaying extra item
 
 | Input | Operation |
 | --- | --- |
-| hold MEDIA_PREVIOUS / NAVIGATE_PREVIOUS (repeat after 600 ms), or F2 | Native spoken navigation menu |
+| wheel-first default: hold MEDIA_PREVIOUS (repeat after 600 ms); NAVIGATE_PREVIOUS where delivered | Native spoken navigation menu (custom maps: see recovery rules below). Honda consumes F2; do not rely on it there. |
 | short previous/next or rotary | Select agent, or choose an action in the open spoken menu |
 | play/pause, Enter, centre, F7, etc. | Start/stop note, or confirm the selected menu action |
 | hold play/pause / headset, Stop or Escape during capture/flow | Cancel; discard an active capture |
@@ -137,7 +137,58 @@ Send/queue/reject/silence/cancel outcomes replace hidden notices. Optional routi
 explicit menu readback and essential driving outcomes remain available. No reply voices are assigned here.
 Call/privacy holds, selected-agent summary validation, claim/ledger ownership and the one speech arbiter remain.
 
+### Review-repair compatibility and privacy boundaries
+
+Existing nonblank custom key maps are not replaced with defaults. Navigation is derived only from an
+already mapped selection key: prefer Previous, otherwise Next. Previous with no explicit long action
+opens navigation on hold. With no explicit MENU anywhere, an existing explicit long selection-key
+binding is deferred to release for a shorter hold; a deliberate two-second hold opens navigation instead.
+A Next-only map without a long binding keeps its immediate short selection; continuing to hold that same
+mapped key for two seconds then opens navigation (after the one selection). Stored bindings are unchanged.
+Removing MENU removes that explicit entry, not the derived escape. Fully unmapping a key really makes
+it unmapped/PASS. All removal, Learn and text-save paths refuse updates leaving neither a MENU nor a
+mapped selection key; they preserve the old map and speak the reason. Recovery guidance prefers mapped MEDIA_PREVIOUS, then another usable mapped Previous, before actual mapping-aware fallback. Honda VehicleInputService consumed F2 in the parent's rejected-debug check; an F2-only binding is conditional on host delivery, never a Honda promise. No reserved or arbitrary unmapped key is captured to manufacture navigation.
+Native menu/page/learn transitions recompute the same navigation state; Wingman confirmations never
+pretend to arm the Agent Pad mic.
+
+Native recording protocol **v2** correlates start, cancellation, stop and completion with an attempt id.
+A cancellation discards even a mic that started before its JS acknowledgement, then acknowledges closure.
+The page keeps its attempt/input lock until that acknowledgement; stale acknowledgements/cancels cannot
+change a newer capture. The five-minute native duration listener carries its original attempt through
+host completion, delivering bytes and summary once; a queued/released recorder A cannot stop/deliver B.
+Legacy start/cancelStart/stop cannot invalidate, stop or deliver a v2 attempt, but legacy cancelStart still
+discards its own live-before-ack recorder. Permission dialogs remain owned by the original attempt until
+Android answers, even after cancellation/teardown; an intervening start is refused with retry, never joined
+to that old grant. Consent/denial resolves only the original request; neither implicitly records.
+Updated Pad refuses native capture on an older/unsupported/incomplete v2 host rather than falling back to
+uncorrelated recording. Parent delivery must pair the reviewed Pad and hub native candidate. This is a
+coordinated source-delivery requirement, **not proof of installed parity**, and authorizes no manual install.
+
+The existing `/upload/operator` and `/upload/events` observer now has one shared owner for Pad and Wingman,
+using the unchanged `callhold.ts` trust, fail-open and car-presence policy. Private focus/original/mention/
+project/monitoring text and spoken action labels wait for boot observation and are not handed to playback
+while held. Native queue admission carries exact policy transitions and is checked again between Say parts;
+a new call or an expired exemption cuts/holds readback. A hang-up resumes under the same rules. The
+restricted Wingman button is a generic bounded cue, never the private spoken label.
+
+Readback parts preserve the exact text and word boundaries. The ten-second TTS hard stop is still a safety
+bound, not evidence the part completed: watchdog/error/missing completion is **incomplete**, never permission
+to advance over the unconfirmed suffix. The private Wingman request remains available via **Retry incomplete
+readback**, even after other spoken menu selections. Public/native UI and privacy-policy readbacks use
+the same confirmed-Done rule, stop on the unconfirmed part and report incomplete/retry; reselect their
+original action to retry the full readback. The failure cue does not recursively retry itself. Only the
+existing arming/readiness contract deliberately retains its cut-and-drain fallback so an unavailable TTS
+engine does not silently remove the capture path. No speaking-rate constant is treated as a proof.
+Compiled-framework-stub and browser tests establish these boundaries, not real Honda audio or Play trust.
+
 ### Microphone consent: restriction is not permission
+
+Consent is **explicit-only**: startup, resume, denial and host changes never request RECORD_AUDIO. One
+MicrophoneConsent instance is shared by Activity menu/diagnostics access, native note, Wingman focus and
+WebView acquisition. It records asked/denied/pending and the original request owner. Cancellation does not
+free an outstanding platform dialog for reuse; another surface gets a retry outcome until the original
+answer. A denied request is retried only by a new explicit action with NO_SETUP absent. A grant is consent,
+not Record. An old WebView page's answer is denied rather than attributed to its successor.
 
 A granted mic works in DRIVING, even with NO_SETUP. An explicit microphone-access action can request the
 system consent dialog only when NO_SETUP is absent (also true for a permitted restricted host). Permission
@@ -235,3 +286,29 @@ is never committed or handed to the WebView/JS:
 - Unset (CI, a plain `auto:dev`), both fields are empty and live reads stay off. To carry it in a debug install, export
   `HOLOCENE_AUTO_DEVICE_SECRET="$(op read 'op://DeLoSecrets/Holocene Auto digest device/secret')"` in that shell first.
 - The server side is `JEV_DIGEST_DEVICES` on `jev-rollup serve` (loopback 8768), keyed by the same device id.
+
+### Parent Honda findings S4–S7: source repairs, not acceptance
+
+The parent report `evidence/holoc-94/honda-driving-check-candidate-8ddc454.md` describes rejected 8ddc454,
+local Vite and a debug APK with **simulated installer attribution**, not genuine Play delivery or served
+Pad parity. Its measured denial/re-prompt and routing/feedback defects informed these source changes:
+
+- Native recovery cues are wheel-first. Default gestures were not changed; keyboard F2 remains usable
+  only on hosts delivering it. No promise is made that Honda forwards F2.
+- Explicit **Enable reply sound** answers once: native ready without a browser unlock requirement (not
+  speaker proof), real-browser unlocked after awaited play, already ready, still locked, call-held or busy.
+  Mount and automatic key-unlock attempts remain silent. No audio unlock/play is attempted during call,
+  arming, capture or reply playback. Native status uses the existing pad-event/single-arbiter cue; busy
+  feedback waits for the microphone to close instead of being recorded into the memo.
+- Recent-key speech is a bounded route/key/press-or-release/action-or-refusal summary. Exact raw logs,
+  parked inspection and upload remain unchanged. Host callbacks log exact masks/diagnostics but speak a
+  concise restriction/availability cue; ordinary user outcomes are not blanket-suppressed.
+- Deliberate menu/navigation cues replace only ordinary public UI in the same navigation group, then
+  respect the existing speaker-tail drain. They never cut private readback, agent replies or arming safety.
+- A blocked note's native permission owner speaks the authoritative NO_SETUP message. Its correlated
+  failure is annotated as already announced; page error state and native input-lock release still occur,
+  without a second failure cue. Other permission denials retain their normal feedback.
+
+Compiled framework-stub checks and fresh built Chromium regressions cover these paths. Genuine Play,
+actual Honda wheel/permission/speaker acceptance and served/hub-installed parity remain parent-owned,
+UNPROVEN. Moving NO_SETUP without an earlier grant remains BLOCKED.

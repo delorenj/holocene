@@ -46,8 +46,10 @@ await page.addInitScript(roster => {
     playSummary: (...args) => window.__calls.push(['summary', ...args]),
     clearDigest: (...args) => window.__calls.push(['clear', ...args]),
     interruptSummary: (...args) => window.__calls.push(['interrupt', ...args]),
-    startFor: name => window.__calls.push(['record', name]),
-    stop: () => window.__calls.push(['stop']),
+    captureVersion: () => 2,
+    beginCapture: (id, name) => { window.__attempt = id; window.__calls.push(['record', name]) },
+    cancelCapture: id => window.__hnCaptureCancelled(id),
+    stopCapture: () => window.__calls.push(['stop']),
     padEvent: event => window.__calls.push(['event', JSON.parse(event)]),
   }
 }, roster)
@@ -135,10 +137,10 @@ try {
   assert.equal(await count('summary'), prior, 'late digest cannot speak during mic startup')
   assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c[0] === 'record')), [['record', 'ALPHA']])
   assert.equal(await page.locator('.back').isDisabled(), true)
-  await page.evaluate(() => window.__hnStarted(true, '')); await page.waitForFunction(() => document.querySelector('.rec')?.textContent.includes('Stop'))
+  await page.evaluate(() => window.__hnCaptureStarted(window.__attempt, true, '')); await page.waitForFunction(() => document.querySelector('.rec')?.textContent.includes('Stop'))
   await page.evaluate(() => window.__hnControl({ action: 'select_next' }))
   assert.equal(await page.locator('.focus-head strong').innerText(), 'ALPHA')
-  await page.evaluate(() => window.__hnStopped('', 'audio/ogg'))
+  await page.evaluate(() => window.__hnCaptureStopped(window.__attempt, '', 'audio/ogg'))
   await page.waitForFunction(() => !document.querySelector('.rec')?.textContent.includes('Stop'))
   assert.deepEqual(uploads, [], 'empty fixture never sends or makes a fake reply')
   assert.deepEqual(errors, [])
