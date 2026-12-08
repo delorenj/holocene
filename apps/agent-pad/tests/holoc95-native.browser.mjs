@@ -1,7 +1,7 @@
 // HOLOC-95 native-half residuals that cross into the page: isolated Chromium, built assets, every native effect a fixture.
 // This is NOT Honda, permission-dialog, audible-speaker or Play-trust proof.
 import assert from 'node:assert/strict'
-import { rig, command, browser, server, errors } from './driving-fixture.mjs'
+import { rig, command, choose, browser, server, errors } from './driving-fixture.mjs'
 
 const cancels = page => page.evaluate(() => window.__calls.filter(c => c.op === 'cancel-start').length)
 const events = page => page.evaluate(() => window.__events)
@@ -94,6 +94,95 @@ try {
     assert.equal((await events(page)).filter(e => e.t === 'menu_state').length, sent, 'unchanged state is not re-sent')
     await context.close()
     console.log('PASS F-Q5 Wingman menu state: reported closed on mount, open with the menu, closed on Cancel, never re-sent unchanged')
+  }
+
+  if (on('fq3cancel')) {
+    // F-Q3 (round 4): a page-initiated Cancel ("Cancel spoken capture", a Cancel key) is also said by exactly one side. The real host
+    // answers asynchronously: it speaks the state natively and flags the callback as spoken. A host that stays silent (an older one,
+    // or a cancel with no live capture) leaves the page to speak it.
+    const MSG = 'Capture cancelled; nothing delivered.'
+    for (const [name, host] of [['sync flagged answer', 'sync'], ['5 ms flagged answer', 5], ['20 ms flagged answer', 20], ['250 ms flagged answer', 250],
+      ['host stays silent', 'silent'], ['older host, unflagged answer', 'older']]) {
+      const { page, context } = await rig('wingman', 'driving')
+      await page.waitForFunction(() => window.__calls.some(c => c.path?.endsWith('/projects')))
+      await page.evaluate(host => {
+        const N = window.HoloceneNative
+        N.captureFocus = () => { window.__hnFocusCaptureState('Listening…', false) }
+        N.cancelFocus = () => {
+          if (host === 'silent') return
+          const answer = () => {
+            if (host === 'older') { window.__hnFocusCaptureState('Capture cancelled; nothing delivered.'); return }
+            window.__spoken.push('HOST:Capture cancelled; nothing delivered.')
+            window.__hnFocusCaptureState('Capture cancelled; nothing delivered.', true)
+          }
+          if (host === 'sync') answer(); else setTimeout(answer, host === 'older' ? 0 : host)
+        }
+      }, host)
+      await choose(page, 'Record focus draft')
+      await page.waitForTimeout(100)
+      const before = await page.evaluate(() => window.__spoken.length)
+      await command(page, 'cancel')
+      await page.waitForTimeout(900)
+      const heard = (await page.evaluate(b => window.__spoken.slice(b), before)).filter(t => t === MSG || t === 'HOST:' + MSG)
+      assert.equal(heard.length, 1, `cancel was spoken ${heard.length} times (${name}): ${JSON.stringify(heard)}`)
+      await context.close()
+    }
+    // A later, different state is never swallowed by the cancel bookkeeping.
+    const { page, context } = await rig('wingman', 'driving')
+    await page.waitForFunction(() => window.__calls.some(c => c.path?.endsWith('/projects')))
+    await page.evaluate(() => { window.HoloceneNative.cancelFocus = () => { window.__hnFocusCaptureState('Capture cancelled; nothing delivered.', true) } })
+    await choose(page, 'Record focus draft'); await command(page, 'cancel'); await page.waitForTimeout(700)
+    await page.evaluate(() => window.__hnFocusCaptureState('Capture state five.')); await page.waitForTimeout(80)
+    assert.equal(await page.evaluate(() => window.__spoken.filter(t => t === 'Capture state five.').length), 1, 'a state after a cancel was lost')
+    await context.close()
+    console.log('PASS F-Q3 page-initiated cancel: spoken once whether the host answers at once, late, unflagged or not at all')
+  }
+
+  if (on('n4')) {
+    // N4 (round 4): Replay on a selection whose digest is not loaded says its outcome aloud on every path. The wait stays armed until the host
+    // says "playing" (silent, success) or "unavailable"; a host that refuses without a phase is caught by the 8 s timer; a hidden screen,
+    // which the native bridge cannot speak to, ends the wait quietly instead of queueing a cue nobody can hear.
+    const AFTER = 'Refreshing the summary.'
+    async function replay(kind, { hidden = false } = {}) {
+      const r = await rig('pad', 'driving')
+      await r.page.waitForSelector('.tile'); await r.page.waitForTimeout(80)
+      await r.page.clock.install()
+      await r.page.evaluate(({ kind, hidden }) => {
+        window.HoloceneNative.selectDigest = agent => setTimeout(() => window.__hnDigest(agent, { agentId: agent, status: 'available', text: 'alpha finished',
+          sourceSessionId: 'session-1', digestId: 'a'.repeat(64), sourceAt: new Date().toISOString() }), hidden ? 300 : 0)
+        window.HoloceneNative.playSummary = agent => {
+          window.__calls.push({ op: 'summary' })
+          if (kind === 'silent') return // a silent refusal: busy, untrusted, not fresh (no phase at all)
+          setTimeout(() => { window.__hnSummary(agent, 'loading'); setTimeout(() => window.__hnSummary(agent, kind), 20) })
+        }
+        window.__spoken.length = 0
+      }, { kind, hidden })
+      await choose(r.page, 'Replay selected session summary')
+      if (hidden) await r.page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }))
+      if (!hidden) await r.page.waitForFunction(() => window.__calls.some(c => c.op === 'summary'))
+      else await r.page.waitForTimeout(700) // the digest (300 ms on the page clock) arrives while the screen is hidden
+      await r.page.clock.fastForward(9_000)
+      await r.page.waitForTimeout(50)
+      const spoken = await r.page.evaluate(() => window.__spoken.slice())
+      const calls = await r.page.evaluate(() => window.__calls.filter(c => c.op === 'summary').length)
+      await r.context.close()
+      return { after: spoken.slice(spoken.indexOf(AFTER) + 1), spoken, calls }
+    }
+    const said = after => after.filter(t => /unavailable|Nothing played/i.test(t))
+    const failed = await replay('unavailable')
+    assert.equal(failed.calls, 1)
+    assert.deepEqual(said(failed.after), ['Summary voice unavailable. Nothing played.'], `a summary the host could not play was never said aloud: ${JSON.stringify(failed.spoken)}`)
+    const refused = await replay('silent')
+    assert.equal(refused.calls, 1)
+    assert.deepEqual(said(refused.after), ['Summary voice unavailable. Nothing played.'], `a summary the host silently refused was never said aloud: ${JSON.stringify(refused.spoken)}`)
+    const played = await replay('playing')
+    assert.equal(played.calls, 1)
+    assert.deepEqual(said(played.after), [], `a summary that played was followed by a false "unavailable": ${JSON.stringify(played.spoken)}`)
+    const hiddenRun = await replay('playing', { hidden: true })
+    assert.equal(hiddenRun.calls, 0, 'a hidden screen asked the host to play')
+    assert.ok(!hiddenRun.spoken.some(t => /held while the screen is hidden/i.test(t)), `an unhearable hidden-screen cue was queued: ${JSON.stringify(hiddenRun.spoken)}`)
+    assert.deepEqual(said(hiddenRun.after), [], 'the hidden wait did not end quietly')
+    console.log('PASS N4 refresh-and-replay: a failed or refused summary is said aloud, a playing one is not contradicted, a hidden screen ends quietly')
   }
   assert.deepEqual(errors, [])
 } finally { await browser.close(); await new Promise(done => server.close(done)) }

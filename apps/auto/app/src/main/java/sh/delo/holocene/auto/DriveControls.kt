@@ -80,11 +80,17 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
      * Explicit long bindings remain on release; with no explicit MENU, an extended hold opens navigation.
      * Removing an entry really unmaps that key; updates with no reachable escape are refused by the host.
      *
-     * Implicit hold-to-MENU (HOLOC-95 F-Q6): while a Previous (or, failing that, Next) key is mapped and nothing else
-     * opens the menu, holding it opens navigation although the mapping text has no MENU entry for it. That is deliberate:
-     * it is the wheel-first recovery route (the Honda delivers MEDIA_PREVIOUS, not F2) and the last one a driver has when
-     * every explicit MENU binding was removed. Restricting it to explicit bindings would leave exactly that driver with
-     * no spoken way back. It is documented in DEV.md and pinned by KeyMappingTest.
+     * Implicit hold-to-MENU (HOLOC-95 F-Q6): a mapped navigation key (Previous; Next only when no Previous is mapped) opens
+     * navigation when it is held, although the mapping text has no MENU entry for it. It does not wait for a missing explicit
+     * binding: whether or not another key is bound to MENU, such a key with no long binding of its own resolves a hold of
+     * [DriveControls.LONG_MS] to MENU (see [hold]). Two refinements keep its other meanings intact:
+     *  - a Next-only map keeps Next's immediate short press and opens MENU at the [DriveControls.NAVIGATION_ESCAPE_MS] hold
+     *    ([immediateEscape]);
+     *  - a navigation key that has a long binding of its own keeps it, and opens MENU at the [DriveControls.NAVIGATION_ESCAPE_MS]
+     *    hold only while no key at all is bound to MENU ([escapeHold]).
+     * That is deliberate: it is the wheel-first recovery route (the Honda delivers MEDIA_PREVIOUS, not F2) and the last one a
+     * driver has when every explicit MENU binding was removed. Restricting it to explicit bindings would leave exactly that
+     * driver with no spoken way back. It is documented in DEV.md and pinned by Holoc95NativeTest.
      */
     private fun escapeKeys(): Set<Int> {
         val previous = short.filter { it.key !in Keys.PROTECTED && it.value == DriveAction.SELECT_PREV }.keys

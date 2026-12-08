@@ -37,6 +37,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     /** Reply playback phases for the page (started | ended | error | deferred), keyed by the page's reply id. */
     var onReplyPhase: ((id: String, phase: String, detail: String) -> Unit)? = null
     var onSummaryPhase: ((String) -> Unit)? = null
+    private val heardCallbacks = HashMap<String, () -> Unit>()
 
     /** Every arbiter decision as compact JSON (the page posts it as a client event). */
     var onDecision: ((String) -> Unit)? = null
@@ -96,6 +97,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         if (u.privateReadback && !arbiter.privateAllowed()) { arbiter.privacyChanged(); return }
         if (i >= u.parts.size) {
             if (u.privateReadback) onPrivatePhase?.invoke(u.id, "ended")
+            heardCallbacks.remove(u.id)?.invoke()
             arbiter.finished(u.id); return
         }
         // The arming prompt plays under the recording's own exclusive focus (taken in arm()); everything else asks for
@@ -170,8 +172,13 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
 
     // ---- what the rest of the app asks for ----
 
-    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false, readback: Boolean = false) {
+    /**
+     * [heard] runs once, when every part of this cue has been played to its end. A cue that is dropped, replaced, cut or never
+     * started never runs it, so a caller that must not lose what it said (the mapping repair notice) can say it again later.
+     */
+    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false, readback: Boolean = false, heard: (() -> Unit)? = null) {
         if (parts.isEmpty()) return
+        if (heard != null) heardCallbacks[id] = heard
         val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note, readback = readback)
         if (replaceCurrentGroup) arbiter.offerReplacingCue(u) else arbiter.offer(u)
     }
@@ -296,6 +303,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     /** The activity left the screen: cues and acks are dropped. A private readback is a cue, so each one waiting is reported "cancelled" (HOLOC-95 R2Q). */
     fun dropFeedback() {
         val waiting = arbiter.queued.filter { it.privateReadback }
+        arbiter.queued.forEach { heardCallbacks.remove(it.id) } // a dropped cue was not heard
         arbiter.dropFeedback()
         waiting.forEach { onPrivatePhase?.invoke(it.id, "cancelled") }
     }

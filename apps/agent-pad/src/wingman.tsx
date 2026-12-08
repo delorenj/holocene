@@ -12,6 +12,8 @@ import {
   replaceSession, saveAck, savedChoices, toggleChoice, newSessionId, reconnect, readPendingCreate, missingSession,
 } from './wingman'
 
+const CANCELLED_NOTE = 'Capture cancelled; nothing delivered.'
+const CANCEL_HOST_GRACE_MS = 500
 const bg: React.CSSProperties = { minHeight: '100vh', background: '#0b0f16', color: '#e6e6e6', padding: 24, fontFamily: 'system-ui, sans-serif', fontSize: 20, lineHeight: 1.4 }
 const card: React.CSSProperties = { background: '#141a24', border: '2px solid #2a3140', borderRadius: 16, padding: 20, marginBottom: 16 }
 const btn: React.CSSProperties = { minHeight: 48, padding: '10px 20px', borderRadius: 12, border: 'none', background: '#4f8cff', color: '#fff', fontSize: 20, fontWeight: 700, cursor: 'pointer', marginRight: 12, marginTop: 8 }
@@ -41,6 +43,9 @@ export function WingmanSurface() {
   const navigator = useRef(new ActionNavigator()).current
   /** The capture-state message the native host already spoke; the note effect skips exactly that one (HOLOC-95 F-Q3). */
   const hostSaid = useRef<string | null>(null)
+  // A page-initiated native cancel (F-Q3, round 4): the host answers it asynchronously and, when it had a live capture, says the
+  // state itself. The page's own note waits this long for that flagged answer before speaking, so exactly one side says it.
+  const cancelHold = useRef<string | null>(null)
   /** Last menu state sent to the host: it hands a mapped Cancel back to the radio while nothing here is open (F-Q5). */
   const menuSent = useRef<string | null>(null)
   const [capturing, setCapturing] = useState(false)
@@ -147,8 +152,11 @@ export function WingmanSurface() {
     setCapturing(false)
     browserCapture.current?.abort()
     browserCapture.current = null
-    ;(window as any).HoloceneNative?.cancelFocus?.()
-    setNote('Capture cancelled; nothing delivered.')
+    const native = (window as any).HoloceneNative
+    // A host with cancelFocus answers a live capture's cancel itself (async, flagged as spoken); the page speaks only if it does not.
+    cancelHold.current = typeof native?.cancelFocus === 'function' ? CANCELLED_NOTE : null
+    native?.cancelFocus?.()
+    setNote(CANCELLED_NOTE)
   }
   const record = (target: 'draft' | 'mention' = 'draft') => {
     if (capturing || busy) return
@@ -354,8 +362,18 @@ export function WingmanSurface() {
   }, [])
   useEffect(() => {
     if (host.driving && note) {
-      if (hostSaid.current === note) { hostSaid.current = null; return }
+      if (hostSaid.current === note) { hostSaid.current = null; cancelHold.current = null; return }
       hostSaid.current = null
+      if (cancelHold.current === note) {
+        // The host may still be about to say it: give its flagged answer a moment, then say it here if it stayed silent
+        // (an older host, or a cancel with no live capture to report).
+        cancelHold.current = null
+        const timer = window.setTimeout(() => {
+          if (hostSaid.current === note) hostSaid.current = null
+          else sayUi(note)
+        }, CANCEL_HOST_GRACE_MS)
+        return () => window.clearTimeout(timer)
+      }
       sayUi(note)
     }
   }, [note, host.driving])
