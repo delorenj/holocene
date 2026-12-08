@@ -1,0 +1,29 @@
+# HOLOC-95 integrated-tree checks
+
+Tree: branch `holoc-95` = main b620a83 + merge holoc-95-native (8e5f5a8) + merge holoc-95-pad (38a3d3d) + one
+integration commit (display.ts pending wording; see CHANGES.md). All gates were run by the integrator on this tree
+(worktree `.worktrees/holoc-95`), scratch under
+`/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc95-int`. No adb/device/emulator, no deploy, no restart.
+
+| Gate | Command | Result |
+|---|---|---|
+| deps | `pnpm install --frozen-lockfile` (root); `npm ci` (apps/agent-pad) | both exit 0 |
+| native | `env ANDROID_HOME=/home/delorenj/Android/Sdk TMPDIR=<scratch> heavy apps/auto/gradlew -p apps/auto testDebugUnitTest lintDebug assembleDebug --max-workers=1 -I <scratch>/tmpdir.gradle "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8 -Djava.io.tmpdir=<scratch>"` | BUILD SUCCESSFUL; 31 XML suites, 265 tests, 0 failures/errors/skips; lint 0 errors (20 warnings); debug APK sha256 `9c319f115c55518258af9ad10f68b171cce3f57e6837a90f04a0ae8301d3a3b7` (plain debug, not installed) |
+| boundaries | `env -i ... TMPDIR=<scratch>/bnd heavy python3 apps/auto/tools/check_review_boundaries.py` | exit 0; 20 PASS receipts |
+| pad node | `node --test --experimental-strip-types --test-isolation=none apps/agent-pad/src/*.test.ts` | 158 tests, 158 pass, 0 fail (157 from the pad branch + 1 integration test) |
+| pad tsc | `apps/agent-pad/node_modules/.bin/tsc -p apps/agent-pad/tsconfig.json --noEmit` | exit 0 |
+| pad build | programmatic Vite, `build({configLoader:"runner",build:{outDir:<scratch>/pad-dist}})` run from apps/agent-pad under `heavy` | exit 0; `assets/index-ngSyawyo.js` 333.54 kB; sha256 `485e1c219e38f9e5ceeade1059f5fe1273702577ff105c0f3373afe4349db663` |
+| browser | per suite: `env -i PATH HOME USER LANG TMPDIR=<profile scratch root> PAD_TEST_DIST=<scratch>/pad-dist PLAYWRIGHT_MODULE=/home/delorenj/code/gruvato/node_modules/.pnpm/playwright-core@1.63.0/node_modules/playwright-core/index.mjs CHROMIUM_PATH=/home/delorenj/.local/bin/google-chrome heavy node apps/agent-pad/tests/<suite>.browser.mjs` | driving 3, cold-audio 6, focus 1, wingman 2, tile-stability 8, activity 10, review-repairs 21, holoc95-native 3 (groups sr2/fq3/fq5); all exit 0, 0 FAIL |
+| packages | `heavy pnpm --filter "./packages/*" build` | exit 0 |
+| api / web | `heavy pnpm --filter @holocene/api typecheck`; `... @holocene/web typecheck` | both exit 0 |
+| whitespace | `git diff --check main...HEAD` | clean |
+
+The new native probe receipts (7 new, 2 strengthened) and the 8 new JVM tests are the ones counted above (13 prior + 7 =
+20 receipts; 257 prior + 8 = 265 tests). The Vite asset hash differs from the implementers' individual builds because
+this is the merged tree.
+
+## Honest limits
+
+- The implementers' fail-without-fix reverts were not re-run by the integrator, except for the integration fix.
+- No device, Honda simulator or Play-trust run was done; those acceptance items stay parked for the parent's Honda check.
+- Existing unset npm-token interpolation and Vite runner/Android deprecation warnings remain visible.

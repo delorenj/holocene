@@ -16,6 +16,8 @@ export function statusCode(status: string): string {
 export function humanStatus(status: string): string {
   if (!status.startsWith(MIC_PREFIX)) return status
   const code = statusCode(status)
+  // Another permission dialog is still open: an unanswered question, not a refusal (the native cue says the same, F-Q7).
+  if (code === 'permission_pending_retry') return 'Microphone permission is awaiting an answer. Retry after it closes.'
   if (code.startsWith('permission')) return 'Microphone not allowed. Use the microphone access action, then record again.'
   if (code === 'NotAllowedError' || code === 'SecurityError') return 'Microphone not allowed. Allow microphone access, then record again.'
   if (code === 'NotFoundError') return 'No microphone found.'

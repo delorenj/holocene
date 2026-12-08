@@ -34,3 +34,12 @@ test('N3: raw mic reason codes never reach the screen or the spoken state; the c
   assert.equal(statusCode('sent → Alpha'), '')
   assert.equal(displayStatus(false, 'Alpha', 'mic unavailable: permission_denied', 18).length, 18, 'host maxLabel still bounds the humanized line')
 })
+
+test('HOLOC-95 integration: a pending permission dialog is an unanswered question, never shown or spoken as a refusal', () => {
+  // Native F-Q7(b) speaks permission_pending_retry as "awaiting an answer"; the page's own words for it must agree.
+  const pending = humanStatus('mic unavailable: permission_pending_retry')
+  assert.match(pending, /awaiting an answer/i)
+  assert.doesNotMatch(pending, /not allowed|denied/i)
+  assert.match(humanStatus('mic unavailable: permission_denied'), /not allowed/i, 'a real denial keeps its refusal wording')
+  assert.match(humanStatus('mic unavailable: permission_needed_announced'), /not allowed/i)
+})
