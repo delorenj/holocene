@@ -342,6 +342,9 @@ function renderedAt(key: string): number {
 // which it speaks ("Holocene", "Recording for Holocene", "Sent to Holocene"). Every call is feature-detected:
 // in a normal browser or an old host nothing here does anything.
 type PadEventMsg = { t: string; id?: string; name?: string; reason?: string }
+/** Longest a native start may wait on the system permission dialog before the page gives up on it (HOLOC-95 SR-2). */
+const PERMISSION_START_CEILING_MS = 120_000
+
 function emitHost(e: PadEventMsg) {
   try { (window as any).HoloceneNative?.padEvent?.(JSON.stringify(e)) } catch { /* host bridge absent */ }
 }
@@ -1711,7 +1714,16 @@ function App() {
       const started = await new Promise<{ ok: boolean; err: string }>((resolve) => {
         // A host that never answers (its arming watchdog gave up after 15 s) must not leave the pad refusing every
         // later start: after 20 s this start counts as interrupted.
-        const t = window.setTimeout(() => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }, 20000)
+        // While the system permission dialog is open the start is not silent, it is the driver's to answer (HOLOC-95 SR-2):
+        // the host says so with __hnCapturePermission(attempt, 'pending') and the watchdog moves to a long ceiling. The host
+        // still ends the attempt itself (the answer, Cancel, teardown, a real background), so the page never decides that.
+        const expire = () => { cancellingCapture.current = true; native.cancelCapture(attempt); setStatus('start timed out; waiting for discard acknowledgement') }
+        let t = window.setTimeout(expire, 20000)
+        w.__hnCapturePermission = (id: string, state: string) => {
+          if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current || state !== 'pending') return
+          window.clearTimeout(t); t = window.setTimeout(expire, PERMISSION_START_CEILING_MS)
+          setStatus('waiting for the microphone permission answer')
+        }
         w.__hnCaptureStarted = (id: string, ok: boolean, err: string) => {
           if (id !== attempt || nativeAttempt.current !== id || cancellingCapture.current) return
           window.clearTimeout(t); resolve({ ok, err })

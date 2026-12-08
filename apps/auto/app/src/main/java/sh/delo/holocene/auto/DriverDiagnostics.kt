@@ -11,6 +11,32 @@ object DriverDiagnostics {
         else -> raw
     }
 
+    /** The key bindings as a driver hears them, grouped by action, instead of the stored `MEDIA_NEXT=SELECT_NEXT;L...` text. */
+    fun bindings(mapping: KeyMapping): String = DriveAction.entries.mapNotNull { action ->
+        val press = mapping.shortEntries.filterValues { it == action }.keys.map { words(Keys.name(it)) }
+        val hold = mapping.longEntries.filterValues { it == action }.keys.map { words(Keys.name(it)) }
+        if (press.isEmpty() && hold.isEmpty()) null
+        else "${words(action.name).replaceFirstChar { it.uppercase() }}: " +
+            listOfNotNull(press.takeIf { it.isNotEmpty() }?.let { "press ${it.joinToString(", ")}" },
+                hold.takeIf { it.isNotEmpty() }?.let { "hold ${it.joinToString(", ")}" }).joinToString("; ")
+    }.joinToString(". ").ifBlank { "No key bindings." }
+
+    private fun yesNo(v: Boolean) = if (v) "yes" else "no"
+
+    /** Assistant and recognition facts without the raw `selected=... services=...` package list. */
+    fun capabilities(roleAvailable: Boolean, roleHeld: Boolean, recognition: Boolean, onDevice: Boolean, provider: String): String {
+        val who = provider.substringBefore('/').substringAfterLast('.').ifBlank { "none selected" }
+        return "Assistant role available ${yesNo(roleAvailable)}, held ${yesNo(roleHeld)}. No role change. " +
+            "Speech recognition available ${yesNo(recognition)}, on-device ${yesNo(onDevice)}. Recognition service: ${words(who)}."
+    }
+
+    /** Install source and the host's restrictions, no package URLs, bit masks or bullet characters. */
+    fun host(installer: String, playStore: String, sessionHeld: Boolean, ux: HostUx): String {
+        val from = when (installer) { playStore -> "Play Store"; "none" -> "no installer"; "unknown" -> "an unknown installer"; else -> installer.substringAfterLast('.') }
+        return "Installed from $from. Wheel session held ${yesNo(sessionHeld)}. Text restricted ${yesNo(ux.noText)}, video ${yesNo(ux.noVideo)}, " +
+            "setup ${yesNo(ux.noSetup)}. Maximum items ${ux.maxItems}. Label length ${ux.maxLabel}."
+    }
+
     private fun token(line: String, name: String): String? = Regex("(?:^| )$name=([^ ]+)").find(line)?.groupValues?.get(1)
     private fun words(value: String) = value.lowercase().replace('_', ' ')
     fun recentKeys(lines: List<String>): String {
