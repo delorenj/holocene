@@ -92,12 +92,12 @@ object AgentPadPolicy {
     ): Boolean = isPadUrl(origin, devUrl) && requestsAudioOnly && micPermissionGranted && padVisible
 
     // There is deliberately no "is the pad allowed" gate: a restricted or unknown car host gets the driving
-    // layout (see [PadModes]), never a teardown. Only Diagnostics is parked-only ([PadModes.diagnosticsAllowed]).
+    // layout (see [PadModes]), never a teardown. Diagnostics replaces its visual editor with SpokenActions.
 
     /** The JSON the page reads (HoloceneNative.hostState / window.__hnHost) to choose its layout. */
     fun hostJson(mode: PadMode, ux: HostUx): String =
         "{\"driving\":${mode == PadMode.DRIVING},\"noVideo\":${mode == PadMode.DRIVING || ux.noVideo}," +
-            "\"noText\":${ux.noText},\"maxLabel\":${ux.maxLabel},\"maxItems\":${if (ux.limitContent) ux.maxItems else 0},\"mask\":${ux.mask}}"
+            "\"noText\":${ux.noText},\"maxLabel\":${ux.maxLabel},\"maxItems\":${if (ux.limitContent) ux.maxItems else 0},\"mask\":${ux.mask},\"noKeyboard\":${ux.noKeyboard},\"noSetup\":${ux.noSetup}}"
 }
 
 /**
@@ -162,6 +162,7 @@ class AgentPadHost(
     private var startToken = 0
     private var announcing = false
     private var driving = false
+    private var restrictions = HostUx.UNKNOWN
     /**
      * Live reads use the build-injected device credential (HOLOC-73) against the Agent Pad origin; without one this is the
      * inert null client. Only a debuggable test host may swap in fixture credentials.
@@ -247,8 +248,11 @@ class AgentPadHost(
      */
     private fun focusCaptureState(message: String) {
         js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)})")
+        onPadEvent?.invoke(PadEvent(if (capture.active) "focus_recording" else "focus_idle"))
+        if (!capture.active && visible) speakUi(message)
     }
     private val capture = FocusCapture(activity.applicationContext, speech, ::focusCaptureState) { text ->
+        onPadEvent?.invoke(PadEvent("focus_idle"))
         js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
     }
 
@@ -385,7 +389,7 @@ class AgentPadHost(
             // Only the capture that asked (page still on screen) may start; a stale grant is dropped.
             val wanted = focusPending
             focusPending = false
-            if (ok && wanted && web != null && !driving && surface == AgentPadPolicy.SURFACE_WINGMAN && AgentPadPolicy.isPadUrl(web?.url, devUrl)) capture.start()
+            if (ok && wanted && web != null && surface == AgentPadPolicy.SURFACE_WINGMAN && AgentPadPolicy.isPadUrl(web?.url, devUrl)) focusCaptureState("Microphone granted. Ready; explicitly retry spoken capture.")
             else if (wanted) focusCaptureState("Capture permission denied or page no longer available.")
             return
         }
@@ -393,8 +397,11 @@ class AgentPadHost(
             val ok = grants.isNotEmpty() && grants[0] == PackageManager.PERMISSION_GRANTED
             // Only the page that asked (still on screen) gets an answer; a stale result is dropped.
             if (!state.takeNativePending() || web == null) return
-            if (ok) startNative()
-            else js("window.__hnStarted && window.__hnStarted(false, 'permission_denied')")
+            if (ok) {
+                // A grant is consent, not an implicit Record click. Avoid recording on a changed page/mode.
+                speakUi("Microphone granted. Ready; explicitly retry recording.")
+                js("window.__hnStarted && window.__hnStarted(false, 'permission_granted_retry')")
+            } else js("window.__hnStarted && window.__hnStarted(false, 'permission_denied')")
             return
         }
         if (requestCode != REQUEST_AUDIO) return
@@ -421,8 +428,8 @@ class AgentPadHost(
         if (next != hostJson) { digestBridge.interrupt(); speech.stopSummary() }
         hostJson = next
         driving = mode == PadMode.DRIVING
-        // A restricted host silences the mic: a spoken capture in flight is cancelled, undelivered.
-        if (driving) capture.cancel("driving")
+        restrictions = ux
+        // Changing modality never cancels or changes the target of a consented capture.
         pushHost()
     }
 
@@ -433,11 +440,17 @@ class AgentPadHost(
 
     /** Drive the page's own selection / record controls (steering wheel, rotary). The page stays the source of truth. */
     fun control(action: DriveAction, via: String) {
-        if (surface == AgentPadPolicy.SURFACE_WINGMAN) return
         js("window.__hnControl&&window.__hnControl({action:'${action.js}',via:'$via'})")
     }
 
-    fun recordingLive(): Boolean = state.micLive
+    fun recordingLive(): Boolean = state.micLive || announcing || state.nativePending || focusPending || capture.active
+
+    fun retry() { if (!recordingLive()) { teardown(); show() } }
+
+    private fun speakUi(text: String) {
+        speech.cue("ui:${android.os.SystemClock.elapsedRealtime()}", SpeechKind.CUE,
+            UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS, group = "ui", deferrable = false)
+    }
 
     /** The host stopped waiting (backgrounded mid-announcement): release a page that is still arming. */
     fun interruptStart() {
@@ -463,7 +476,7 @@ class AgentPadHost(
         /** Same as [start], naming the agent so the host can announce "Recording for X" before the mic opens. */
         @JavascriptInterface fun startFor(name: String) {
             activity.runOnUiThread {
-                if (web == null) return@runOnUiThread
+                if (web == null || !visible || !AgentPadPolicy.isPadUrl(web?.url, devUrl)) return@runOnUiThread
                 // A pad note takes the mic: a Wingman capture in flight ends first, undelivered.
                 capture.cancel("recording")
                 digestBridge.interrupt()
@@ -475,8 +488,9 @@ class AgentPadHost(
                     // held from here until the mic closes: nothing may play into a note.
                     announcing = true
                     if (beforeRecord?.invoke(name, go) != true) speech.arm(null, go)
-                } else if (driving) {
-                    // A permission dialog is a setup flow: never while the car moves. It is asked once while parked.
+                } else if (restrictions.noSetup) {
+                    // A grant remains usable in motion; only acquisition is blocked by NO_SETUP.
+                    speakUi(MicrophoneAccess.BLOCKED)
                     announcing = false
                     js("window.__hnStarted && window.__hnStarted(false, 'permission_needed')")
                 } else {
@@ -485,6 +499,11 @@ class AgentPadHost(
                 }
             }
         }
+
+        @JavascriptInterface fun cancelStart() { activity.runOnUiThread {
+            state.takeNativePending()
+            interruptStart()
+        } }
 
         @JavascriptInterface fun stop() {
             activity.runOnUiThread { finishNative() }
@@ -495,26 +514,37 @@ class AgentPadHost(
          * app's single speech path ([FocusCapture]); the transcript comes back as editable text on
          * window.__hnWingmanCapture. A busy mic (a pad note arming/recording, a capture in flight)
          * refuses outright instead of queueing; no recognition provider, or no mic permission while
-         * driving, also delivers nothing - the surface's typed fallback serves in every refusal. Never
-         * records in the background: pause, teardown, tab switch and driving all cancel it.
+         * NO_SETUP, also delivers nothing; a grant acquired earlier remains usable in motion. Never
+         * records in the background: pause, teardown and tab switch cancel it; a mode change does not.
          */
         @JavascriptInterface fun captureFocus() {
             activity.runOnUiThread {
-                if (web == null || !visible || surface != AgentPadPolicy.SURFACE_WINGMAN || driving || !AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
-                    focusCaptureState("Capture refused while hidden or host restricted."); return@runOnUiThread
+                if (web == null || !visible || surface != AgentPadPolicy.SURFACE_WINGMAN || !AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                    focusCaptureState("Capture refused while page hidden or untrusted."); return@runOnUiThread
                 }
                 if (capture.active) { focusCaptureState("Capture already listening."); return@runOnUiThread }
                 digestBridge.interrupt()
                 speech.stopSummary()
                 if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     capture.start()
-                } else if (!driving) {
+                } else if (!restrictions.noSetup) {
                     // A permission dialog is a setup flow: asked only while parked, like the pad's mic.
                     focusPending = true
                     activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOCUS_MIC)
-                }
+                } else focusCaptureState(MicrophoneAccess.BLOCKED)
             }
         }
+
+        @JavascriptInterface fun stopFocus() { activity.runOnUiThread { capture.stop() } }
+        @JavascriptInterface fun cancelFocus() { activity.runOnUiThread {
+            focusPending = false
+            capture.cancel("operator")
+        } }
+
+        /** Local interface readback only; never assigns or synthesizes an agent reply voice. */
+        @JavascriptInterface fun speakUi(text: String) { activity.runOnUiThread {
+            if (visible && AgentPadPolicy.isPadUrl(web?.url, devUrl)) this@AgentPadHost.speakUi(text)
+        } }
 
         /**
          * Play a reply natively (assistant speech, transient may-duck focus) instead of in the WebView `<audio>`
@@ -682,8 +712,9 @@ class AgentPadHost(
                     held?.deny()
                     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                         resolve(request, true)
-                    } else if (driving) {
-                        request.deny() // no permission dialog while the car moves
+                    } else if (restrictions.noSetup) {
+                        speakUi(MicrophoneAccess.BLOCKED)
+                        request.deny() // NO_SETUP forbids acquisition, not a previously consented mic
                     } else {
                         held = request
                         activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)

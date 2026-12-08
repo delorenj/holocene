@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve, extname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright-core')
-const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.PAD_TEST_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const server = createServer(async (req, res) => {
   try {
     const path = resolve(dist, '.' + new URL(req.url, 'http://fixture').pathname.replace(/^\/$/, '/index.html'))
@@ -40,6 +40,7 @@ await page.addInitScript(roster => {
   const interval = window.setInterval
   window.setInterval = (fn, ms, ...rest) => { if (ms === 60000) window.__refreshDigest = fn; return interval(fn, ms, ...rest) }
   window.HoloceneNative = {
+      hostState: () => JSON.stringify({ driving: false, noText: false, noVideo: false, noKeyboard: false, noSetup: false }),
     selectDigest: (...args) => window.__calls.push(['select', ...args]),
     refreshDigest: (...args) => window.__calls.push(['refresh', ...args]),
     playSummary: (...args) => window.__calls.push(['summary', ...args]),

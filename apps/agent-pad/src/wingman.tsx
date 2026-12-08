@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { durableGet, durableSet } from './durable'
+import { ActionNavigator, commandKey, normHost, readHost, sayUi, type DrivingAction } from './driving'
+import { limitLabel } from './display'
 import { focusTransport } from './focus-transport'
 import {
   type FocusProject, type SessionView, type ProjectChoice, type PendingCreate,
@@ -30,6 +32,14 @@ export function WingmanSurface() {
   // Immutable editor snapshot: background reads cannot silently advance the correction's precondition.
   const [editor, setEditor] = useState<{ kind: Editor; view: SessionView } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [host, setHost] = useState(readHost)
+  const [actionLabel, setActionLabel] = useState('Session focus')
+  const navigator = useRef(new ActionNavigator()).current
+  const [capturing, setCapturing] = useState(false)
+  const captureTarget = useRef<'draft' | 'mention' | null>(null)
+  const browserCapture = useRef<any>(null)
+  const control = useRef<(action?: string) => void>(() => {})
+  const actionsRef = useRef<DrivingAction[]>([])
   const pending = useRef<PendingCreate | null>(null)
   const [recovering, setRecovering] = useState(false)
   const [readFailed, setReadFailed] = useState(false)
@@ -105,19 +115,57 @@ export function WingmanSurface() {
   }, [phase])
   useEffect(() => {
     ;(window as any).__hnWingmanCapture = (text: unknown) => {
-      if (typeof text === 'string') { setDraft(text); setNote('Capture ready. Read back and correct before saving; nothing was sent.') }
+      if (typeof text === 'string' && captureTarget.current) {
+        if (captureTarget.current === 'mention') setMention(text)
+        else setDraft(text)
+        captureTarget.current = null
+        setCapturing(false)
+        setNote('Capture ready. Read back and correct before saving; nothing was sent.')
+      }
     }
-    ;(window as any).__hnFocusCaptureState = (state: string) => setNote(state)
+    ;(window as any).__hnFocusCaptureState = (state: string) => {
+      setNote(state)
+      const active = /^(Listening|Opening|Finishing)/.test(state)
+      setCapturing(active)
+      if (!active) captureTarget.current = null
+    }
     return () => { delete (window as any).__hnWingmanCapture; delete (window as any).__hnFocusCaptureState }
   }, [])
-  const record = () => {
-    const capture = nativeCapture()
-    if (!capture) { setNote('Spoken capture unavailable; type your focus below.'); return }
+  const cancelCapture = () => {
+    captureTarget.current = null
+    setCapturing(false)
+    browserCapture.current?.abort()
+    browserCapture.current = null
+    ;(window as any).HoloceneNative?.cancelFocus?.()
+    setNote('Capture cancelled; nothing delivered.')
+  }
+  const record = (target: 'draft' | 'mention' = 'draft') => {
+    if (capturing || busy) return
+    captureTarget.current = target
+    setCapturing(true)
     setNote('Requesting spoken capture…')
-    try { capture.captureFocus?.() } catch { setNote('Capture unavailable; type your focus below.') }
+    const capture = nativeCapture()
+    if (capture) {
+      try { capture.captureFocus?.() } catch { captureTarget.current = null; setCapturing(false); setNote('Capture unavailable. Record again to retry.') }
+      return
+    }
+    const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (!Recognition) { captureTarget.current = null; setCapturing(false); setNote('Speech recognition unavailable on this browser. Nothing captured.'); return }
+    try {
+      const engine = new Recognition()
+      browserCapture.current = engine
+      engine.lang = 'en-US'; engine.interimResults = false
+      engine.onresult = (e: any) => {
+        if (browserCapture.current !== engine) return
+        ;(window as any).__hnWingmanCapture?.(e.results?.[0]?.[0]?.transcript)
+      }
+      engine.onerror = () => { if (browserCapture.current === engine) { captureTarget.current = null; setCapturing(false); setNote('Capture unavailable or no speech heard. Nothing delivered.') } }
+      engine.onend = () => { if (browserCapture.current === engine) { browserCapture.current = null; setCapturing(false) } }
+      engine.start()
+    } catch { captureTarget.current = null; setCapturing(false); setNote('Capture unavailable. Nothing delivered.') }
   }
   const openEditor = (kind: Editor) => {
-    if (!view) return
+    if (!view || capturing || busy) return
     setEditor({ kind, view })
     setDraft(kind === 'replace' ? view.session.guidance : '')
     setChoices(savedChoices(view.session.projects))
@@ -127,7 +175,7 @@ export function WingmanSurface() {
     void registry()
   }
   const save = async () => {
-    if (busy || !draft.trim()) return
+    if (busy || capturing || !draft.trim()) return
     setBusy(true)
     try {
       const prior = pending.current
@@ -162,7 +210,7 @@ export function WingmanSurface() {
     } finally { setBusy(false) }
   }
   const mutate = async () => {
-    if (!editor || busy) return
+    if (!editor || busy || capturing) return
     const { kind, view: frozen } = editor
     if (!frozen.etag) { setNote('Missing revision; reconnect before correcting.'); return }
     setBusy(true)
@@ -184,6 +232,103 @@ export function WingmanSurface() {
       setNote(`Change not confirmed (${reply.status}); re-read before retrying. Invalid/missing ETag is not accepted.`)
     } finally { setBusy(false) }
   }
+  const startNew = () => {
+    pending.current = null; setRecovering(false); setEditor(null); setView(null); setDraft(''); setChoices([]); setNote(''); void registry(); setPhase('capture')
+  }
+  const readback = () => {
+    const current = viewRef.current
+    const focus = phase === 'capture' || editor ? draft : current?.session.guidance
+    const selectedProjects = phase === 'capture' || editor ? choices : savedChoices(current?.session.projects ?? [])
+    const original = phase === 'active' && !editor && current && current.session.original_text !== current.session.guidance
+      ? `Original capture: ${current.session.original_text}. ` : ''
+    sayUi(`Focus ${focus || 'empty'}. ${original}${selectedProjects.map((p, i) => `Priority ${i + 1}: ${p.mention}${p.project_id ? '' : ', unresolved'}`).join('. ')}. ${current ? monitoringLine(monitoringAt(current.monitoring, Date.now(), readFailed).status) : 'Not saved.'}`)
+  }
+  const editing = phase === 'capture' || !!editor && editor.kind !== 'end'
+  const canPick = phase === 'capture' || editor?.kind === 'replace'
+  const endedNow = !!view && (view.session.ended_at !== null || view.monitoring.status === 'ended')
+  const actions: DrivingAction[] = capturing ? [
+    { id: 'stop-capture', label: 'Stop spoken capture', run: () => {
+      if (browserCapture.current) browserCapture.current.stop()
+      else (window as any).HoloceneNative?.stopFocus?.()
+    } },
+    { id: 'cancel-capture', label: 'Cancel spoken capture', run: cancelCapture },
+  ] : [
+    { id: 'readback', label: 'Read focus and priorities back', run: readback },
+    ...(phase === 'unavailable' ? [{ id: 'retry', label: 'Retry reconnect', run: () => { void boot() } }] : []),
+    ...(editing ? [{ id: 'record', label: 'Record focus draft', run: () => record() }] : []),
+    ...(canPick ? [
+      ...projects.map(p => ({ id: `project:${p.project_id}`, label: `${choices.some(c => c.project_id === p.project_id) ? 'Remove' : 'Add'} project ${p.name}`, run: () => {
+        setChoices(cur => toggleChoice(cur, p)); sayUi(`${choices.some(c => c.project_id === p.project_id) ? 'Removed' : 'Added'} project ${p.name}. Priority order follows explicit picks.`)
+      } })),
+      ...choices.map((p, i) => ({ id: `remove:${i}:${p.mention}`, label: `Remove priority ${i + 1}: ${p.mention}`, run: () => { setChoices(cur => cur.filter((_, n) => n !== i)); sayUi(`Removed ${p.mention}.`) } })),
+      { id: 'record-mention', label: 'Record unresolved project mention', run: () => record('mention') },
+      { id: 'read-mention', label: 'Read unresolved project mention', run: () => sayUi(mention || 'No unresolved mention recorded.') },
+      ...(mention.trim() ? [{ id: 'add-mention', label: 'Add recorded unresolved mention', run: () => {
+        setChoices(cur => [...cur, { mention: mention.trim() }]); setMention(''); sayUi('Unresolved mention added. No project ID inferred.')
+      } }] : []),
+    ] : []),
+    ...(phase === 'capture' ? [{ id: 'save', label: recovering ? 'Reconfirm create using retained identity' : 'Save focus', run: () => {
+      if (!draft.trim()) sayUi('No draft. Record focus first.')
+      else void save()
+    } }] : []),
+    ...(phase === 'active' && !endedNow && !editor ? (['amend', 'replace', 'end'] as const).map(kind => ({
+      id: kind, label: `${kind} saved focus`, run: () => { openEditor(kind); sayUi(`Editing ${kind}, revision ${view?.session.revision}. ${kind === 'end' ? 'Confirm end or Cancel.' : 'Record a draft, read it back, then confirm.'}`) },
+    })) : []),
+    ...(editor ? [
+      { id: 'confirm', label: `Confirm ${editor.kind}`, run: () => { if (editor.kind !== 'end' && !draft.trim()) sayUi('No draft. Record first.'); else void mutate() } },
+      { id: 'cancel-edit', label: 'Cancel edit', run: () => { cancelCapture(); setEditor(null); setNote('Edit cancelled. Saved focus unchanged.') } },
+    ] : []),
+    ...(endedNow ? [{ id: 'new', label: 'Start a new focus', run: startNew }] : []),
+    { id: 'refresh', label: 'Read monitoring observations', run: () => {
+      const current = viewRef.current
+      if (!current) { sayUi('No saved focus.'); return }
+      const m = monitoringAt(current.monitoring, Date.now(), readFailed)
+      sayUi(`${monitoringLine(m.status)}. ${m.projects.map(p => `${p.mention}: ${projectLine(p)}. ${p.observations.map(o => `${o.state || 'unavailable'}, ${o.reason || 'unavailable'}, ${o.freshness}, observed ${o.observed_at || 'unknown'}, last progress ${o.last_progress_at || 'unknown'}, unchanged since ${o.unchanged_since || 'unknown'}`).join('. ')}`).join('. ')}. Unchanged duration is not proof of a stall.`)
+    } },
+    { id: 'reconnect', label: 'Refresh saved focus and registry', run: () => { void refresh(); void registry(); sayUi('Refreshing. Saved identity and open editor precondition retained.') } },
+  ]
+  actionsRef.current = actions
+  control.current = (action) => {
+    if (busy) { sayUi('Request pending. No duplicate confirmation sent.'); return }
+    const current = actionsRef.current
+    if (action === 'cancel') {
+      if (capturing) cancelCapture()
+      else { navigator.close(); if (editor) { setEditor(null); setNote('Edit cancelled. Saved focus unchanged.') } else sayUi('Menu cancelled.') }
+    } else if (action === 'stop') {
+      if (capturing) current.find(a => a.id === 'stop-capture')?.run()
+    } else if (action === 'menu') {
+      const selected = navigator.enter(current)
+      setActionLabel(selected?.label ?? 'No actions available')
+      sayUi(selected?.label ?? 'No actions available')
+    } else if (action === 'select_next' || action === 'select_prev') {
+      const selected = navigator.move(current, action === 'select_next' ? 1 : -1)
+      setActionLabel(selected?.label ?? 'No actions available'); sayUi(selected?.label ?? 'No actions available')
+    } else if (action === 'toggle_record') {
+      if (capturing) {
+        if (navigator.id === 'cancel-capture') current.find(a => a.id === 'cancel-capture')?.run()
+        else current.find(a => a.id === 'stop-capture')?.run()
+      } else if (!navigator.apply(current)) { const next = navigator.enter(current); setActionLabel(next?.label ?? ''); sayUi('Choose an action before confirming. ' + (next?.label ?? '')) }
+    }
+  }
+  useEffect(() => {
+    const w = window as any
+    w.__hnControl = (c: { action?: string }) => control.current(c?.action)
+    w.__hnHost = (h: unknown) => setHost(normHost(h))
+    const key = (e: KeyboardEvent) => { const action = commandKey(e); if (action) { e.preventDefault(); control.current(action) } }
+    const textFocus = () => {
+      const typing = document.activeElement instanceof HTMLElement && !!document.activeElement.closest('input,textarea,[contenteditable=true]')
+      w.HoloceneNative?.padEvent?.(JSON.stringify({ t: 'text_focus', reason: typing ? 'on' : 'off' }))
+    }
+    document.addEventListener('focusin', textFocus)
+    document.addEventListener('focusout', textFocus)
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('keydown', key); document.removeEventListener('focusin', textFocus); document.removeEventListener('focusout', textFocus); delete w.__hnControl; delete w.__hnHost; browserCapture.current?.abort() }
+  }, [])
+  useEffect(() => { if (host.driving && note) sayUi(note) }, [note, host.driving])
+  // One action label, never transcripts, project lists, editors, animation or a setup dialog in the restricted view.
+  if (host.driving || host.noText || host.noKeyboard) return <div style={bg} data-driving="true">
+    <button style={btn} onClick={() => control.current('toggle_record')}>{limitLabel(actions.find(a => a.id === navigator.id)?.label ?? (navigator.id ? 'Choose action' : actionLabel), host.maxLabel)}</button>
+  </div>
   const picker = <div>
     <p>Explicit project picks — tap order is priority order. No IDs or dates are inferred from speech.</p>
     {projects.map(p => <button type="button" key={p.project_id} style={{ ...ghost, background: choices.some(x => x.project_id === p.project_id) ? '#234d88' : 'none' }}
@@ -194,7 +339,7 @@ export function WingmanSurface() {
     <input aria-label="Unresolved project mention" value={mention} onChange={e => setMention(e.target.value)} style={{ ...area, minHeight: 48 }} />
     <button type="button" style={ghost} onClick={() => { if (mention.trim()) setChoices(cur => [...cur, { mention: mention.trim() }]); setMention('') }}>Add unresolved mention</button>
   </div>
-  const captureEditor = <><button type="button" style={btn} onClick={record}>Record</button>
+  const captureEditor = <><button type="button" style={btn} onClick={() => record()}>Record</button>
     <textarea aria-label="Focus text" style={area} value={draft} onChange={e => setDraft(e.target.value)} maxLength={8000} /></>
   if (phase === 'loading') return <div style={bg}>Reading focus…</div>
   if (phase === 'unavailable') return <div style={bg}><p role="status">{note}</p><button style={btn} onClick={() => void boot()}>Retry reconnect</button></div>
@@ -222,8 +367,6 @@ export function WingmanSurface() {
         {editor.kind === 'end' && <p>End this focus? Guidance and history remain readable.</p>}
         <button style={btn} disabled={busy || (editor.kind !== 'end' && !draft.trim())} onClick={() => void mutate()}>Confirm {editor.kind}</button>
         <button style={ghost} disabled={busy} onClick={() => setEditor(null)}>Cancel</button></>}</div>}
-    {ended && <div style={card}><p>This focus has ended; history is kept.</p><button style={btn} onClick={() => {
-      pending.current = null; setRecovering(false); setEditor(null); setView(null); setDraft(''); setChoices([]); setNote(''); void registry(); setPhase('capture')
-    }}>Start a new focus</button></div>}<p role="status">{note}</p>
+    {ended && <div style={card}><p>This focus has ended; history is kept.</p><button style={btn} onClick={startNew}>Start a new focus</button></div>}<p role="status">{note}</p>
   </div>
 }

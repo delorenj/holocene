@@ -19,11 +19,11 @@ object PadTabs {
 
     /**
      * Wingman goes everywhere the pad goes: it is the same WebView, and [PadModes] already fails closed
-     * to the driving layout for a host that is not provably parked. Only Diagnostics is parked-only.
+     * to the driving layout for a host that is not provably parked. Diagnostics uses a spoken strategy under restrictions.
      */
-    fun allowed(tab: PadTab, mode: PadMode): Boolean =
-        tab != PadTab.DIAGNOSTICS || PadModes.diagnosticsAllowed(mode)
+    @Suppress("UNUSED_PARAMETER")
+    fun allowed(tab: PadTab, mode: PadMode): Boolean = true
 
-    /** The tab bar itself is parked-only; driving shows the pad alone (see MainActivity.applyMode). */
+    /** The visual tab bar is hidden under restrictions; driving navigation uses SpokenActions instead (see MainActivity.applyMode). */
     fun barVisible(mode: PadMode): Boolean = mode != PadMode.DRIVING
 }

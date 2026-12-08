@@ -1,0 +1,73 @@
+package sh.delo.holocene.auto
+
+/** One nonvisual strategy for existing operations. The Activity supplies effects, never menu policy. */
+class SpokenActions {
+    data class Item(val id: String, val label: String)
+    var items: List<Item> = emptyList()
+        private set
+    var index = 0
+        private set
+    val open: Boolean get() = items.isNotEmpty()
+    val selected: Item? get() = items.getOrNull(index)
+
+    fun enter(next: List<Item>): String {
+        items = next
+        index = 0
+        return selected?.label ?: "No actions available."
+    }
+    fun move(delta: Int): String {
+        if (open) index = Math.floorMod(index + delta, items.size)
+        return selected?.label ?: "No actions available."
+    }
+    fun close() { items = emptyList(); index = 0 }
+}
+
+/** Permission is consent, not a layout flag. NO_SETUP blocks a dialog, never an existing grant. */
+object MicrophoneAccess {
+    enum class Step { RECORD, REQUEST, BLOCKED_NO_SETUP }
+    fun step(granted: Boolean, ux: HostUx): Step = when {
+        granted -> Step.RECORD
+        ux.noSetup -> Step.BLOCKED_NO_SETUP
+        else -> Step.REQUEST
+    }
+    const val BLOCKED = "Microphone not granted. The host forbids permission setup now. " +
+        "Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
+}
+
+object DrivingDiagnostics {
+    val items = listOf(
+        SpokenActions.Item("host", "Inspect host, installer and restrictions"),
+        SpokenActions.Item("capabilities", "Read assistant and recognition capabilities"),
+        SpokenActions.Item("inspect", "Toggle spoken key inspection"),
+        SpokenActions.Item("recent-keys", "Read recent full key diagnostics"),
+        SpokenActions.Item("mapping", "Read current key bindings"),
+        SpokenActions.Item("reset", "Reset key bindings"),
+        SpokenActions.Item("feedback", "Toggle drive feedback"),
+        SpokenActions.Item("media", "Toggle MediaSession"),
+        SpokenActions.Item("microphone", "Microphone access"),
+        SpokenActions.Item("upload", "Upload key log"),
+        SpokenActions.Item("fixtures", "Read diagnostic fixtures and events"),
+        SpokenActions.Item("preview", "Preview canned input, never send"),
+        SpokenActions.Item("mic-probe", "Six second microphone probe, no audio saved"),
+        SpokenActions.Item("asr-probe", "Final speech recognition probe and local acknowledgement"),
+        SpokenActions.Item("cancel-probe", "Cancel diagnostic capture and preview"),
+        SpokenActions.Item("privacy", "Read privacy notice"),
+    ) + DriveAction.entries.flatMap { action -> listOf("press", "hold").map { kind ->
+        SpokenActions.Item("learn:${action.name}:$kind", "Learn or rebind ${action.name}, $kind")
+    } }
+}
+
+object DriveRoutes {
+    fun activity(resumed: Boolean): Boolean = resumed
+    fun media(resumed: Boolean, enabled: Boolean, automotive: Boolean): Boolean = resumed && enabled && automotive
+}
+
+/** Android TTS has a per-call size bound. Readback keeps every character, without assigning a reply voice. */
+object UiReadback {
+    fun parts(text: String): List<SpeechPart> = text.chunked(1200).map { SpeechPart.Say(it) }
+}
+
+const val AUTO_PRIVACY_NOTICE = "Holocene Auto records microphone audio only after explicit recording input and microphone consent. " +
+    "Agent Pad notes are uploaded to the selected agent. Wingman speech becomes a draft; saving focus is a separate confirmation. " +
+    "Diagnostic microphone probes do not save audio. Key diagnostics record input metadata. Cancel discards the active capture. " +
+    "The full privacy policy is at holocene dot delo dot sh slash auto slash privacy."

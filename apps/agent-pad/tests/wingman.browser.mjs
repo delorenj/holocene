@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright-core')
-const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+const dist = process.env.PAD_TEST_DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const server = createServer(async (req, res) => {
   try {
     const path = resolve(dist, '.' + new URL(req.url, 'http://fixture').pathname.replace(/^\/$/, '/index.html'))
@@ -30,7 +30,7 @@ async function fixture(scenario = 'active', prefs) {
   // The seed is native SharedPreferences in this fixture, not WebView localStorage.
   await page.addInitScript(({ scenario, prefs }) => {
     const id = '11111111-1111-4111-8111-111111111111'
-    window.__calls = []; window.__hnDigestNonce = 'fixture-nonce'
+    window.__calls = []; window.__focusEvents = []; window.__hnDigestNonce = 'fixture-nonce'
     window.__prefs = prefs ?? (scenario === 'active' ? { 'wingman.session_id': id } : {})
     window.__revision = 3; window.__down = false; window.__mode = scenario; window.__created = scenario === 'pending-exists' ? JSON.parse(prefs['wingman.pending_create_draft']) : null; window.__hold = false
     const interval = window.setInterval
@@ -52,6 +52,8 @@ async function fixture(scenario = 'active', prefs) {
       ] }],
     } })
     window.HoloceneNative = {
+      padEvent: raw => window.__focusEvents.push(JSON.parse(raw)),
+      hostState: () => JSON.stringify({ driving: false, noText: false, noVideo: false, noKeyboard: false, noSetup: false }),
       getPref: key => window.__prefs[key] ?? '', setPref: (key, value) => { window.__prefs[key] = value; return true },
       captureFocus: () => { window.__hnFocusCaptureState('Listening…'); window.__hnWingmanCapture('operator spoken correction') },
       focusRequest: (call, method, path, raw, etag, nonce) => {
@@ -89,6 +91,11 @@ try {
   await page.getByRole('button', { name: 'replace', exact: true }).click()
   await page.getByRole('button', { name: 'C', exact: true }).waitFor()
   await page.getByRole('button', { name: 'C', exact: true }).click()
+  await page.getByLabel('Focus text').focus()
+  await page.keyboard.press('End')
+  await page.keyboard.type('parked typing')
+  assert.equal(await page.getByLabel('Focus text').inputValue(), 'saved focusparked typing')
+  assert.ok((await page.evaluate(() => window.__focusEvents)).some(e => e.t === 'text_focus' && e.reason === 'on'))
   await page.getByRole('button', { name: 'Record', exact: true }).click()
   assert.equal(await page.getByLabel('Focus text').inputValue(), 'operator spoken correction')
   await page.evaluate(() => { window.__revision = 4; window.__refreshFocus() })

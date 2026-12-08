@@ -30,7 +30,7 @@ object FocusCapturePolicy {
  * (whatever plays is stopped first, the queue and the recording audio focus are held while the
  * recognizer listens), so there is never more than one recorder or player. Only a final transcript
  * reaches [onText]; silence, an error and every cancel deliver nothing and the surface's typed fallback
- * serves. Never records in the background: the host cancels on pause, teardown, tab switch and driving,
+ * serves. Never records in the background: the host cancels on pause, teardown and tab switch,
  * and a pad note starting cancels it first ([AgentPadHost] owns both entry points).
  */
 class FocusCapture(
@@ -42,6 +42,7 @@ class FocusCapture(
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var armed = false
+    private var started = false
     private var token = 0
 
     val active: Boolean get() = recognizer != null
@@ -52,24 +53,25 @@ class FocusCapture(
      */
     fun start(): Boolean {
         if (!FocusCapturePolicy.mayStart(speech.arbiter.mic, active)) { onState("Capture refused: microphone busy."); return false }
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) { onState("Speech recognition unavailable; type your focus."); return false }
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) { onState("Speech recognition unavailable. Nothing captured. Retry after a recognition provider is available."); return false }
         val engine = try {
             SpeechRecognizer.createSpeechRecognizer(context)
         } catch (e: Exception) {
             Log.w(TAG, "recognizer unavailable: ${e.javaClass.simpleName}")
-            onState("Speech recognition unavailable; type your focus.")
+            onState("Speech recognition unavailable. Nothing captured. Retry after a recognition provider is available.")
             return false
         }
         recognizer = engine
+        started = false
         armed = true
         val mine = ++token
-        // No spoken prompt: the surface shows what is happening. arm() still stops whatever plays and
-        // holds the queue (and the recording focus) from here until recordingEnded().
-        speech.arm(null) {
+        // Opening cue and tone finish before the mic opens. The same arbiter holds replies until release.
+        speech.arm(listOf(SpeechPart.Say("Opening spoken capture. Speak after the tone. Stop to finish, Cancel to discard."), SpeechPart.Tone(DriveSpeech.Tone.START))) {
             if (recognizer !== engine || token != mine) return@arm
             speech.recordingStarted()
             listen(engine, mine)
         }
+        onState("Opening spoken capture…")
         return true
     }
 
@@ -78,11 +80,18 @@ class FocusCapture(
         val engine = recognizer ?: return
         recognizer = null
         token++
-        onState("Capture cancelled; nothing delivered.")
         Log.i(TAG, "capture cancelled: $reason")
         try { engine.cancel() } catch (e: Exception) { Log.i(TAG, "recognizer cancel: ${e.javaClass.simpleName}") }
         engine.destroy()
         releaseQueue()
+        onState("Capture cancelled; nothing delivered.")
+    }
+
+    fun stop() {
+        val engine = recognizer ?: return
+        if (!started) { cancel("stopped before readiness"); return }
+        try { engine.stopListening(); onState("Finishing spoken capture…") }
+        catch (_: Exception) { finish(engine, token, null) }
     }
 
     private fun releaseQueue() {
@@ -93,6 +102,7 @@ class FocusCapture(
     }
 
     private fun listen(engine: SpeechRecognizer, mine: Int) {
+        started = true
         try {
             engine.setRecognitionListener(object : RecognitionListener {
                 private fun live() = recognizer === engine && token == mine
@@ -135,7 +145,7 @@ class FocusCapture(
         try { engine.stopListening() } catch (e: Exception) { Log.i(TAG, "recognizer stop: ${e.javaClass.simpleName}") }
         engine.destroy()
         releaseQueue()
-        if (text != null) onText(text) else onState("Capture unavailable or no speech heard; type your focus or record again.")
+        if (text != null) onText(text) else onState("Capture unavailable or no speech heard. Nothing delivered. Record again to retry.")
     }
 
     private companion object {

@@ -260,7 +260,7 @@ class DriveSpeechTest {
         assertEquals("Holocene", DriveSpeech.forEvent(PadEvent("selected", "holocene-pm", "Holocene")))
         assertEquals("Recording for Holocene.", DriveSpeech.recordingStart("Holocene"))
         assertEquals("Recording.", DriveSpeech.recordingStart(""))
-        assertNull(DriveSpeech.forEvent(PadEvent("sent", name = "Holocene"))) // the ack already said it
+        assertEquals("Sent to Holocene", DriveSpeech.forEvent(PadEvent("sent", name = "Holocene"))) // only the actual upload says Sent
         assertEquals("Sent to Holocene", DriveSpeech.forEvent(PadEvent("sent", name = "Holocene", reason = "retry")))
         assertEquals("Not sent. Saved, will retry.", DriveSpeech.forEvent(PadEvent("queued", name = "Holocene")))
         assertEquals("Not sent. Holocene can't be reached.", DriveSpeech.forEvent(PadEvent("rejected", name = "Holocene", reason = "422")))
@@ -268,8 +268,8 @@ class DriveSpeechTest {
         assertEquals("Nothing heard, not sent.", DriveSpeech.forEvent(PadEvent("silent")))
         assertEquals("Recording. Stop first.", DriveSpeech.forEvent(PadEvent("refused", reason = "recording")))
         assertNull(DriveSpeech.forEvent(PadEvent("recording")))
-        assertEquals("Got it, sending.", DriveSpeech.forEvent(PadEvent("stopped")))
-        assertEquals("Got it, Holocene's on it.", DriveSpeech.forEvent(PadEvent("stopped", name = "Holocene")))
+        assertEquals("Recording stopped. Checking audio before sending.", DriveSpeech.forEvent(PadEvent("stopped")))
+        assertEquals("Recording stopped. Checking audio before sending.", DriveSpeech.forEvent(PadEvent("stopped", name = "Holocene")))
     }
 
     @Test fun heardEchoIsTheFirstEightWords() {
@@ -331,9 +331,9 @@ class HostUxTest {
         assertEquals(PadMode.DRIVING, PadModes.of(true, HostUx(true, HostUx.NO_VIDEO)))
     }
 
-    @Test fun diagnosticsStayParkedOnly() {
+    @Test fun diagnosticsUsesADrivingStrategy() {
         assertTrue(PadModes.diagnosticsAllowed(PadMode.PARKED))
-        assertFalse(PadModes.diagnosticsAllowed(PadMode.DRIVING))
+        assertTrue(PadModes.diagnosticsAllowed(PadMode.DRIVING))
     }
 }
 
@@ -379,14 +379,14 @@ class EarconsTest {
 
 class DriveSpeechPauseTest {
     @Test fun everyStopIsAckedAndAutoStopSaysSo() {
-        assertEquals("Recording stopped. Got it, sending.", DriveSpeech.forEvent(PadEvent("stopped", reason = "auto")))
-        assertEquals("Got it, Holocene's on it.", DriveSpeech.forEvent(PadEvent("stopped", name = "Holocene")))
+        assertEquals("Recording stopped. Checking audio before sending.", DriveSpeech.forEvent(PadEvent("stopped", reason = "auto")))
+        assertEquals("Recording stopped. Checking audio before sending.", DriveSpeech.forEvent(PadEvent("stopped", name = "Holocene")))
         assertEquals(DriveSpeech.Tone.STOP, DriveSpeech.toneFor(PadEvent("stopped", reason = "auto")))
     }
 
     @Test fun missingPermissionWhileDrivingIsSpokenNotPrompted() {
-        assertEquals("Microphone permission needed. Open Holocene Auto when parked.", DriveSpeech.forEvent(PadEvent("failed", reason = "permission_needed")))
-        assertEquals("Microphone unavailable.", DriveSpeech.forEvent(PadEvent("failed", reason = "IOException")))
+        assertEquals("Microphone not granted. Use the microphone access action and retry. Nothing recorded.", DriveSpeech.forEvent(PadEvent("failed", reason = "permission_needed")))
+        assertEquals("Microphone unavailable. Nothing recorded.", DriveSpeech.forEvent(PadEvent("failed", reason = "IOException")))
     }
 
     @Test fun anAutoStoppedNoteReleasesTheRecordingLock() {

@@ -6,6 +6,7 @@ enum class DriveAction(val js: String) {
     SELECT_NEXT("select_next"),
     TOGGLE_RECORD("toggle_record"),
     CANCEL("cancel"),
+    MENU("menu"),
 }
 
 /** Android keycodes this feature cares about (plain ints so the logic stays JVM-testable). */
@@ -32,6 +33,7 @@ object Keys {
     const val MEDIA_PLAY = 126
     const val MEDIA_PAUSE = 127
     const val MEDIA_RECORD = 130
+    const val F2 = 132
     const val F7 = 137
     const val NUMPAD_ENTER = 160
     const val VOLUME_MUTE = 164
@@ -48,7 +50,7 @@ object Keys {
         "ENTER" to ENTER, "HEADSETHOOK" to HEADSETHOOK, "MEDIA_PLAY_PAUSE" to MEDIA_PLAY_PAUSE, "MEDIA_STOP" to MEDIA_STOP,
         "MEDIA_NEXT" to MEDIA_NEXT, "MEDIA_PREVIOUS" to MEDIA_PREVIOUS, "MEDIA_REWIND" to MEDIA_REWIND,
         "MEDIA_FAST_FORWARD" to MEDIA_FAST_FORWARD, "ESCAPE" to ESCAPE, "MEDIA_PLAY" to MEDIA_PLAY, "MEDIA_PAUSE" to MEDIA_PAUSE,
-        "MEDIA_RECORD" to MEDIA_RECORD, "F7" to F7, "NUMPAD_ENTER" to NUMPAD_ENTER, "NAVIGATE_PREVIOUS" to NAVIGATE_PREVIOUS,
+        "MEDIA_RECORD" to MEDIA_RECORD, "F2" to F2, "F7" to F7, "NUMPAD_ENTER" to NUMPAD_ENTER, "NAVIGATE_PREVIOUS" to NAVIGATE_PREVIOUS,
         "NAVIGATE_NEXT" to NAVIGATE_NEXT, "VOLUME_UP" to VOLUME_UP, "VOLUME_DOWN" to VOLUME_DOWN,
         "VOICE_ASSIST" to VOICE_ASSIST, "CALL" to CALL, "ENDCALL" to ENDCALL,
     )
@@ -125,12 +127,15 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
                 Keys.NUMPAD_ENTER to DriveAction.TOGGLE_RECORD,
                 Keys.MEDIA_FAST_FORWARD to DriveAction.TOGGLE_RECORD,
                 // Stop is only swallowed while a note is being recorded.
+                Keys.F2 to DriveAction.MENU,
                 Keys.MEDIA_STOP to DriveAction.CANCEL,
                 Keys.ESCAPE to DriveAction.CANCEL,
             ),
             mapOf(
                 // The < > rocker is the only Android-visible wheel control on the Civic: hold > to record.
                 Keys.MEDIA_NEXT to DriveAction.TOGGLE_RECORD,
+                Keys.MEDIA_PREVIOUS to DriveAction.MENU,
+                Keys.NAVIGATE_PREVIOUS to DriveAction.MENU,
                 // Hold play/pause to throw the note away (a deliberate gesture; a tap just toggles).
                 Keys.MEDIA_PLAY_PAUSE to DriveAction.CANCEL,
                 Keys.HEADSETHOOK to DriveAction.CANCEL,
@@ -192,6 +197,8 @@ data class DriveResult(val consumed: Boolean, val action: DriveAction? = null, v
 class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
     /** Pad is in the foreground on the Agent Pad tab with wheel control switched on. */
     var active = false
+    /** Menu confirmation must not arm the recorder; Cancel belongs to the app while a flow is open. */
+    var navigating = false
 
     /** Mirrors the page: a note is being captured. */
     var recording = false
@@ -214,8 +221,9 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
 
     fun onPadEvent(type: String) {
         when (type) {
-            "recording" -> { recording = true; armingUntil = 0L }
-            "stopped", "cancelled", "failed", "refused", "silent" -> { recording = false; armingUntil = 0L }
+            "navigation" -> { armingUntil = 0L }
+            "recording", "focus_recording" -> { recording = true; armingUntil = 0L }
+            "stopped", "cancelled", "failed", "refused", "silent", "focus_idle", "ready" -> { recording = false; armingUntil = 0L }
         }
     }
 
@@ -240,7 +248,7 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
             return DriveResult.SWALLOW
         }
         // Stop-type keys belong to the radio unless a note is actually being recorded.
-        if (long == null && short == DriveAction.CANCEL && !recording) return DriveResult.PASS
+        if (long == null && short == DriveAction.CANCEL && !locked(now) && !navigating) return DriveResult.PASS
         val p = Press(now)
         pressed[code] = p
         if (long != null) return DriveResult.SWALLOW // short vs hold is decided on release
@@ -289,13 +297,14 @@ class DriveControls(var mapping: KeyMapping = KeyMapping.DEFAULT) {
             arming(now) -> DriveResult(true, refusal = Refusal.DEBOUNCED)
             else -> {
                 lastToggleAt = now
-                if (!recording) armingUntil = now + ARMING_MAX_MS
+                if (!recording && !navigating) armingUntil = now + ARMING_MAX_MS
                 DriveResult(true, action)
             }
         }
+        DriveAction.MENU -> if (locked(now)) DriveResult(true, refusal = Refusal.RECORDING_LOCKED)
+            else DriveResult(true, action)
         DriveAction.CANCEL -> when {
-            !recording -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
-            now - lastToggleAt < TOGGLE_DEBOUNCE_MS -> DriveResult(true, refusal = Refusal.DEBOUNCED)
+            !locked(now) && !navigating -> DriveResult(true, refusal = Refusal.NOT_RECORDING)
             else -> { lastToggleAt = now; DriveResult(true, action) }
         }
     }
@@ -322,15 +331,17 @@ object DriveSpeech {
     /** Spoken for the event itself. Recording start is announced before the mic opens (see [recordingStart]). */
     fun forEvent(e: PadEvent): String? = when (e.type) {
         "selected" -> e.name.ifBlank { null }
-        // The instant ack was said at "stopped"; a send that only went through on a later retry is news of its own.
-        "sent" -> if (e.reason == "retry") "Sent to ${e.name}".trim() else null
+        // Acceptance is announced only after upload succeeds, including a later retry.
+        "sent" -> "Sent to ${e.name}".trim()
         "queued" -> "Not sent. Saved, will retry."
         "rejected" -> if (e.name.isBlank()) "Not sent. The agent can't be reached." else "Not sent. ${e.name} can't be reached."
         "silent" -> "Nothing heard, not sent."
+        "capture_advisory" -> "Microphone levels report silence. Sending for server validation, not yet accepted."
         "cancelled" -> "Cancelled."
-        // The instant ack (no server): said the moment the note ends, so the driver knows it went.
-        "stopped" -> if (e.reason == "auto") "Recording stopped. ${ack(e.name)}" else ack(e.name)
-        "failed" -> if (e.reason.startsWith("permission")) "Microphone permission needed. Open Holocene Auto when parked." else "Microphone unavailable."
+        // Stop is not successful delivery; silence/refusal can still be the outcome.
+        "stopped" -> "Recording stopped. Checking audio before sending."
+        "ready" -> "Microphone granted. Ready; explicitly retry recording."
+        "failed" -> if (e.reason.startsWith("permission")) "Microphone not granted. Use the microphone access action and retry. Nothing recorded." else "Microphone unavailable. Nothing recorded."
         "refused" -> when (e.reason) {
             "recording" -> "Recording. Stop first."
             "no_agent" -> "Pick an agent first."
