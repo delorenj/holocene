@@ -490,5 +490,22 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS actual AgentPadHost.focusCaptureState: the page is told whether the host spoke, one owner says each capture state");
   }
 
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();}
+  /** HOLOC-95 F-Q7: a held Cancel with nothing open says so; spoken key inspection names a key once, not on every auto-repeat. */
+  static void idleCancelAndInspection()throws Exception {
+    List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);
+    preferences(a,new HashMap<>());put(a,"carHost",alloc(CarHost.class));put(a,"hostUx",HostUx.Companion.getUNKNOWN());
+    android.os.SystemClock.now=90000;
+    invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,null,Refusal.NOT_RECORDING));
+    check(heard.size()==1&&text(heard.get(0)).equals("Nothing to cancel."),"held Cancel with nothing open was silent: "+heard.size());
+    v.getArbiter().reset();heard.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;
+    put(a,"inspectingKeys",true);
+    invoke(a,"inspectKey",new Class[]{int.class,int.class,String.class,int.class},Keys.MEDIA_NEXT,android.view.KeyEvent.ACTION_DOWN,"activity",0);
+    check(heard.size()==1&&text(heard.get(0)).contains("MEDIA_NEXT"),"first press of an inspected key not spoken: "+heard.size());
+    v.getArbiter().reset();heard.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;
+    for(int repeat=1;repeat<=5;repeat++)invoke(a,"inspectKey",new Class[]{int.class,int.class,String.class,int.class},Keys.MEDIA_NEXT,android.view.KeyEvent.ACTION_DOWN,"activity",repeat);
+    check(heard.isEmpty()&&v.getArbiter().getQueued().isEmpty(),"key auto-repeats were each read out (F-Q7)");
+    System.out.println("PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats");
+  }
+
+  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();}
 }
