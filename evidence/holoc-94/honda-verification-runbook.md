@@ -18,8 +18,8 @@ the candidate passes independent spec and quality review and lands. It never tou
   (`curl -s https://agent-pad.delo.sh/ | grep -o 'assets/index-[^"]*\.js'`). If its hash differs from the reviewed
   build, run the reviewed browser suites against the served bytes (`PAD_TEST_DIST=apps/agent-pad/dist`), as in HOLOC-90.
 - Native change: `mise run deploy` (dry run), then `mise run deploy --dry-run false`; watch the run; read
-  `https://s3.delo.sh/builds/holocene-auto/latest.json` for version, code, signer and device status. The simulator must
-  be up and leased for `installed`; otherwise the receipt says `pending`.
+  `https://s3.delo.sh/builds/holocene-auto/latest.json` for version, code, signer and device status. If the simulator
+  is off, the receipt says `pending`. The hub catch-up installs the build later (see "Install route" below).
 
 ## 2. Rig
 
@@ -34,10 +34,37 @@ A emu avd name; A shell am get-current-user    # HOLOC_9_Honda_API33, 10
 A shell dumpsys package io.automaticai.holocene | grep -E "versionName|versionCode|installerPackageName"
 ```
 
-Install trust: the hub release is a sideload (no Play installer), so the Honda blocks it while moving ("SIDELOAD:
-blocked while driving"). Driving proof needs `installerPackageName=com.android.vending`. Until the Play internal
-track delivers it, a hub-built APK reinstalled with `-i com.android.vending` is **simulated trust** and the evidence
-must say so. Never pre-grant RECORD_AUDIO for the first-use case.
+### Install route (updated 2026-12-09, HOLOC-95)
+
+The release build reaches the sim **only through the hub**. Never `adb install` a release APK by hand, and never
+uninstall or `pm clear` the app (mobile-devex policy; the v0.2.16 run's hand `adb install -i` broke this).
+
+1. Start the sim (`mise run auto:sim`) **without** holding a lease. A pending build in `latest.json`
+   (`android.device.status: pending`, "not on adb port 5037") is installed in place, with sha and signer checks, by
+   the `mobile-deploy-hub-catchup` Candybar (every 2 min). To install it now, run
+   `cd ~/code/mobile-deploy-hub && node tools/catchup/catchup.mjs android`. It takes the `res-holocene-auto` lock
+   itself and waits while anyone holds a lease.
+2. Wait until `latest.json` reads `installed`. Then run `adb pull` on the installed base.apk and check its sha256 and
+   its `apksigner` cert against `latest.json`. Read back `dumpsys package`.
+3. Take the lease only after that. The cap is 60 min: a longer request is refused.
+
+Install trust: a hub sideload is blocked while moving ("SIDELOAD: blocked while driving"). Driving proof needs
+`installerPackageName=com.android.vending`. An in-place hub install keeps the installer that is already recorded.
+If the installer is not already vending, run `A shell pm set-installer io.automaticai.holocene com.android.vending`;
+do not reinstall. Either way the trust is **simulated** and the evidence must say so.
+
+First-use mic cases: never pre-grant RECORD_AUDIO. Reset to "never asked" with
+`A shell pm revoke --user 10 io.automaticai.holocene android.permission.RECORD_AUDIO` followed by
+`A shell pm clear-permission-flags --user 10 io.automaticai.holocene android.permission.RECORD_AUDIO user-set user-fixed`.
+Never reset it by uninstalling or clearing data. A simulator's runtime permission is routine test state.
+
+Quiet audio: route the emulator's output to a dedicated PulseAudio null sink and tap that sink's monitor. Do not
+change the default sink for other apps, and unload the sink at the end.
+
+Speaker audit: measure the clock offset at the start of every pass, as device minus host:
+`A shell 'echo $EPOCHREALTIME'` against `date +%s.%N`. Never reuse an older value. HOLOC-95 reused -400 ms and got a
+false check-4 overlap (`evidence/holoc-95/sim-0.2.17/offset-sweep.txt`). `pgrep -f qemu` matches its own shell, so
+use `ps -eo pid,comm | grep qemu` to see whether the sim is up.
 
 ## 3. Driving checks (each: car state, input route, what the screen did, what the speaker said)
 

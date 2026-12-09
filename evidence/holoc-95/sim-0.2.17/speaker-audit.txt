@@ -1,0 +1,161 @@
+intervals (device clock, epoch s):
+  1796845672.990   +4.237s  speech    cue ui:72222:1                               - -> end 
+  1796845673.630   +0.107s  audio     speaker output                               rms<=167
+  1796845674.013   +1.087s  audio     speaker output                               rms<=602
+  1796845675.347   +0.425s  audio     speaker output                               rms<=534
+  1796845676.049   +1.610s  audio     speaker output                               rms<=505
+  1796845701.127   +8.566s  speech    cue ui:100362:1                              - -> halt paused
+  1796845702.083   +1.289s  audio     speaker output                               rms<=588
+  1796845703.630   +2.099s  audio     speaker output                               rms<=565
+  1796845706.145   +2.850s  audio     speaker output                               rms<=526
+  1796845709.203   +1.183s  audio     speaker output                               rms<=544
+  1796845730.759   +4.350s  speech    cue ui:129994:2                              - -> end 
+  1796845731.347   +0.106s  audio     speaker output                               rms<=177
+  1796845731.843   +1.070s  audio     speaker output                               rms<=590
+  1796845733.172   +0.415s  audio     speaker output                               rms<=550
+  1796845733.825   +1.648s  audio     speaker output                               rms<=485
+  1796845742.916   +2.133s  speech    arming arm:142141                            - -> end 
+  1796845743.810   +1.315s  audio     speaker output                               rms<=604
+  1796845745.354   +0.286s  audio     speaker output                               rms<=658
+  1796845745.671   +5.807s  recording app mic                                     
+  1796845745.671   +5.803s  recording OS capture active                           
+  1796845751.481   +0.877s  speech    cue cue:cancelled:150716                     - -> end 
+  1796845752.364   +0.464s  audio     speaker output                               rms<=466
+  1796845767.557   +5.329s  speech    cue action:166793:1                          - -> end 
+  1796845768.363   +0.749s  audio     speaker output                               rms<=471
+  1796845769.410   +1.391s  audio     speaker output                               rms<=467
+  1796845771.081   +0.918s  audio     speaker output                               rms<=661
+  1796845772.227   +0.716s  audio     speaker output                               rms<=379
+  1796845777.605   +0.797s  speech    cue action:176841:2                          - -> end 
+  1796845778.387   +0.517s  audio     speaker output                               rms<=761
+  1796845786.493   +1.298s  speech    cue action:185729:3                          - -> end 
+  1796845787.291   +0.988s  audio     speaker output                               rms<=485
+  1796845793.682   +7.282s  speech    cue action:192918:4                          - -> end 
+  1796845794.511   +0.808s  audio     speaker output                               rms<=647
+  1796845795.547   +1.474s  audio     speaker output                               rms<=601
+  1796845797.459   +1.368s  audio     speaker output                               rms<=474
+  1796845799.035   +0.948s  audio     speaker output                               rms<=639
+  1796845800.197   +0.729s  audio     speaker output                               rms<=521
+  1796845804.968   +2.897s  speech    cue action:204204:5                          - -> end 
+  1796845805.783   +2.454s  audio     speaker output                               rms<=641
+  1796845818.245   +1.978s  speech    cue action:217481:6                          - -> end 
+  1796845819.089   +1.678s  audio     speaker output                               rms<=564
+  1796845828.300   +2.167s  speech    cue action:227536:7                          - -> end 
+  1796845829.096   +1.925s  audio     speaker output                               rms<=502
+  1796845845.150  +23.338s  speech    cue action:244386:8                          - -> end 
+  1796845846.016   +0.663s  audio     speaker output                               rms<=533
+  1796845847.027   +1.069s  audio     speaker output                               rms<=617
+  1796845848.444   +1.138s  audio     speaker output                               rms<=547
+  1796845850.000   +0.625s  audio     speaker output                               rms<=522
+  1796845850.989   +1.163s  audio     speaker output                               rms<=600
+  1796845852.470   +0.745s  audio     speaker output                               rms<=488
+  1796845853.653   +0.654s  audio     speaker output                               rms<=530
+  1796845854.655   +1.066s  audio     speaker output                               rms<=631
+  1796845856.068   +1.137s  audio     speaker output                               rms<=531
+  1796845857.633   +0.596s  audio     speaker output                               rms<=484
+  1796845858.587   +1.129s  audio     speaker output                               rms<=696
+  1796845860.066   +0.746s  audio     speaker output                               rms<=542
+  1796845861.281   +0.626s  audio     speaker output                               rms<=504
+  1796845862.255   +1.318s  audio     speaker output                               rms<=600
+  1796845863.901   +1.167s  audio     speaker output                               rms<=551
+  1796845865.456   +0.672s  audio     speaker output                               rms<=512
+  1796845866.455   +1.418s  audio     speaker output                               rms<=570
+  1796845868.221   +0.695s  audio     speaker output                               rms<=439
+  1796845875.960   +0.030s  speech    cue action:275196:9                          - -> halt navigation_replaced
+  1796845876.345   +1.062s  speech    cue action:275226:10                         - -> end 
+  1796845877.135   +0.796s  audio     speaker output                               rms<=571
+  1796845882.237   +2.026s  speech    arming arm:281464                            - -> end 
+  1796845883.014   +1.313s  audio     speaker output                               rms<=608
+  1796845884.534   +0.284s  audio     speaker output                               rms<=656
+  1796845884.592   +4.354s  recording app mic                                     
+  1796845884.592   +4.352s  recording OS capture active                           
+  1796845888.975   +3.553s  speech    ack ack:stopped:288211                       - -> end 
+  1796845889.711   +0.267s  audio     speaker output                               rms<=657
+  1796845890.313   +0.869s  audio     speaker output                               rms<=513
+  1796845891.550   +1.518s  audio     speaker output                               rms<=600
+  1796845927.773   +3.249s  speech    cue cue:queued:327008                        - -> end 
+  1796845928.486   +0.487s  audio     speaker output                               rms<=671
+  1796845929.280   +0.666s  audio     speaker output                               rms<=566
+  1796845930.224   +0.424s  audio     speaker output                               rms<=310
+  1796845930.896   +0.699s  audio     speaker output                               rms<=466
+  1796845936.898   +1.855s  speech    ack ack:sent:336133                          - -> end 
+  1796845937.631   +0.306s  audio     speaker output                               rms<=656
+  1796845938.323   +0.977s  audio     speaker output                               rms<=440
+  1796845986.227   +4.150s  speech    cue ui:385461:1                              - -> end 
+  1796845986.880   +0.105s  audio     speaker output                               rms<=175
+  1796845987.181   +1.087s  audio     speaker output                               rms<=602
+  1796845988.525   +0.414s  audio     speaker output                               rms<=549
+  1796845989.177   +1.620s  audio     speaker output                               rms<=517
+  1796845998.814   +3.595s  speech    cue action:398050:1                          - -> halt navigation_replaced
+  1796845999.577   +0.766s  audio     speaker output                               rms<=467
+  1796846000.640   +1.387s  audio     speaker output                               rms<=462
+  1796846002.265   +0.928s  audio     speaker output                               rms<=658
+  1796846002.764   +0.809s  speech    cue action:401645:2                          - -> end 
+  1796846003.661   +0.484s  audio     speaker output                               rms<=749
+  1796846005.315   +1.292s  speech    cue action:404551:3                          - -> end 
+  1796846006.106   +0.976s  audio     speaker output                               rms<=485
+  1796846008.099   +1.571s  speech    cue action:407334:4                          - -> end 
+  1796846009.034   +1.187s  audio     speaker output                               rms<=491
+  1796846013.793   +5.602s  speech    cue ui:413029:2                              - -> end 
+  1796846014.586   +1.476s  audio     speaker output                               rms<=540
+  1796846016.376   +1.326s  audio     speaker output                               rms<=472
+  1796846017.930   +0.885s  audio     speaker output                               rms<=620
+  1796846019.022   +0.765s  audio     speaker output                               rms<=501
+  1796846019.957   +1.228s  speech    cue ui:419192:3                              - -> end 
+  1796846020.857   +0.905s  audio     speaker output                               rms<=407
+  1796846025.416   +1.206s  speech    cue ui:424652:4                              - -> end 
+  1796846026.287   +0.835s  audio     speaker output                               rms<=527
+  1796846030.709   +2.058s  speech    cue ui:429945:5                              - -> end 
+  1796846031.523   +1.789s  audio     speaker output                               rms<=579
+  1796846036.167   +0.203s  speech    cue ui:435402:6                              - -> halt navigation_replaced
+  1796846036.726   +3.498s  speech    cue ui:435606:7                              - -> end 
+  1796846036.974   +0.145s  audio     speaker output                               rms<=488
+  1796846037.515   +2.118s  audio     speaker output                               rms<=643
+  1796846040.002   +0.766s  audio     speaker output                               rms<=584
+  1796846043.382   +2.459s  speech    cue action:442618:5                          - -> halt navigation_replaced
+  1796846044.130   +0.748s  audio     speaker output                               rms<=486
+  1796846045.183   +1.342s  audio     speaker output                               rms<=544
+  1796846046.196   +0.772s  speech    cue action:445077:6                          - -> end 
+  1796846047.001   +0.485s  audio     speaker output                               rms<=740
+  1796846048.409   +0.765s  speech    cue action:447644:7                          - -> end 
+  1796846049.174   +5.198s  speech    cue private:1                                - -> end 
+  1796846049.247   +0.494s  audio     speaker output                               rms<=762
+  1796846050.109   +1.578s  audio     speaker output                               rms<=559
+  1796846052.076   +0.925s  audio     speaker output                               rms<=518
+  1796846053.379   +1.417s  audio     speaker output                               rms<=676
+  1796846055.824   +2.788s  speech    cue action:455059:8                          - -> halt navigation_replaced
+  1796846056.675   +0.725s  audio     speaker output                               rms<=455
+  1796846057.697   +1.346s  audio     speaker output                               rms<=459
+  1796846058.968   +0.767s  speech    cue action:457848:9                          - -> end 
+  1796846059.281   +0.133s  audio     speaker output                               rms<=649
+  1796846059.852   +0.484s  audio     speaker output                               rms<=767
+  1796846061.698   +1.255s  speech    cue action:460934:10                         - -> end 
+  1796846062.571   +0.935s  audio     speaker output                               rms<=465
+  1796846064.302   +1.564s  speech    cue action:463538:11                         - -> end 
+  1796846065.247   +1.208s  audio     speaker output                               rms<=523
+  1796846067.781   +2.219s  speech    cue private:2                                - -> end 
+  1796846068.678   +1.698s  audio     speaker output                               rms<=512
+  1796846070.509   +1.348s  speech    cue private:3                                - -> end 
+  1796846071.441   +0.896s  audio     speaker output                               rms<=544
+  1796846076.076   +2.085s  speech    cue private:4                                - -> end 
+  1796846076.911   +1.748s  audio     speaker output                               rms<=588
+  1796846082.776   +2.342s  speech    cue private:5                                - -> end 
+  1796846083.582   +0.106s  audio     speaker output                               rms<=520
+  1796846083.813   +0.504s  audio     speaker output                               rms<=453
+  1796846084.454   +1.065s  audio     speaker output                               rms<=610
+  1796846088.267   +2.199s  speech    cue private:6                                - -> end 
+  1796846089.033   +1.737s  audio     speaker output                               rms<=502
+
+PASS  1 speech x speech (queue): 0 overlaps
+PASS  2 speech x recording (queue vs app mic + OS capture, tolerance 30 ms): 0 overlaps
+PASS  3 HAL assistant mix x OS capture (tolerance 30 ms): 0 overlaps
+FAIL  4 speaker output x mic open (tap, tolerance 30 ms): 2 overlap(s)
+        196 ms  audio speaker output [1796845884.534, 1796845884.818)  x  recording OS capture active [1796845884.592, 1796845888.944)
+        196 ms  audio speaker output [1796845884.534, 1796845884.818)  x  recording app mic [1796845884.592, 1796845888.946)
+PASS  5 speaker output with no owning utterance (latency 700 ms): 0 overlaps
+PASS  6 a sound running into the next utterance (no silence within 700 ms of its start): 0 overlaps
+        info: cue action:398050:1 -> cue action:401645:2: the first still sounded 62 ms into the next, then 70 ms of silence before it
+        info: cue action:442618:5 -> cue action:445077:6: the first still sounded 72 ms into the next, then 10 ms of silence before it
+        info: cue action:455059:8 -> cue action:457848:9: the first still sounded 72 ms into the next, then 240 ms of silence before it
+      speaker output: 99 spans, 97.4 s of sound in the window
+RESULT OVERLAPS FOUND  (43 utterances, 2 app recordings, 2 OS capture windows, 45 HAL mix windows)

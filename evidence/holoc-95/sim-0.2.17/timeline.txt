@@ -1,0 +1,22 @@
+331:         1796845649.548  3272  3272 D FocusParkingView: The window of Activity [com.android.permissioncontroller.permission.ui.GrantPermissionsActivity@1b7ee10] gained focus
+576:         1796845672.886  3272  3272 V GrantPermissionsViewModel: Permission grant result callingUid=1010182 callingPackage=io.automaticai.holocene permission=android.permission.RECORD_AUDIO isImplicit=false result=4
+596:         1796845672.990  5430  5430 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+1899:         1796845701.127  5796  5796 I HoloceneWheel: say "Microphone not granted. The host forbids permission setup now. Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
+2112:         1796845709.980  3272  3272 D FocusParkingView: The window of Activity [com.android.permissioncontroller.permission.ui.GrantPermissionsActivity@1e0e72c] gained focus
+2140:         1796845710.030  3272  3272 D FocusParkingView: The window of Activity [com.android.permissioncontroller.permission.ui.GrantPermissionsActivity@1e0e72c] gained focus
+2304:         1796845730.676  3272  3272 V GrantPermissionsViewModel: Permission grant result callingUid=1010182 callingPackage=io.automaticai.holocene permission=android.permission.RECORD_AUDIO isImplicit=false result=4
+2319:         1796845730.759  5796  5796 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+2581:         1796845742.916  5796  5796 I HoloceneWheel: say "Recording for Holocene."
+2785:         1796845751.435  5796  5796 I HoloceneKeys: 2026-12-09T19:49:11.435Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev="Virtual" rep=0 long=false mapped=CANCEL
+2821:         1796845751.481  5796  5796 I HoloceneWheel: say "Cancelled."
+4425:         1796845882.237  5796  5796 I HoloceneWheel: say "Recording for Holocene."
+4538:         1796845888.862  1005  1456 I VehicleInputService: onKeyEventHandling() is called. keyEvent:KeyEvent { action=ACTION_DOWN, keyCode=KEYCODE_HOME, scanCode=0, metaState=0, flags=0x0, repeatCount=0, eventTime=288097000000, downTime=288097000000, devi
+4539:         1796845888.863  1005  1456 I VehicleInputService: injectInputEvent() is called KeyEvent:KeyEvent { action=ACTION_DOWN, keyCode=KEYCODE_HOME, scanCode=0, metaState=0, flags=0x0, repeatCount=0, eventTime=288097000000, downTime=288097000000, deviceI
+4540:         1796845888.863  1005  1456 I VehicleInputService: onKeyEventHandling() is called. keyEvent:KeyEvent { action=ACTION_UP, keyCode=KEYCODE_HOME, scanCode=0, metaState=0, flags=0x0, repeatCount=0, eventTime=288097000000, downTime=288097000000, device
+4541:         1796845888.865  1005  1456 I VehicleInputService: injectInputEvent() is called KeyEvent:KeyEvent { action=ACTION_UP, keyCode=KEYCODE_HOME, scanCode=0, metaState=0, flags=0x0, repeatCount=0, eventTime=288097000000, downTime=288097000000, deviceId=
+4693:         1796845889.498  5796  5796 I HoloceneWheel: say "Recording stopped. Checking audio before sending."
+5022:         1796845928.485  5796  5796 I HoloceneWheel: say "Not sent. Saved, will retry."
+5737:         1796845937.443  5796  5796 I HoloceneWheel: say "Sent to Holocene"
+6747:         1796845954.014  3272  3272 D FocusParkingView: The window of Activity [com.android.permissioncontroller.permission.ui.GrantPermissionsActivity@30661d8] gained focus
+7242:         1796845986.137  3272  3272 V GrantPermissionsViewModel: Permission grant result callingUid=1010182 callingPackage=io.automaticai.holocene permission=android.permission.RECORD_AUDIO isImplicit=false result=4
+7259:         1796845986.228  6963  6963 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."

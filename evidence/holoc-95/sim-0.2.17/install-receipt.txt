@@ -1,0 +1,26 @@
+latest.json android: {
+ "version": "0.2.17",
+ "code": 19,
+ "sha256": "527e9e4bbb13fe2e94a6759e098a50db92203119916c5a41aa61879244cdaa76",
+ "signer_sha256": "90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17",
+ "device": {
+  "name": "Holocene Honda AAOS",
+  "model": "IVI-SYSTEM",
+  "status": "installed",
+  "since": "2026-12-09T19:40:02Z",
+  "by": "manual",
+  "reason": null,
+  "failures": 0
+ },
+ "run": {
+  "repo": "delorenj/holocene",
+  "id": "48112738052",
+  "attempt": 1,
+  "url": "https://github.com/delorenj/holocene/actions/runs/48112738052"
+ }
+}
+
+pulled APK (adb pull of the installed base.apk, by holoc95-honda-check-2):
+527e9e4bbb13fe2e94a6759e098a50db92203119916c5a41aa61879244cdaa76  installed.apk
+Signer #1 certificate DN: CN=Holocene Android Auto Release, O=AutomaticAI, C=US
+Signer #1 certificate SHA-256 digest: 90d276cb82ddb16e72386c5d07c32de35396dc12723c61d9b9e5329703bfca17

@@ -1,0 +1,10 @@
+# speech_overlap.py offset sweep over tap2.jsonl + logcat2.txt (offset = device minus host, not measured this run)
+  -400 ms: 1 2 3 FAIL:4 5 6 
+  -500 ms: 1 2 3 FAIL:4 5 6 
+  -600 ms: 1 2 3 4 5 6 
+  -700 ms: 1 2 3 4 5 6 
+  -800 ms: 1 2 3 4 5 6 
+  -900 ms: 1 2 3 4 5 6 
+ -1000 ms: 1 2 3 4 5 6 
+ -1100 ms: 1 2 3 4 FAIL:5 6 
+ -1200 ms: 1 2 3 FAIL:4 FAIL:5 6 
