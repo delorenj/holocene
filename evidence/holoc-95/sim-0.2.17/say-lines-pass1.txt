@@ -1,0 +1,118 @@
+1796845289.827  6912  6912 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+1796845289.854  6912  6912 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+1796845292.577  6912  6912 I HoloceneSpeech: queued cue id=action:126074:1 memo=- seq=0 mic=idle reason= at=1796845292577
+1796845292.578  6912  6912 I HoloceneSpeech: start cue id=action:126074:1 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845292578
+1796845292.578  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845298.071  6912  6912 I HoloceneSpeech: end cue id=action:126074:1 memo=- seq=0 mic=idle reason= at=1796845298071
+1796845309.211  6912  6912 I HoloceneSpeech: queued cue id=action:142709:2 memo=- seq=0 mic=idle reason= at=1796845309211
+1796845309.212  6912  6912 I HoloceneSpeech: start cue id=action:142709:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845309212
+1796845309.212  6912  6912 I HoloceneWheel: say "Menu cancelled."
+1796845310.373  6912  6912 I HoloceneSpeech: end cue id=action:142709:2 memo=- seq=0 mic=idle reason= at=1796845310373
+1796845310.531  6912  6912 I HoloceneSpeech: queued cue id=cue:idle-cancel:144028 memo=- seq=0 mic=idle reason= at=1796845310531
+1796845310.531  6912  6912 I HoloceneSpeech: start cue id=cue:idle-cancel:144028 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845310531
+1796845310.541  6912  6912 I HoloceneWheel: say "Nothing to cancel."
+1796845311.840  6912  6912 I HoloceneSpeech: end cue id=cue:idle-cancel:144028 memo=- seq=0 mic=idle reason= at=1796845311840
+1796845314.942  6912  6912 I HoloceneSpeech: queued cue id=cue:idle-cancel:148440 memo=- seq=0 mic=idle reason= at=1796845314942
+1796845314.942  6912  6912 I HoloceneSpeech: start cue id=cue:idle-cancel:148440 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845314942
+1796845314.942  6912  6912 I HoloceneWheel: say "Nothing to cancel."
+1796845316.257  6912  6912 I HoloceneSpeech: end cue id=cue:idle-cancel:148440 memo=- seq=0 mic=idle reason= at=1796845316257
+1796845319.495  6912  6912 I HoloceneSpeech: queued cue id=action:152992:3 memo=- seq=0 mic=idle reason= at=1796845319495
+1796845319.495  6912  6912 I HoloceneSpeech: start cue id=action:152992:3 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845319495
+1796845319.495  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845319.501  6912  6912 I HoloceneSpeech: halt cue id=action:152992:3 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845319501
+1796845319.503  6912  6912 I HoloceneSpeech: queued cue id=action:152999:4 memo=- seq=0 mic=idle reason= at=1796845319503
+1796845319.857  6912  6912 I HoloceneSpeech: start cue id=action:152999:4 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796845319857
+1796845319.857  6912  6912 I HoloceneWheel: say "Wingman"
+1796845320.654  6912  6912 I HoloceneSpeech: end cue id=action:152999:4 memo=- seq=0 mic=idle reason= at=1796845320654
+1796845326.157  6912  6912 I HoloceneSpeech: queued cue id=action:159654:5 memo=- seq=0 mic=idle reason= at=1796845326157
+1796845326.157  6912  6912 I HoloceneSpeech: start cue id=action:159654:5 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845326157
+1796845326.157  6912  6912 I HoloceneWheel: say "Wingman"
+1796845326.946  6912  6912 I HoloceneSpeech: end cue id=action:159654:5 memo=- seq=0 mic=idle reason= at=1796845326946
+1796845326.975  6912  6912 I HoloceneSpeech: queued cue id=private:1 memo=- seq=0 mic=idle reason= at=1796845326975
+1796845326.975  6912  6912 I HoloceneSpeech: start cue id=private:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845326975
+1796845326.975  6912  6912 I HoloceneWheel: say "Cannot read your saved focus. Retry reconnect; no new session was created."
+1796845330.781  6912  6912 I HoloceneSpeech: queued cue id=cue:idle-cancel:164278 memo=- seq=0 mic=idle reason=behind_cue at=1796845330781
+1796845332.164  6912  6912 I HoloceneSpeech: end cue id=private:1 memo=- seq=0 mic=idle reason= at=1796845332164
+1796845332.164  6912  6912 I HoloceneSpeech: start cue id=cue:idle-cancel:164278 memo=- seq=0 mic=idle reason=waited_ms=1383 at=1796845332164
+1796845332.164  6912  6912 I HoloceneWheel: say "Nothing to cancel."
+1796845333.421  6912  6912 I HoloceneSpeech: end cue id=cue:idle-cancel:164278 memo=- seq=0 mic=idle reason= at=1796845333421
+1796845350.735  6912  6912 I HoloceneSpeech: queued cue id=action:184232:6 memo=- seq=0 mic=idle reason= at=1796845350735
+1796845350.735  6912  6912 I HoloceneSpeech: start cue id=action:184232:6 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845350735
+1796845350.735  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845350.746  6912  6912 I HoloceneSpeech: halt cue id=action:184232:6 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845350746
+1796845350.748  6912  6912 I HoloceneSpeech: queued cue id=action:184244:7 memo=- seq=0 mic=idle reason= at=1796845350748
+1796845351.102  6912  6912 I HoloceneSpeech: start cue id=action:184244:7 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796845351102
+1796845351.102  6912  6912 I HoloceneWheel: say "Wingman"
+1796845351.851  6912  6912 I HoloceneSpeech: end cue id=action:184244:7 memo=- seq=0 mic=idle reason= at=1796845351851
+1796845353.686  6912  6912 I HoloceneSpeech: queued cue id=action:187183:8 memo=- seq=0 mic=idle reason= at=1796845353686
+1796845353.686  6912  6912 I HoloceneSpeech: start cue id=action:187183:8 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845353686
+1796845353.686  6912  6912 I HoloceneWheel: say "Diagnostics"
+1796845354.987  6912  6912 I HoloceneSpeech: end cue id=action:187183:8 memo=- seq=0 mic=idle reason= at=1796845354987
+1796845358.308  6912  6912 I HoloceneSpeech: queued cue id=action:191805:9 memo=- seq=0 mic=idle reason= at=1796845358308
+1796845358.308  6912  6912 I HoloceneSpeech: start cue id=action:191805:9 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845358308
+1796845358.308  6912  6912 I HoloceneWheel: say "Inspect host, installer and restrictions. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845362.732  6912  6912 I HoloceneSpeech: halt cue id=action:191805:9 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845362732
+1796845362.737  6912  6912 I HoloceneSpeech: queued cue id=action:196229:10 memo=- seq=0 mic=idle reason= at=1796845362737
+1796845363.087  6912  6912 I HoloceneSpeech: start cue id=action:196229:10 memo=- seq=0 mic=idle reason=waited_ms=349 at=1796845363087
+1796845363.087  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845365.483  6912  6912 I HoloceneSpeech: halt cue id=action:196229:10 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845365483
+1796845365.485  6912  6912 I HoloceneSpeech: queued cue id=action:198980:11 memo=- seq=0 mic=idle reason= at=1796845365485
+1796845365.959  6912  6912 I HoloceneSpeech: start cue id=action:198980:11 memo=- seq=0 mic=idle reason=waited_ms=474 at=1796845365959
+1796845365.960  6912  6912 I HoloceneWheel: say "Agent Pad"
+1796845367.024  6912  6912 I HoloceneSpeech: end cue id=action:198980:11 memo=- seq=0 mic=idle reason= at=1796845367024
+1796845377.291  6912  6912 I HoloceneSpeech: queued cue id=action:210789:12 memo=- seq=0 mic=idle reason= at=1796845377291
+1796845377.291  6912  6912 I HoloceneSpeech: start cue id=action:210789:12 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845377291
+1796845377.291  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845377.305  6912  6912 I HoloceneSpeech: halt cue id=action:210789:12 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845377305
+1796845377.307  6912  6912 I HoloceneSpeech: queued cue id=action:210802:13 memo=- seq=0 mic=idle reason= at=1796845377307
+1796845377.660  6912  6912 I HoloceneSpeech: start cue id=action:210802:13 memo=- seq=0 mic=idle reason=waited_ms=353 at=1796845377660
+1796845377.660  6912  6912 I HoloceneWheel: say "Wingman"
+1796845378.435  6912  6912 I HoloceneSpeech: end cue id=action:210802:13 memo=- seq=0 mic=idle reason= at=1796845378435
+1796845380.462  6912  6912 I HoloceneSpeech: queued cue id=action:213959:14 memo=- seq=0 mic=idle reason= at=1796845380462
+1796845380.462  6912  6912 I HoloceneSpeech: start cue id=action:213959:14 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845380462
+1796845380.462  6912  6912 I HoloceneWheel: say "Diagnostics"
+1796845381.730  6912  6912 I HoloceneSpeech: end cue id=action:213959:14 memo=- seq=0 mic=idle reason= at=1796845381730
+1796845383.094  6912  6912 I HoloceneSpeech: queued cue id=action:216592:15 memo=- seq=0 mic=idle reason= at=1796845383094
+1796845383.094  6912  6912 I HoloceneSpeech: start cue id=action:216592:15 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845383094
+1796845383.094  6912  6912 I HoloceneWheel: say "Inspect host, installer and restrictions. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845388.434  6912  6912 I HoloceneSpeech: halt cue id=action:216592:15 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845388434
+1796845388.436  6912  6912 I HoloceneSpeech: queued cue id=action:221931:16 memo=- seq=0 mic=idle reason= at=1796845388436
+1796845388.789  6912  6912 I HoloceneSpeech: start cue id=action:221931:16 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796845388789
+1796845388.789  6912  6912 I HoloceneWheel: say "Installed from Play Store. Wheel session held yes. Text restricted yes, video yes, setup yes. Maximum items 21. Label length 108."
+1796845395.700  6912  6912 I HoloceneSpeech: halt cue id=action:221931:16 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845395700
+1796845395.702  6912  6912 I HoloceneSpeech: queued cue id=action:229198:17 memo=- seq=0 mic=idle reason= at=1796845395702
+1796845396.056  6912  6912 I HoloceneSpeech: start cue id=action:229198:17 memo=- seq=0 mic=idle reason=waited_ms=355 at=1796845396056
+1796845396.057  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845401.372  6912  6912 I HoloceneSpeech: end cue id=action:229198:17 memo=- seq=0 mic=idle reason= at=1796845401372
+1796845408.946  6912  6912 I HoloceneSpeech: queued cue id=action:242443:18 memo=- seq=0 mic=idle reason= at=1796845408946
+1796845408.946  6912  6912 I HoloceneSpeech: start cue id=action:242443:18 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845408946
+1796845408.946  6912  6912 I HoloceneWheel: say "Wingman"
+1796845409.767  6912  6912 I HoloceneSpeech: end cue id=action:242443:18 memo=- seq=0 mic=idle reason= at=1796845409767
+1796845411.462  6912  6912 I HoloceneSpeech: queued cue id=action:244959:19 memo=- seq=0 mic=idle reason= at=1796845411462
+1796845411.462  6912  6912 I HoloceneSpeech: start cue id=action:244959:19 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845411462
+1796845411.462  6912  6912 I HoloceneWheel: say "Diagnostics"
+1796845412.717  6912  6912 I HoloceneSpeech: end cue id=action:244959:19 memo=- seq=0 mic=idle reason= at=1796845412717
+1796845417.240  6912  6912 I HoloceneSpeech: queued cue id=action:250737:20 memo=- seq=0 mic=idle reason= at=1796845417240
+1796845417.240  6912  6912 I HoloceneSpeech: start cue id=action:250737:20 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845417240
+1796845417.240  6912  6912 I HoloceneWheel: say "Inspect host, installer and restrictions. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845419.925  6912  6912 I HoloceneSpeech: halt cue id=action:250737:20 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845419925
+1796845419.926  6912  6912 I HoloceneSpeech: queued cue id=action:253422:21 memo=- seq=0 mic=idle reason= at=1796845419926
+1796845420.280  6912  6912 I HoloceneSpeech: start cue id=action:253422:21 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796845420280
+1796845420.280  6912  6912 I HoloceneWheel: say "Installed from Play Store. Wheel session held yes. Text restricted yes, video yes, setup yes. Maximum items 21. Label length 108."
+1796845430.427  6912  6912 I HoloceneSpeech: end cue id=action:253422:21 memo=- seq=0 mic=idle reason= at=1796845430427
+1796845448.525  6912  6912 I HoloceneSpeech: queued cue id=action:282023:22 memo=- seq=0 mic=idle reason= at=1796845448525
+1796845448.525  6912  6912 I HoloceneSpeech: start cue id=action:282023:22 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845448525
+1796845448.525  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845451.576  6912  6912 I HoloceneSpeech: halt cue id=action:282023:22 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845451576
+1796845451.579  6912  6912 I HoloceneSpeech: queued cue id=action:285074:23 memo=- seq=0 mic=idle reason= at=1796845451579
+1796845451.932  6912  6912 I HoloceneSpeech: start cue id=action:285074:23 memo=- seq=0 mic=idle reason=waited_ms=352 at=1796845451932
+1796845451.932  6912  6912 I HoloceneWheel: say "Agent Pad"
+1796845452.954  6912  6912 I HoloceneSpeech: end cue id=action:285074:23 memo=- seq=0 mic=idle reason= at=1796845452954
+1796845456.988  6912  6912 I HoloceneSpeech: queued cue id=action:290485:24 memo=- seq=0 mic=idle reason= at=1796845456988
+1796845456.988  6912  6912 I HoloceneSpeech: start cue id=action:290485:24 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845456988
+1796845456.988  6912  6912 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845462.292  6912  6912 I HoloceneSpeech: end cue id=action:290485:24 memo=- seq=0 mic=idle reason= at=1796845462292
+1796845465.364  6912  6912 I HoloceneSpeech: queued cue id=action:298861:25 memo=- seq=0 mic=idle reason= at=1796845465364
+1796845465.364  6912  6912 I HoloceneSpeech: start cue id=action:298861:25 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845465364
+1796845465.364  6912  6912 I HoloceneWheel: say "Menu cancelled."
+1796845466.552  6912  6912 I HoloceneSpeech: end cue id=action:298861:25 memo=- seq=0 mic=idle reason= at=1796845466552

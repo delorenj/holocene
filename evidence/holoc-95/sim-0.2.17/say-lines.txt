@@ -1,0 +1,171 @@
+1796845672.989  5430  5430 I HoloceneSpeech: queued cue id=ui:72222:1 memo=- seq=0 mic=idle reason= at=1796845672989
+1796845672.990  5430  5430 I HoloceneSpeech: start cue id=ui:72222:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845672990
+1796845672.990  5430  5430 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+1796845677.227  5430  5430 I HoloceneSpeech: end cue id=ui:72222:1 memo=- seq=0 mic=idle reason= at=1796845677227
+1796845701.127  5796  5796 I HoloceneSpeech: queued cue id=ui:100362:1 memo=- seq=0 mic=idle reason= at=1796845701127
+1796845701.127  5796  5796 I HoloceneSpeech: start cue id=ui:100362:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845701127
+1796845701.127  5796  5796 I HoloceneWheel: say "Microphone not granted. The host forbids permission setup now. Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
+1796845709.693  5796  5796 I HoloceneSpeech: halt cue id=ui:100362:1 memo=- seq=0 mic=idle reason=paused at=1796845709693
+1796845730.759  5796  5796 I HoloceneSpeech: queued cue id=ui:129994:2 memo=- seq=0 mic=idle reason= at=1796845730759
+1796845730.759  5796  5796 I HoloceneSpeech: start cue id=ui:129994:2 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845730759
+1796845730.759  5796  5796 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+1796845735.109  5796  5796 I HoloceneSpeech: end cue id=ui:129994:2 memo=- seq=0 mic=idle reason= at=1796845735109
+1796845742.916  5796  5796 I HoloceneSpeech: start arming id=arm:142141 memo=- seq=0 mic=arming reason=arming at=1796845742916
+1796845742.916  5796  5796 I HoloceneWheel: say "Recording for Holocene."
+1796845745.049  5796  5796 I HoloceneSpeech: end arming id=arm:142141 memo=- seq=0 mic=arming reason= at=1796845745049
+1796845751.481  5796  5796 I HoloceneSpeech: queued cue id=cue:cancelled:150716 memo=- seq=0 mic=idle reason= at=1796845751480
+1796845751.481  5796  5796 I HoloceneSpeech: start cue id=cue:cancelled:150716 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845751481
+1796845751.481  5796  5796 I HoloceneWheel: say "Cancelled."
+1796845752.358  5796  5796 I HoloceneSpeech: end cue id=cue:cancelled:150716 memo=- seq=0 mic=idle reason= at=1796845752358
+1796845767.557  5796  5796 I HoloceneSpeech: queued cue id=action:166793:1 memo=- seq=0 mic=idle reason= at=1796845767557
+1796845767.557  5796  5796 I HoloceneSpeech: start cue id=action:166793:1 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845767557
+1796845767.557  5796  5796 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845772.886  5796  5796 I HoloceneSpeech: end cue id=action:166793:1 memo=- seq=0 mic=idle reason= at=1796845772886
+1796845777.605  5796  5796 I HoloceneSpeech: queued cue id=action:176841:2 memo=- seq=0 mic=idle reason= at=1796845777605
+1796845777.605  5796  5796 I HoloceneSpeech: start cue id=action:176841:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845777605
+1796845777.605  5796  5796 I HoloceneWheel: say "Wingman"
+1796845778.402  5796  5796 I HoloceneSpeech: end cue id=action:176841:2 memo=- seq=0 mic=idle reason= at=1796845778402
+1796845786.493  5796  5796 I HoloceneSpeech: queued cue id=action:185729:3 memo=- seq=0 mic=idle reason= at=1796845786493
+1796845786.493  5796  5796 I HoloceneSpeech: start cue id=action:185729:3 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845786493
+1796845786.493  5796  5796 I HoloceneWheel: say "Diagnostics"
+1796845787.791  5796  5796 I HoloceneSpeech: end cue id=action:185729:3 memo=- seq=0 mic=idle reason= at=1796845787791
+1796845793.682  5796  5796 I HoloceneSpeech: queued cue id=action:192918:4 memo=- seq=0 mic=idle reason= at=1796845793682
+1796845793.682  5796  5796 I HoloceneSpeech: start cue id=action:192918:4 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845793682
+1796845793.683  5796  5796 I HoloceneWheel: say "Inspect host, installer and restrictions. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845800.964  5796  5796 I HoloceneSpeech: end cue id=action:192918:4 memo=- seq=0 mic=idle reason= at=1796845800964
+1796845804.968  5796  5796 I HoloceneSpeech: queued cue id=action:204204:5 memo=- seq=0 mic=idle reason= at=1796845804968
+1796845804.968  5796  5796 I HoloceneSpeech: start cue id=action:204204:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845804968
+1796845804.968  5796  5796 I HoloceneWheel: say "Read assistant and recognition capabilities"
+1796845807.865  5796  5796 I HoloceneSpeech: end cue id=action:204204:5 memo=- seq=0 mic=idle reason= at=1796845807865
+1796845818.245  5796  5796 I HoloceneSpeech: queued cue id=action:217481:6 memo=- seq=0 mic=idle reason= at=1796845818245
+1796845818.245  5796  5796 I HoloceneSpeech: start cue id=action:217481:6 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845818245
+1796845818.245  5796  5796 I HoloceneWheel: say "Toggle spoken key inspection"
+1796845820.223  5796  5796 I HoloceneSpeech: end cue id=action:217481:6 memo=- seq=0 mic=idle reason= at=1796845820223
+1796845828.300  5796  5796 I HoloceneSpeech: queued cue id=action:227536:7 memo=- seq=0 mic=idle reason= at=1796845828300
+1796845828.300  5796  5796 I HoloceneSpeech: start cue id=action:227536:7 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845828300
+1796845828.300  5796  5796 I HoloceneWheel: say "Read recent key diagnostics"
+1796845830.467  5796  5796 I HoloceneSpeech: end cue id=action:227536:7 memo=- seq=0 mic=idle reason= at=1796845830467
+1796845845.150  5796  5796 I HoloceneSpeech: queued cue id=action:244386:8 memo=- seq=0 mic=idle reason= at=1796845845150
+1796845845.150  5796  5796 I HoloceneSpeech: start cue id=action:244386:8 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845845150
+1796845845.150  5796  5796 I HoloceneWheel: say "Activity. media next press. waiting for key release. Activity. media next release. select next. Activity. media next press. waiting for key release. Activity. "
+1796845857.659  5796  5796 I HoloceneWheel: say "media next release. select next. Activity. media play pause press. waiting for key release. Activity. media play pause release. toggle record"
+1796845868.488  5796  5796 I HoloceneSpeech: end cue id=action:244386:8 memo=- seq=0 mic=idle reason= at=1796845868488
+1796845875.960  5796  5796 I HoloceneSpeech: queued cue id=action:275196:9 memo=- seq=0 mic=idle reason= at=1796845875960
+1796845875.960  5796  5796 I HoloceneSpeech: start cue id=action:275196:9 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845875960
+1796845875.960  5796  5796 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796845875.990  5796  5796 I HoloceneSpeech: halt cue id=action:275196:9 memo=- seq=0 mic=idle reason=navigation_replaced at=1796845875990
+1796845875.992  5796  5796 I HoloceneSpeech: queued cue id=action:275226:10 memo=- seq=0 mic=idle reason= at=1796845875992
+1796845876.345  5796  5796 I HoloceneSpeech: start cue id=action:275226:10 memo=- seq=0 mic=idle reason=waited_ms=353 at=1796845876345
+1796845876.345  5796  5796 I HoloceneWheel: say "Agent Pad"
+1796845877.407  5796  5796 I HoloceneSpeech: end cue id=action:275226:10 memo=- seq=0 mic=idle reason= at=1796845877407
+1796845882.237  5796  5796 I HoloceneSpeech: start arming id=arm:281464 memo=- seq=0 mic=arming reason=arming at=1796845882237
+1796845882.237  5796  5796 I HoloceneWheel: say "Recording for Holocene."
+1796845884.263  5796  5796 I HoloceneSpeech: end arming id=arm:281464 memo=- seq=0 mic=arming reason= at=1796845884263
+1796845888.975  5796  5796 I HoloceneSpeech: queued ack id=ack:stopped:288211 memo=- seq=0 mic=idle reason=note_ack at=1796845888975
+1796845888.975  5796  5796 I HoloceneSpeech: start ack id=ack:stopped:288211 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845888975
+1796845889.498  5796  5796 I HoloceneWheel: say "Recording stopped. Checking audio before sending."
+1796845892.528  5796  5796 I HoloceneSpeech: end ack id=ack:stopped:288211 memo=- seq=0 mic=idle reason= at=1796845892528
+1796845927.772  5796  5796 I HoloceneSpeech: queued cue id=cue:queued:327008 memo=- seq=0 mic=idle reason= at=1796845927772
+1796845927.773  5796  5796 I HoloceneSpeech: start cue id=cue:queued:327008 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845927773
+1796845928.485  5796  5796 I HoloceneWheel: say "Not sent. Saved, will retry."
+1796845931.022  5796  5796 I HoloceneSpeech: end cue id=cue:queued:327008 memo=- seq=0 mic=idle reason= at=1796845931022
+1796845936.898  5796  5796 I HoloceneSpeech: queued ack id=ack:sent:336133 memo=- seq=0 mic=idle reason= at=1796845936898
+1796845936.898  5796  5796 I HoloceneSpeech: start ack id=ack:sent:336133 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845936898
+1796845937.443  5796  5796 I HoloceneWheel: say "Sent to Holocene"
+1796845938.753  5796  5796 I HoloceneSpeech: end ack id=ack:sent:336133 memo=- seq=0 mic=idle reason= at=1796845938753
+1796845986.227  6963  6963 I HoloceneSpeech: queued cue id=ui:385461:1 memo=- seq=0 mic=idle reason= at=1796845986226
+1796845986.227  6963  6963 I HoloceneSpeech: start cue id=ui:385461:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796845986227
+1796845986.228  6963  6963 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+1796845990.377  6963  6963 I HoloceneSpeech: end cue id=ui:385461:1 memo=- seq=0 mic=idle reason= at=1796845990377
+1796845998.814  6963  6963 I HoloceneSpeech: queued cue id=action:398050:1 memo=- seq=0 mic=idle reason= at=1796845998814
+1796845998.814  6963  6963 I HoloceneSpeech: start cue id=action:398050:1 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796845998814
+1796845998.814  6963  6963 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796846002.409  6963  6963 I HoloceneSpeech: halt cue id=action:398050:1 memo=- seq=0 mic=idle reason=navigation_replaced at=1796846002409
+1796846002.410  6963  6963 I HoloceneSpeech: queued cue id=action:401645:2 memo=- seq=0 mic=idle reason= at=1796846002410
+1796846002.765  6963  6963 I HoloceneSpeech: start cue id=action:401645:2 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796846002764
+1796846002.765  6963  6963 I HoloceneWheel: say "Wingman"
+1796846003.573  6963  6963 I HoloceneSpeech: end cue id=action:401645:2 memo=- seq=0 mic=idle reason= at=1796846003573
+1796846005.315  6963  6963 I HoloceneSpeech: queued cue id=action:404551:3 memo=- seq=0 mic=idle reason= at=1796846005315
+1796846005.315  6963  6963 I HoloceneSpeech: start cue id=action:404551:3 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846005315
+1796846005.315  6963  6963 I HoloceneWheel: say "Diagnostics"
+1796846006.607  6963  6963 I HoloceneSpeech: end cue id=action:404551:3 memo=- seq=0 mic=idle reason= at=1796846006607
+1796846008.099  6963  6963 I HoloceneSpeech: queued cue id=action:407334:4 memo=- seq=0 mic=idle reason= at=1796846008099
+1796846008.099  6963  6963 I HoloceneSpeech: start cue id=action:407334:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796846008099
+1796846008.099  6963  6963 I HoloceneWheel: say "Current page actions"
+1796846009.670  6963  6963 I HoloceneSpeech: end cue id=action:407334:4 memo=- seq=0 mic=idle reason= at=1796846009670
+1796846013.793  6963  6963 I HoloceneSpeech: queued cue id=ui:413029:2 memo=- seq=0 mic=idle reason= at=1796846013793
+1796846013.793  6963  6963 I HoloceneSpeech: start cue id=ui:413029:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846013793
+1796846013.793  6963  6963 I HoloceneWheel: say "Record for selected agent. Previous or next chooses, confirm applies, Cancel leaves."
+1796846019.395  6963  6963 I HoloceneSpeech: end cue id=ui:413029:2 memo=- seq=0 mic=idle reason= at=1796846019395
+1796846019.956  6963  6963 I HoloceneSpeech: queued cue id=ui:419192:3 memo=- seq=0 mic=idle reason= at=1796846019956
+1796846019.957  6963  6963 I HoloceneSpeech: start cue id=ui:419192:3 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846019957
+1796846019.957  6963  6963 I HoloceneWheel: say "Cancel capture"
+1796846021.185  6963  6963 I HoloceneSpeech: end cue id=ui:419192:3 memo=- seq=0 mic=idle reason= at=1796846021185
+1796846025.416  6963  6963 I HoloceneSpeech: queued cue id=ui:424652:4 memo=- seq=0 mic=idle reason= at=1796846025416
+1796846025.416  6963  6963 I HoloceneSpeech: start cue id=ui:424652:4 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846025416
+1796846025.416  6963  6963 I HoloceneWheel: say "All agents"
+1796846026.622  6963  6963 I HoloceneSpeech: end cue id=ui:424652:4 memo=- seq=0 mic=idle reason= at=1796846026622
+1796846030.709  6963  6963 I HoloceneSpeech: queued cue id=ui:429945:5 memo=- seq=0 mic=idle reason= at=1796846030709
+1796846030.709  6963  6963 I HoloceneSpeech: start cue id=ui:429945:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846030709
+1796846030.709  6963  6963 I HoloceneWheel: say "Replay selected session summary"
+1796846032.767  6963  6963 I HoloceneSpeech: end cue id=ui:429945:5 memo=- seq=0 mic=idle reason= at=1796846032767
+1796846036.167  6963  6963 I HoloceneSpeech: queued cue id=ui:435402:6 memo=- seq=0 mic=idle reason= at=1796846036167
+1796846036.167  6963  6963 I HoloceneSpeech: start cue id=ui:435402:6 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796846036167
+1796846036.167  6963  6963 I HoloceneWheel: say "Refreshing the summary."
+1796846036.370  6963  6963 I HoloceneSpeech: halt cue id=ui:435402:6 memo=- seq=0 mic=idle reason=navigation_replaced at=1796846036370
+1796846036.372  6963  6963 I HoloceneSpeech: queued cue id=ui:435606:7 memo=- seq=0 mic=idle reason= at=1796846036372
+1796846036.726  6963  6963 I HoloceneSpeech: start cue id=ui:435606:7 memo=- seq=0 mic=idle reason=waited_ms=354 at=1796846036726
+1796846036.726  6963  6963 I HoloceneWheel: say "No current session summary for Holocene. Nothing played."
+1796846040.224  6963  6963 I HoloceneSpeech: end cue id=ui:435606:7 memo=- seq=0 mic=idle reason= at=1796846040224
+1796846043.382  6963  6963 I HoloceneSpeech: queued cue id=action:442618:5 memo=- seq=0 mic=idle reason= at=1796846043382
+1796846043.382  6963  6963 I HoloceneSpeech: start cue id=action:442618:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846043382
+1796846043.382  6963  6963 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796846045.841  6963  6963 I HoloceneSpeech: halt cue id=action:442618:5 memo=- seq=0 mic=idle reason=navigation_replaced at=1796846045841
+1796846045.843  6963  6963 I HoloceneSpeech: queued cue id=action:445077:6 memo=- seq=0 mic=idle reason= at=1796846045843
+1796846046.196  6963  6963 I HoloceneSpeech: start cue id=action:445077:6 memo=- seq=0 mic=idle reason=waited_ms=353 at=1796846046196
+1796846046.196  6963  6963 I HoloceneWheel: say "Wingman"
+1796846046.968  6963  6963 I HoloceneSpeech: end cue id=action:445077:6 memo=- seq=0 mic=idle reason= at=1796846046968
+1796846048.408  6963  6963 I HoloceneSpeech: queued cue id=action:447644:7 memo=- seq=0 mic=idle reason= at=1796846048408
+1796846048.409  6963  6963 I HoloceneSpeech: start cue id=action:447644:7 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796846048409
+1796846048.409  6963  6963 I HoloceneWheel: say "Wingman"
+1796846049.009  6963  6963 I HoloceneSpeech: queued cue id=private:1 memo=- seq=0 mic=idle reason=behind_cue at=1796846049009
+1796846049.174  6963  6963 I HoloceneSpeech: end cue id=action:447644:7 memo=- seq=0 mic=idle reason= at=1796846049174
+1796846049.174  6963  6963 I HoloceneSpeech: start cue id=private:1 memo=- seq=0 mic=idle reason=waited_ms=165 at=1796846049174
+1796846049.174  6963  6963 I HoloceneWheel: say "Cannot read your saved focus. Retry reconnect; no new session was created."
+1796846054.372  6963  6963 I HoloceneSpeech: end cue id=private:1 memo=- seq=0 mic=idle reason= at=1796846054372
+1796846055.823  6963  6963 I HoloceneSpeech: queued cue id=action:455059:8 memo=- seq=0 mic=idle reason= at=1796846055823
+1796846055.824  6963  6963 I HoloceneSpeech: start cue id=action:455059:8 memo=- seq=0 mic=idle reason=waited_ms=1 at=1796846055824
+1796846055.824  6963  6963 I HoloceneWheel: say "Agent Pad. Previous or next to choose, confirm to apply, Cancel to leave."
+1796846058.612  6963  6963 I HoloceneSpeech: halt cue id=action:455059:8 memo=- seq=0 mic=idle reason=navigation_replaced at=1796846058612
+1796846058.617  6963  6963 I HoloceneSpeech: queued cue id=action:457848:9 memo=- seq=0 mic=idle reason= at=1796846058616
+1796846058.968  6963  6963 I HoloceneSpeech: start cue id=action:457848:9 memo=- seq=0 mic=idle reason=waited_ms=351 at=1796846058968
+1796846058.968  6963  6963 I HoloceneWheel: say "Wingman"
+1796846059.735  6963  6963 I HoloceneSpeech: end cue id=action:457848:9 memo=- seq=0 mic=idle reason= at=1796846059735
+1796846061.698  6963  6963 I HoloceneSpeech: queued cue id=action:460934:10 memo=- seq=0 mic=idle reason= at=1796846061698
+1796846061.698  6963  6963 I HoloceneSpeech: start cue id=action:460934:10 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846061698
+1796846061.698  6963  6963 I HoloceneWheel: say "Diagnostics"
+1796846062.953  6963  6963 I HoloceneSpeech: end cue id=action:460934:10 memo=- seq=0 mic=idle reason= at=1796846062953
+1796846064.302  6963  6963 I HoloceneSpeech: queued cue id=action:463538:11 memo=- seq=0 mic=idle reason= at=1796846064302
+1796846064.302  6963  6963 I HoloceneSpeech: start cue id=action:463538:11 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846064302
+1796846064.302  6963  6963 I HoloceneWheel: say "Current page actions"
+1796846065.866  6963  6963 I HoloceneSpeech: end cue id=action:463538:11 memo=- seq=0 mic=idle reason= at=1796846065866
+1796846067.781  6963  6963 I HoloceneSpeech: queued cue id=private:2 memo=- seq=0 mic=idle reason= at=1796846067781
+1796846067.781  6963  6963 I HoloceneSpeech: start cue id=private:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846067781
+1796846067.781  6963  6963 I HoloceneWheel: say "Read focus and priorities back"
+1796846070.000  6963  6963 I HoloceneSpeech: end cue id=private:2 memo=- seq=0 mic=idle reason= at=1796846070000
+1796846070.509  6963  6963 I HoloceneSpeech: queued cue id=private:3 memo=- seq=0 mic=idle reason= at=1796846070509
+1796846070.509  6963  6963 I HoloceneSpeech: start cue id=private:3 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846070509
+1796846070.509  6963  6963 I HoloceneWheel: say "Retry reconnect"
+1796846071.857  6963  6963 I HoloceneSpeech: end cue id=private:3 memo=- seq=0 mic=idle reason= at=1796846071857
+1796846076.076  6963  6963 I HoloceneSpeech: queued cue id=private:4 memo=- seq=0 mic=idle reason= at=1796846076076
+1796846076.076  6963  6963 I HoloceneSpeech: start cue id=private:4 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846076076
+1796846076.076  6963  6963 I HoloceneWheel: say "Read monitoring observations"
+1796846078.161  6963  6963 I HoloceneSpeech: end cue id=private:4 memo=- seq=0 mic=idle reason= at=1796846078161
+1796846082.776  6963  6963 I HoloceneSpeech: queued cue id=private:5 memo=- seq=0 mic=idle reason= at=1796846082776
+1796846082.776  6963  6963 I HoloceneSpeech: start cue id=private:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846082776
+1796846082.776  6963  6963 I HoloceneWheel: say "Refresh saved focus and registry"
+1796846085.118  6963  6963 I HoloceneSpeech: end cue id=private:5 memo=- seq=0 mic=idle reason= at=1796846085118
+1796846088.267  6963  6963 I HoloceneSpeech: queued cue id=private:6 memo=- seq=0 mic=idle reason= at=1796846088267
+1796846088.267  6963  6963 I HoloceneSpeech: start cue id=private:6 memo=- seq=0 mic=idle reason=waited_ms=0 at=1796846088267
+1796846088.267  6963  6963 I HoloceneWheel: say "Read focus and priorities back"
+1796846090.466  6963  6963 I HoloceneSpeech: end cue id=private:6 memo=- seq=0 mic=idle reason= at=1796846090466
