@@ -57,3 +57,37 @@ test("Rev change reads once per requested revision and retries only failures", a
   reader.dispose();
   assert.deepEqual(cancelled, [scheduled[1]]);
 });
+
+test("a cached pools answer served while the hub is away is shown and read again after 5 s", async () => {
+  let count = 0;
+  const scheduled: { fn: () => void; ms: number }[] = [];
+  const sources: { down?: boolean }[] = [];
+  const reader = createPoolsReader({
+    read: async () => {
+      count++;
+      return count === 1
+        ? { source: { name: "mobile-deploy-hub/pools", value: "stale", down: true }, pools: { pools: [] } }
+        : { source: { name: "mobile-deploy-hub/pools", value: "live", down: false }, pools: { pools: [] } };
+    },
+    after: (fn, ms) => {
+      const timer = { fn, ms };
+      scheduled.push(timer);
+      return timer;
+    },
+    cancelAfter() {},
+    onPools() {},
+    onSource: (source) => sources.push(source),
+  });
+  reader.want(7);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(sources.at(-1)?.down, true);
+  assert.deepEqual(scheduled.map((t) => t.ms), [5000]);
+  scheduled[0].fn();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(count, 2);
+  assert.equal(sources.at(-1)?.down, false);
+  assert.equal(scheduled.length, 1);
+  reader.dispose();
+});

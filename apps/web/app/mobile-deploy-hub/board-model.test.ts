@@ -158,3 +158,30 @@ test("Mac unreachable preserves mark and view ages", () => {
     viewAgeS: 10800,
   });
 });
+
+test("a gate pool sits with its gate's host and an unnamed pool request is never hidden", () => {
+  const status = {
+    ...live,
+    hosts: {
+      ...live.hosts,
+      mac: { waiters: [{ pool: "ios-unlisted", holder: "mac request", positions: { "mac-ios": 1 } }] },
+    },
+    registry: {
+      ...live.registry,
+      resources: [
+        ...live.registry.resources,
+        { id: "ipad", lock: "mac-ios", name: "iPad", kind: "ios-lane", host: "mac" },
+      ],
+    },
+  };
+  const board = buildBoard(
+    parsed(status),
+    [...parsePools(poolAnswer), { name: "ios", kind: "gate", members: [], gate: "mac-ios" }],
+    now,
+  );
+  const mac = board.find((host) => host.key === "mac")!;
+  const linux = board.find((host) => host.key === "linux")!;
+  assert.deepEqual(mac.pools.map((p) => p.pool.name), ["ios", "ios-unlisted"]);
+  assert.equal(linux.pools.some((p) => p.pool.name === "ios"), false);
+  assert.equal(mac.pools[1].queue[0].holder, "mac request");
+});

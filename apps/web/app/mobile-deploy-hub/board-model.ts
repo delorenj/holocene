@@ -16,7 +16,7 @@ export type Row = {
   name: string | null;
   kind: string | null;
   deployTarget: boolean;
-  reachability: { state: string | null; stale: boolean } | null;
+  reachability: { state: string | null; stale: boolean; checkedAt: string | null } | null;
   holder: string | null;
   why: string | null;
   repo: string | null;
@@ -101,7 +101,11 @@ export function parseStatus(
       kind: str(r.kind),
       deployTarget: r.deploy_target === true,
       reachability: reach
-        ? { state: str(reach.state), stale: reach.stale === true }
+        ? {
+            state: str(reach.state),
+            stale: reach.stale === true,
+            checkedAt: str(reach.checked_at),
+          }
         : null,
       holder: str(r.holder),
       why: str(r.why),
@@ -367,9 +371,27 @@ function poolPlacement(
             (resource.id === member || resource.lock === member),
         ),
       ) ||
+      status.registry.resources.some(
+        (resource) =>
+          resource.host === host &&
+          pool.gate !== null &&
+          resource.lock === pool.gate,
+      ) ||
       status.hosts[host]?.waiters.some((waiter) => waiter.pool === pool.name),
   );
   return matchingHosts.length ? matchingHosts.includes(key) : key === keys[0];
+}
+// A pool request whose pool the last `pools` read did not name (a failed or older read) still shows, under its own name.
+function unknownPools(view: HostView, pools: Pool[]): Pool[] {
+  const names = new Set(
+    view.waiters
+      .map((waiter) => waiter.pool)
+      .filter(
+        (name): name is string =>
+          !!name && !pools.some((pool) => pool.name === name),
+      ),
+  );
+  return [...names].map((name) => ({ name, kind: null, members: [], gate: null }));
 }
 export function buildBoard(status: HubStatus, pools: Pool[], now: number) {
   const keys = hostKeys(status);
@@ -388,7 +410,7 @@ export function buildBoard(status: HubStatus, pools: Pool[], now: number) {
       key,
       view: hostView(key, status, now),
       resources: resourceRows(view, registered, key),
-      pools: pools
+      pools: [...pools, ...unknownPools(view, pools)]
         .filter((pool) => poolPlacement(pool, key, keys, status))
         .map((pool) => ({
           pool,

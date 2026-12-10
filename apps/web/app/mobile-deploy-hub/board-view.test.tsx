@@ -9,7 +9,7 @@ import {
   fromSnapshot,
   parsePools,
 } from "./board-model";
-import { asleep, checked, down, poolAnswer, unreachable } from "./fixtures";
+import { asleep, checked, down, live, poolAnswer, snapshot, unreachable } from "./fixtures";
 test("board renders deploy target, old Mac and down state", () => {
   const model = fromSnapshot({ ...down, status: asleep });
   const now = Date.parse(checked);
@@ -67,4 +67,44 @@ test("Hub down, Mac unreachable and relative times render faithfully", () => {
     stale: { mac: { ...unreachable.stale.mac, since: "2026-12-10T09:00:00Z" } },
   };
   assert.match(render(withView), /last change 3h ago/);
+});
+
+test("Live board renders claimants with their run, places, stale tickets, expiry and reading age", () => {
+  const now = Date.parse(checked);
+  const linux = live.hosts.linux;
+  const status = {
+    ...live,
+    hosts: {
+      ...live.hosts,
+      linux: {
+        ...linux,
+        phones: [
+          {
+            resource: "s26",
+            reachability: { state: "reachable", checked_at: "2026-12-10T11:57:00Z" },
+          },
+        ],
+        locks: [{ ...linux.locks[0], expires_at: "2026-12-10T11:59:00Z" }],
+        waiters: [
+          { ...linux.waiters[0], holder: null, repo: "tower", run: "42", stale: true },
+          { pool: "gone", kind: "job", holder: "orphan request", positions: { adb: 2 } },
+        ],
+      },
+    },
+  };
+  const model = fromSnapshot({ ...snapshot, status });
+  const html = renderToStaticMarkup(
+    <Board
+      board={buildBoard(model.status!, parsePools(poolAnswer), now)}
+      freshness={boardFreshness({ model, stream: "live", now })}
+      now={now}
+    />,
+  );
+  assert.match(html, /Reachability: reachable · checked <time[^>]*>3m<\/time> ago/);
+  assert.match(html, /lease · agent · test/);
+  assert.match(html, /expires <time[^>]*>1m ago<\/time> · expired/);
+  assert.match(html, /app run 1 · place 1/);
+  assert.match(html, /Position 1 · tower run 42 \(deploy\)/);
+  assert.match(html, /ETA 1s–2s · stale ticket/);
+  assert.match(html, /gone[\s\S]*orphan request/);
 });

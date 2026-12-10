@@ -49,12 +49,20 @@ export function createPoolsReader(deps: {
     const current = ++generation;
     controller = new AbortController();
     const signal = controller.signal;
+    // Retried only after a failure: a thrown read, or the module's cached answer (`source.down`) while the hub is away.
+    const retryLater = () => {
+      timer = deps.after(() => {
+        timer = undefined;
+        void run();
+      }, 5000);
+    };
     const run = async () => {
       try {
         const result = (await deps.read(signal)) as { source?: Source };
         if (disposed || current !== generation) return;
         deps.onPools(parsePools(result));
         deps.onSource(result.source ?? { name: "pools", value: "live" });
+        if (result.source?.down) retryLater();
       } catch (error) {
         if (disposed || current !== generation) return;
         deps.onSource({
@@ -63,10 +71,7 @@ export function createPoolsReader(deps: {
           down: true,
           detail: error instanceof Error ? error.message : String(error),
         });
-        timer = deps.after(() => {
-          timer = undefined;
-          void run();
-        }, 5000);
+        retryLater();
       }
     };
     void run();

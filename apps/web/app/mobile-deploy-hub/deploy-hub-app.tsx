@@ -11,13 +11,12 @@ import {
   emptyModel,
   type Pool,
 } from "./board-model";
-import { createBoardSync, subscribeBoard } from "./board-live";
+import { startBoard } from "./board-live";
 import { Board, BoardPlaceholder } from "./board-view";
-import { createPoolsReader, readModule } from "./board-read";
 
 export function DeployHubApp() {
   const [theme, toggle] = useTheme();
-  const model = useRef(emptyModel());
+  const board = useRef<ReturnType<typeof startBoard> | null>(null);
   const [version, setVersion] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [load, setLoad] = useState<{
@@ -33,7 +32,7 @@ export function DeployHubApp() {
     name: "pools",
     value: "loading",
   });
-  const poolReader = useRef<ReturnType<typeof createPoolsReader> | null>(null);
+  // The render tick: ages and thresholds move with the page's own clock; it fetches nothing.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -41,70 +40,43 @@ export function DeployHubApp() {
   useEffect(() => {
     let alive = true;
     let frame: number | undefined;
-    const bump = () => {
-      if (frame === undefined)
+    const controller = startBoard({
+      after: (fn, ms) => setTimeout(fn, ms),
+      cancelAfter: (handle) =>
+        clearTimeout(handle as ReturnType<typeof setTimeout>),
+      // A burst of frames renders once per animation frame.
+      render: () => {
+        if (frame !== undefined) return;
         frame = requestAnimationFrame(() => {
           frame = undefined;
           if (alive) setVersion((v) => v + 1);
         });
-    };
-    const sync = createBoardSync({
-      fetchSnapshot: (signal) =>
-        readModule("/api/modules/mobile-deploy-hub/status", signal),
-      getModel: () => model.current,
-      setModel: (m) => {
-        model.current = m;
       },
-      onLoad: (l) => {
-        if (alive) setLoad(l);
+      onLoad: (value) => {
+        if (alive) setLoad(value);
       },
-      bump,
-      retryMs: 5000,
-      after: (fn, ms) => setTimeout(fn, ms),
-      cancelAfter: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-    });
-    const close = subscribeBoard({
-      onEvent: (name, data, id) => sync.event(name, data, id),
-      onStatus: (status, detail) => {
+      onStream: (status, detail) => {
         if (alive) setStream({ status, detail });
       },
+      onPools: (value) => {
+        if (alive) setPools(value);
+      },
+      onPoolSource: (value) => {
+        if (alive) setPoolSource(value);
+      },
     });
-    void sync.read();
+    board.current = controller;
     return () => {
       alive = false;
-      close();
-      sync.dispose();
+      controller.close();
+      board.current = null;
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, []);
-  const rev = model.current.status?.registry.rev ?? null;
-  useEffect(() => {
-    const reader = createPoolsReader({
-      read: (signal) =>
-        readModule("/api/modules/mobile-deploy-hub/pools", signal),
-      after: (fn, ms) => setTimeout(fn, ms),
-      cancelAfter: (handle) =>
-        clearTimeout(handle as ReturnType<typeof setTimeout>),
-      onPools: setPools,
-      onSource: setPoolSource,
-    });
-    poolReader.current = reader;
-    reader.want(model.current.status?.registry.rev ?? null);
-    return () => {
-      reader.dispose();
-      poolReader.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    poolReader.current?.want(rev);
-  }, [rev]);
-  const data = model.current.status;
-  const freshness = boardFreshness({
-    model: model.current,
-    stream: stream.status,
-    now,
-  });
   void version;
+  const model = board.current?.model() ?? emptyModel();
+  const data = model.status;
+  const freshness = boardFreshness({ model, stream: stream.status, now });
   return (
     <div className="hub-root" data-theme={theme}>
       <HubShell current="mobile-deploy-hub">
@@ -112,7 +84,7 @@ export function DeployHubApp() {
         <div className="hub-header-end">
           <SourceStrip
             sources={[
-              model.current.source,
+              model.source,
               poolSource,
               {
                 name: "stream",

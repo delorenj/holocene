@@ -12,6 +12,17 @@ function relative(value: string, now: number, future = false) {
     </time>
   );
 }
+// Who holds or waits: the holder as given, plus the run that owns a job (one repo can have several runs at once).
+function claimant(r: Row) {
+  const parts = [
+    r.holder,
+    r.repo ? (r.run ? `${r.repo} run ${r.run}` : r.repo) : null,
+    r.job ? `job ${r.job}` : null,
+  ].filter((part): part is string => !!part);
+  return parts.length ? parts.join(" · ") : "unknown claimant";
+}
+const ended = (value: string | null, now: number) =>
+  value !== null && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now;
 export function BoardPlaceholder({
   load,
 }: {
@@ -31,7 +42,7 @@ function Queue({ rows, now }: { rows: Row[]; now: number }) {
       {rows.map((r, i) => (
         <li key={i}>
           Position {r.position ?? "unknown"} ·{" "}
-          {r.holder ?? r.repo ?? r.kind ?? "unknown claimant"}
+          {claimant(r)}
           {r.claimantKind ? ` (${r.claimantKind})` : ""}
           {r.why ? ` · ${r.why}` : ""}
           {r.since ? <> · since {relative(r.since, now)}</> : null}
@@ -41,6 +52,7 @@ function Queue({ rows, now }: { rows: Row[]; now: number }) {
           {Object.entries(r.positions).map(
             ([lock, pos]) => ` · ${lock}: ${pos}`,
           )}
+          {r.stale && " · stale ticket"}
         </li>
       ))}
     </ul>
@@ -71,6 +83,9 @@ export function ResourceRow({
       <p>
         Reachability: {reachability?.state ?? "unknown"}
         {reachability?.stale ? " (stale reading)" : ""}
+        {reachability?.checkedAt && (
+          <> · checked {relative(reachability.checkedAt, now)} ago</>
+        )}
       </p>
       <h4>Holds</h4>
       {holds.length ? (
@@ -78,7 +93,8 @@ export function ResourceRow({
           {holds.map((h, i) => (
             <li key={i}>
               {h.kind ?? "reservation"} ·{" "}
-              {h.holder ?? h.repo ?? "unknown holder"}
+              {claimant(h)}
+              {h.place !== null && ` · place ${h.place}`}
               {h.why ? ` · ${h.why}` : ""}
               {h.startedAt && <> · since {relative(h.startedAt, now)}</>}
               {h.expectedEnd && (
@@ -88,7 +104,7 @@ export function ResourceRow({
                 <> · expires {relative(h.expiresAt, now, true)}</>
               )}
               {h.blocking && " · blocking"}
-              {h.stale && " · stale"}
+              {h.stale ? " · stale" : ended(h.expiresAt, now) && " · expired"}
             </li>
           ))}
         </ul>
