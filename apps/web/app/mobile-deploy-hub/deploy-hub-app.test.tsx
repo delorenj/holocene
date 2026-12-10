@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { DeployHubApp } from "./deploy-hub-app";
-import { checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, snapshot } from "./fixtures";
+import { capacityAnswer, capacityPredates, checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, snapshot, utilisationAnswer } from "./fixtures";
 
 // The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
 // localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
@@ -107,6 +107,54 @@ test("the mounted page shows the snapshot, then each stream frame's board, and r
   assert.equal(requests.filter((url) => url.endsWith("/identity")).length, 1);
   await act(async () => page.unmount());
   assert.equal(FakeSource.all[0].closed, true);
+});
+
+test("the history and capacity panel reads only when opened, on a window change or on Refresh; never on a frame or the tick", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse(checked) });
+  const { requests, mount } = rig(t, (url) =>
+    json(url.includes("/capacity?") ? capacityAnswer : url.includes("/utilisation?") ? utilisationAnswer : url.endsWith("/status") ? snapshot : poolAnswer),
+  );
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  const reads = () => requests.filter((url) => /\/(capacity|utilisation)\?/.test(url));
+  assert.deepEqual(reads(), [], "a closed panel reads nothing on mount");
+  await act(async () => control(page, "History and capacity")[0].props.onClick());
+  await settle();
+  assert.deepEqual(reads(), ["/api/modules/mobile-deploy-hub/capacity?window=14", "/api/modules/mobile-deploy-hub/utilisation?window=14"]);
+  assert.match(text(page), /One more device saves 3.5–4.4 hours of waiting per week/);
+
+  // Frames and five ticks of the page clock re-render everything and read nothing.
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: live }, "b-2"));
+  await settle();
+  for (let i = 0; i < 5; i++) await act(async () => t.mock.timers.tick(1000));
+  await settle();
+  assert.equal(reads().length, 2);
+
+  await act(async () => page.root.find((n) => n.type === "select").props.onChange({ target: { value: "7" } }));
+  await settle();
+  assert.deepEqual(reads().slice(2), ["/api/modules/mobile-deploy-hub/capacity?window=7", "/api/modules/mobile-deploy-hub/utilisation?window=7"]);
+  await act(async () => control(page, "Refresh")[0].props.onClick());
+  await settle();
+  assert.deepEqual(reads().slice(4), ["/api/modules/mobile-deploy-hub/capacity?window=7", "/api/modules/mobile-deploy-hub/utilisation?window=7"]);
+  // Closing reads nothing; reopening is an open, so it reads the chosen window again.
+  await act(async () => control(page, "History and capacity")[0].props.onClick());
+  assert.equal(reads().length, 6);
+  await act(async () => control(page, "History and capacity")[0].props.onClick());
+  await settle();
+  assert.equal(reads().length, 8);
+  assert.ok(reads().slice(6).every((url) => url.endsWith("window=7")));
+});
+
+test("on an older hub the mounted panel says the hub predates the capacity estimate and still shows utilisation", async (t) => {
+  const { mount } = rig(t, (url) =>
+    json(url.includes("/capacity?") ? capacityPredates : url.includes("/utilisation?") ? utilisationAnswer : url.endsWith("/status") ? snapshot : poolAnswer),
+  );
+  const page = await mount();
+  await act(async () => control(page, "History and capacity")[0].props.onClick());
+  await settle();
+  assert.match(text(page), /The hub predates the capacity estimate/);
+  assert.match(text(page), /S26 · phone · linux/);
+  assert.match(text(page), /"S26"/, "the board still renders");
 });
 
 test("registration reads discovery and renders only after a stream frame", async (t) => {

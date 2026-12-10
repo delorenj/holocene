@@ -14,6 +14,7 @@ import {
 import { startBoard } from "./board-live";
 import { Board, BoardPlaceholder } from "./board-view";
 import { buildStrip } from "./signals-model";
+import { CapacityPanel } from "./capacity-panel";
 
 export function DeployHubApp() {
   const [theme, toggle] = useTheme();
@@ -123,6 +124,7 @@ export function DeployHubApp() {
         ) : (
           <BoardPlaceholder load={load} />
         )}
+        <CapacityPanel />
       </main>
     </div>
   );

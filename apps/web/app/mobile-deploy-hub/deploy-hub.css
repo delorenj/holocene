@@ -24,3 +24,25 @@
 .mdh-hold-note { flex-basis: 100%; margin: .2rem 0; overflow-wrap: anywhere; }
 .mdh-hold-note p { margin: .2rem 0; }
 .mdh-run-link { margin-left: .5rem; color: var(--ink); }
+.mdh-capacity { margin: 1rem 0; padding: 1.25rem; overflow-wrap: anywhere; }
+.mdh-capacity-head { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.mdh-capacity-head select { color: var(--ink); background: var(--sunken); border: 1px solid var(--line); padding: .35rem; }
+.mdh-capacity h2 { margin: 1.25rem 0 .5rem; }
+.mdh-capacity-target { margin: 1rem 0; padding: 1rem 0; border-top: 1px solid var(--line); }
+.mdh-capacity-target h3, .mdh-capacity-target h4, .mdh-capacity-target p { margin: .35rem 0; }
+.mdh-capacity-target h4 { color: var(--ink-2); }
+.mdh-capacity-target ul { padding-left: 1.25rem; }
+.mdh-capacity-headline { font-weight: 650; }
+.mdh-capacity-flags .hub-tag { margin-right: .4rem; }
+.mdh-capacity-notes, .mdh-capacity-note { color: var(--ink-2); }
+.mdh-capacity-figures, .mdh-capacity-util { display: block; overflow-x: auto; border-collapse: collapse; margin: .5rem 0; max-width: 100%; }
+.mdh-capacity-figures th, .mdh-capacity-figures td, .mdh-capacity-util th, .mdh-capacity-util td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.mdh-capacity-chart { margin: .75rem 0; }
+.mdh-capacity-chart figcaption { color: var(--ink-2); margin-bottom: .35rem; }
+.mdh-capacity-chart svg { display: block; width: 100%; height: 120px; }
+.mdh-capacity-bar { fill: var(--ink-2); }
+.mdh-capacity-p95 { stroke: var(--ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.mdh-capacity-starved { fill: var(--stuck); }
+.mdh-capacity-axis { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.mdh-capacity-qual { color: var(--ink-2); font-weight: 400; }
+.mdh-capacity-chart details { margin-top: .35rem; }
