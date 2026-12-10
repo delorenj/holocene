@@ -81,7 +81,7 @@ export const signalled = {
   ...live,
   signals: {
     starving: [
-      { host: "linux", resource: "s26", claimant: { kind: "robot", holder: "alice" }, since: "2026-12-10T11:50:00Z", starving_at: checked },
+      { host: "linux", resource: "s26", claimant: { kind: "robot", holder: "starving-claimant" }, since: "2026-12-10T11:50:00Z", starving_at: checked },
       { host: "linux", resource: "s26", since: checked, starving_at: "2026-12-10T12:05:00Z" },
     ],
     pending: [

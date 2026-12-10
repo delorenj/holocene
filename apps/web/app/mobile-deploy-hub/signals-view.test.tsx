@@ -12,8 +12,24 @@ test("all served signals, blockers and unknown values render", () => {
   const html = render(signalled);
   for (const value of ["starving", "waiting", "robot", "alice", "runner", "#1", "+2 more", "lease l-abc by alice", "offline", "reading 2m ago", "no reading time", "retire suggestion", "hot", "s24", "2026-12-10T12:05:00Z"]) assert.ok(html.includes(value), value);
   assert.match(html, /Starving 1 · Pending 2 · Away 1 · Retire 1 · Other 1 · 1 listed, not yet due/);
-  assert.ok(html.indexOf("holder · lease · alice") < html.indexOf("ahead · #1"));
+  const holderLine = html.match(/<li>holder · lease · alice · test · until <time datetime="2026-12-10T12:05:00Z">2026-12-10T12:05:00Z<\/time><\/li>/i);
+  assert.ok(holderLine);
+  const holder = html.indexOf(holderLine[0]);
+  const ahead = html.indexOf("ahead · #1 · job · runner");
+  assert.ok(holder >= 0);
+  assert.ok(ahead >= 0);
+  assert.ok(holder < ahead);
+  assert.match(html, /<li><strong>S26 \(s26\)<\/strong> <span[^>]*>starving<\/span>[^<]*claimant robot · holder starving-claimant/);
   assert.match(html, /<time datetime=/i);
+});
+test("starving and pending fields retain labels even when other fields are absent", () => {
+  const html = render({ ...live, signals: {
+    starving: [{ pool: "emulators", lock: "adb", lease_id: "l-1", request: "r-1", claimant: { repo: "o/app", run: "5" } }],
+    pending: [{ host: "linux", event_id: "e-1", lock: "adb", repo: "o/app", run: "5", job: "build" }],
+  } });
+  assert.match(html, /pool emulators · lock adb · lease l-1 · request r-1 · repo o\/app · run 5/);
+  assert.match(html, /host linux · event e-1 · lock adb · repo o\/app · run 5 · job build/);
+  assert.doesNotMatch(html, /claimant null|holder null|host null/);
 });
 test("away and retire labels change at the served threshold", () => {
   const doc = { ...live, signals: { away: [{ resource: "away-test", flag_at: checked }], retire: [{ resource: "retire-test", suggest_at: checked }] } };
