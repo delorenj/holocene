@@ -58,14 +58,17 @@ function toFire(row: WireRow, prev?: Fire): Fire | undefined {
  * `archived` carries the ids the stream archived across a refetch: the API hides archived candybars from the snapshot
  * using a list that may be a few seconds old. An unarchive (or any later definition.changed saying archived: false)
  * takes an id back out.
+ * `running` carries the fire keys the stream saw start: a snapshot cannot say a run is in flight, so without it every
+ * refetch (a reset, a rest-of-day skip, a retry) would forget runs this tab watched start. A result in the snapshot wins.
  */
-export function fromSnapshot(p: SchedulePayload, archived: ReadonlySet<string> = new Set()): Model {
+export function fromSnapshot(p: SchedulePayload, archived: ReadonlySet<string> = new Set(), running: ReadonlySet<string> = new Set()): Model {
   const fires = new Map<string, Fire>();
   if (!Array.isArray(p?.rows) || !Array.isArray(p?.candybars)) throw new Error("the schedule snapshot is malformed");
   for (const [i, fireTime, state, result, skipped] of p.rows) {
     const c = p.candybars[i];
     if (!c || archived.has(c.id)) continue;
     const f = toFire({ candybarId: c.id, name: c.name, schedule: c.schedule, fireTime, state, skipped: skipped === 1, noise: c.noise, ...(result ? { lastResult: result } : {}) });
+    if (f && !f.lastResult && running.has(f.key)) f.running = true;
     if (f) fires.set(f.key, typeof c.timezone === "string" ? { ...f, timezone: c.timezone } : f);
   }
   return { fires, version: 1, archived: new Set(archived) };

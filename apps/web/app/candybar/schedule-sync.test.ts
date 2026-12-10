@@ -78,7 +78,7 @@ test("N3: loaded stays false until the LAST queued snapshot read completes, so n
   assert.equal(h.model().fires.get(fireKey(ID, T1))?.lastResult, "success", "the buffered event landed on the new snapshot");
 });
 
-test("a reset buffered during a read clears the buffer; a reset on a current model asks for a new snapshot", async () => {
+test("a reset buffered during a read clears the buffer and reads once more; a reset on a current model asks for a new snapshot", async () => {
   const h = harness();
   void h.sync.read();
   h.sync.event("invocation.completed", completed(T1, "fail"));
@@ -86,10 +86,17 @@ test("a reset buffered during a read clears the buffer; a reset on a current mod
   h.reads[0].resolve(snapshot(T1));
   await h.settle();
   assert.equal(h.model().fires.get(fireKey(ID, T1))?.lastResult, undefined, "older than the snapshot: dropped by the reset");
-  h.sync.event("reset", { type: "reset" });
+  // That snapshot may predate the cursor loss (DW-33): one more read, still buffering until it lands.
   assert.equal(h.sync.loaded, false);
   assert.equal(h.reads.length, 2);
   h.reads[1].resolve(snapshot(T1));
+  await h.settle();
+  assert.equal(h.sync.loaded, true);
+  assert.equal(h.reads.length, 2, "one reset, one extra read");
+  h.sync.event("reset", { type: "reset" });
+  assert.equal(h.sync.loaded, false);
+  assert.equal(h.reads.length, 3);
+  h.reads[2].resolve(snapshot(T1));
   await h.settle();
   assert.equal(h.sync.loaded, true);
 });
@@ -126,4 +133,47 @@ test("a failed read reports the error and retries on its own timer; dispose canc
   h.reads[2].resolve(snapshot(T1));
   await h.settle();
   assert.equal(h.loads.length, 2, "after dispose nothing is reported");
+});
+
+const started = (fireTime: string) => ({ candybarId: ID, invocationId: "i1", row: { ...completed(fireTime, "success").row, state: "current" } });
+const withResult = (p: SchedulePayload, result: "success" | "fail"): SchedulePayload => ({
+  ...p,
+  rows: p.rows.map(([i, t, , , s]) => [i, t, "past", result, s] as SchedulePayload["rows"][number])
+});
+
+test("a run seen starting survives the extra read a reset queues, and every later refetch, until a result lands", async () => {
+  const h = harness();
+  void h.sync.read();
+  h.sync.event("reset", { type: "reset" });
+  h.sync.event("invocation.started", started(T1));
+  h.reads[0].resolve(snapshot(T1));
+  await h.settle();
+  assert.equal(h.model().fires.get(fireKey(ID, T1))?.running, true);
+  h.reads[1].resolve(snapshot(T1));
+  await h.settle();
+  assert.equal(h.sync.loaded, true);
+  assert.equal(h.model().fires.get(fireKey(ID, T1))?.running, true, "a snapshot cannot say a run is in flight: the stream's word carries over");
+  h.sync.event("reset", { type: "reset" });
+  h.reads[2].resolve(withResult(snapshot(T1), "success"));
+  await h.settle();
+  const f = h.model().fires.get(fireKey(ID, T1));
+  assert.equal(f?.lastResult, "success");
+  assert.ok(!f?.running, "the snapshot's recorded result ends the run");
+});
+
+test("a reset during a read that fails waits out the retry backoff instead of reading again at once", async () => {
+  const h = harness();
+  void h.sync.read();
+  h.sync.event("reset", { type: "reset" });
+  h.reads[0].reject(new Error("offline"));
+  await h.settle();
+  assert.equal(h.reads.length, 1, "no read before the backoff");
+  assert.equal(h.timers.filter((t) => !t.cancelled).length, 1);
+  h.timers.at(-1)!.fn();
+  await h.settle();
+  assert.equal(h.reads.length, 2);
+  h.reads[1].resolve(snapshot(T1));
+  await h.settle();
+  assert.equal(h.sync.loaded, true);
+  assert.equal(h.reads.length, 2);
 });

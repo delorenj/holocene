@@ -7,8 +7,9 @@
 //     be replaced (Candybar's N3: a read already in flight when another was asked for used to flip `loaded` early).
 //   * Everything heard before a read starts is older than the snapshot it returns, so each read starts with an empty
 //     buffer; this also bounds the buffer while the upstream keeps refusing the snapshot.
-//   * `reset` clears what was buffered. With no caller `onReset` it asks for a fresh snapshot (Candybar), and a reset
-//     heard during a read is dropped because that read is the refetch. With `onReset` (the hub, whose `reset` frame
+//   * `reset` clears what was buffered. With no caller `onReset` it asks for a fresh snapshot (Candybar); a reset
+//     heard during a read queues one more read, because the read in flight may predate the cursor loss and the
+//     changes between its snapshot and the stream's new start are in neither. With `onReset` (the hub, whose `reset` frame
 //     carries the whole status) the frame is the newest absolute state: it stays buffered and goes through `onReset`
 //     once the snapshot lands, or straight away on a current model.
 //   * `apply` owns absolute state: a `status`-style frame replaces what it describes, it never merges.
@@ -76,6 +77,9 @@ export function createLiveSync<S, M>(deps: LiveSyncDeps<S, M>) {
     } catch (err) {
       if (!alive || ctl?.signal.aborted) return;
       deps.onLoad({ status: "error", error: err instanceof Error ? err.message : String(err) });
+      // The retry reads after this failure, so it is already the newer read a reset or refetch asked for: queueing
+      // one now as well would skip the backoff.
+      again = false;
       retry = deps.after(() => void read(), deps.retryMs);
     } finally {
       loading = false;
@@ -97,6 +101,10 @@ export function createLiveSync<S, M>(deps: LiveSyncDeps<S, M>) {
         if (name === "reset") {
           pending.length = 0;
           if (deps.onReset) pending.push([name, data, id]);
+          // The read in flight may have been answered before the upstream lost its cursor, so changes between that
+          // snapshot and the stream's new start would be in neither: read once more after it (DW-33). A reset heard
+          // with no read in flight (waiting on a retry, or before the first read) needs nothing: the next read is newer.
+          else if (loading) again = true;
         } else pending.push([name, data, id]);
         return;
       }

@@ -42,6 +42,39 @@ test("failed snapshots retry only on the supplied timer and disposal cancels it"
   sync.dispose(); assert.equal(cancelled, true);
 });
 
+// DW-33: without onReset, a reset heard during a read means that read's snapshot may predate the cursor loss.
+test("a reset during a read queues exactly one more read; a reset while waiting on a retry adds none", async () => {
+  type M = { v: number };
+  let model: M = { v: 0 };
+  const reads: Array<{ resolve: (m: M) => void; reject: (e: Error) => void }> = [];
+  let timer: (() => void) | undefined;
+  const sync = createLiveSync<M, M>({
+    fetchSnapshot: () => new Promise<M>((resolve, reject) => void reads.push({ resolve, reject })),
+    getModel: () => model, setModel: (m) => void (model = m), fromSnapshot: (m) => m,
+    apply: (m, name, data) => { if (name === "set") m.v = data as number; return "ok"; },
+    onLoad: () => {}, bump: () => {}, retryMs: 1, after: (fn) => { timer = fn; return 1; }, cancelAfter: () => {}
+  });
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+  void sync.read();
+  sync.event("reset", null); sync.event("reset", null); sync.event("set", 7);
+  reads[0].resolve({ v: 1 }); await settle();
+  assert.equal(model.v, 7, "frames after the reset still land on the snapshot");
+  assert.equal(sync.loaded, false, "still buffering for the read the reset queued");
+  assert.equal(reads.length, 2, "two resets during one read: one more read, not two");
+  sync.event("set", 8);
+  reads[1].resolve({ v: 2 }); await settle();
+  assert.equal(reads.length, 2); assert.equal(sync.loaded, true); assert.equal(model.v, 8, "a frame heard during the queued read is newer than its snapshot");
+  // A failed read waits on its retry; a reset heard then needs nothing more: the retry is the newer read.
+  sync.refetch(); assert.equal(reads.length, 3);
+  reads[2].reject(new Error("offline")); await settle();
+  sync.event("reset", null); await settle();
+  assert.equal(reads.length, 3, "no read beyond the scheduled retry");
+  timer!(); await settle(); assert.equal(reads.length, 4);
+  reads[3].resolve({ v: 3 }); await settle();
+  assert.equal(sync.loaded, true); assert.equal(reads.length, 4); assert.equal(model.v, 3);
+  sync.dispose();
+});
+
 // A hub-shaped harness: status frames carry the whole document, event frames carry `event_id`, reset carries status.
 function hubHarness() {
   let model: Model = { status: "initial", events: [] };
