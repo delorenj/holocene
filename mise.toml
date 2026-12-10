@@ -65,6 +65,10 @@ gh api -H 'Accept: application/vnd.github.raw' "repos/delorenj/mobile-deploy-hub
 node "$tool/deploy.mjs" ship --bump "$usage_bump" --metered "$usage_metered" --abandon "$usage_abandon" --hub-ref "$ref"
 '''
 
+[tasks."check:public-stream"]
+description = "Prove a module SSE stream reaches the signed-in Chrome over the public path unbuffered (first ping, change latency); re-run after Traefik, cloudflared, Cloudflare or Next changes. See tools/public-stream/README.md"
+run = "node '{{config_root}}/tools/public-stream/check.mjs'"
+
 [tasks."deploy:web-api"]
 description = "Build and redeploy web/API only: API systemd service then holocene-web container (not a mobile release)"
 run = "'{{config_root}}/.mise/scripts/deploy.sh' all"

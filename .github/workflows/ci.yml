@@ -38,3 +38,6 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Test public stream checker
+        run: node --test tools/public-stream/*.test.mjs
