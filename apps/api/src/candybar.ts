@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
+import { fetch } from "undici";
 import { streamHeaders } from "./event-stream.js";
 import { fetchRegistry, lookupProject } from "./project-identity.js";
 import { parseDefinitionBody, parseRunnerRead } from "./candybar-definition.js";
@@ -160,7 +161,7 @@ export type CandybarPayload = {
   candybars: CandybarRow[];
 };
 
-type Fetch = typeof fetch;
+type Fetch = typeof import("undici").fetch;
 type Raw = { ok: true; body: unknown } | { ok: false; error: string };
 
 async function getJson(fetchImpl: Fetch, baseUrl: string, path: string, timeoutMs = SOURCE_TIMEOUT_MS): Promise<Raw> {

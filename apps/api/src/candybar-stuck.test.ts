@@ -139,7 +139,7 @@ function candybar(runnerStatus = 200) {
     if (url.pathname === "/profiles") return json({ profiles: [] });
     if (url.pathname === "/steward/tasks") return json({ tasks: [] });
     return new Response("not found", { status: 404 });
-  }) as typeof fetch;
+  }) as unknown as typeof import("undici").fetch;
   return { impl, calls };
 }
 

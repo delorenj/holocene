@@ -6,15 +6,11 @@ const STREAM_CONNECT_TIMEOUT_MS = 10_000;
 export const STREAM_PING_MS = 15_000;
 export const PING_FRAME = "event: ping\ndata: {}\n\n";
 
-export type RelayFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; signal: AbortSignal }) => Promise<{
-  ok: boolean;
-  status: number;
-  body: ReadableStream<Uint8Array> | null;
-  text(): Promise<string>;
-}>;
+export type RelayFetch = typeof import("undici").fetch;
 export type RelayError = { status: number; contentType?: string; body: unknown };
 export type RelayOptions = {
   fetchImpl: RelayFetch;
+  dispatcher?: import("undici").Dispatcher;
   upstreamKeepaliveMs: number;
   pingFromKeepalive: boolean;
   renderError: (reason: string) => RelayError;
@@ -26,8 +22,9 @@ type FrameOptions = { pingFromKeepalive?: boolean; onReset?: (frame: string) => 
 
 export function describeError(err: unknown, timeoutMs: number): string {
   if (err instanceof Error) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") return `timed out after ${timeoutMs}ms`;
     const cause = (err as { cause?: { code?: string } }).cause;
+    const code = (err as { code?: string }).code;
+    if (err.name === "TimeoutError" || err.name === "AbortError" || [code, cause?.code].some((c) => c === "UND_ERR_HEADERS_TIMEOUT" || c === "UND_ERR_BODY_TIMEOUT")) return `timed out after ${timeoutMs}ms`;
     return cause?.code ? `${err.message} (${cause.code})` : err.message;
   }
   return String(err);
@@ -101,7 +98,7 @@ export function createSseRelay(app: FastifyInstance, options: RelayOptions) {
         connect = setTimeout(() => { ctl.abort(); reject(Object.assign(new Error("connection timed out"), { name: "TimeoutError" })); }, STREAM_CONNECT_TIMEOUT_MS);
       });
       upstream = await Promise.race([options.fetchImpl(upstreamUrl, {
-        method: "GET", headers: { accept: "text/event-stream", ...(/^[\w-]{1,64}$/.test(lastId) ? { "last-event-id": lastId } : {}) }, signal: ctl.signal
+        method: "GET", headers: { accept: "text/event-stream", ...(/^[\w-]{1,64}$/.test(lastId) ? { "last-event-id": lastId } : {}) }, signal: ctl.signal, ...(options.dispatcher ? { dispatcher: options.dispatcher } : {})
       }), timeout]);
     } catch (err) {
       open.delete(ctl);

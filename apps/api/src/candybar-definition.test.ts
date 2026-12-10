@@ -16,7 +16,7 @@ function rig(handler: (call: Call) => Response | Promise<Response>) {
   registerCandybarRoutes(app, { baseUrl: base, fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
     const call = { method: init?.method ?? "GET", path: new URL(String(url)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call); return handler(call);
-  }) as typeof fetch });
+  }) as unknown as typeof import("undici").fetch });
   return { app, calls };
 }
 

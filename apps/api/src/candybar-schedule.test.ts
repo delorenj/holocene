@@ -48,7 +48,7 @@ function fake(handler: (url: URL, init?: RequestInit) => Response | Promise<Resp
     const url = new URL(String(input));
     calls.push({ url, init });
     return handler(url, init);
-  }) as typeof fetch;
+  }) as unknown as typeof import("undici").fetch;
   return { impl, calls };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -134,7 +134,7 @@ test("the stream route answers 502 when Candybar refuses or cannot be reached, a
   await app.close();
 
   const unreachable = Fastify();
-  registerCandybarRoutes(unreachable, { fetchImpl: (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as typeof fetch, baseUrl: "http://candybar.test" });
+  registerCandybarRoutes(unreachable, { fetchImpl: (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as unknown as typeof import("undici").fetch, baseUrl: "http://candybar.test" });
   const res = await unreachable.inject({ method: "GET", url: `/api/modules/candybar/schedule/stream?${new URLSearchParams(DAY)}` });
   assert.equal(res.statusCode, 502);
   assert.match(res.json().error, /ECONNREFUSED/);

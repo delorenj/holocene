@@ -67,7 +67,7 @@ function fake(routes: Record<string, Handler>) {
     calls.push(call);
     const handler = routes[`${call.method} ${call.path}`];
     return handler ? handler(call) : new Response("not found", { status: 404 });
-  }) as typeof fetch;
+  }) as unknown as typeof import("undici").fetch;
   return { impl, calls };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
@@ -301,7 +301,7 @@ test("upstream problem+json detail becomes { error } with the upstream status; u
   assert.match(String(t.body.error), /HTTP 503: upstream sad/);
 
   const gone = Fastify();
-  registerCandybarRoutes(gone, { fetchImpl: (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as typeof fetch, baseUrl: BASE });
+  registerCandybarRoutes(gone, { fetchImpl: (async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); }) as unknown as typeof import("undici").fetch, baseUrl: BASE });
   const res = await gone.inject({ method: "POST", url: `/api/modules/candybar/${UTC_ID}/archived`, payload: { archived: true } });
   assert.equal(res.statusCode, 502);
   assert.match(res.json().error, /ECONNREFUSED/);
@@ -622,7 +622,7 @@ test("cancel validates the task id, and Candybar's 409 and 404 come back as { er
   assert.deepEqual(unknown.json(), { error: "no steward task with that id" });
   // Unreachable Candybar: 502.
   const down = Fastify();
-  registerCandybarRoutes(down, { fetchImpl: (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch, baseUrl: BASE });
+  registerCandybarRoutes(down, { fetchImpl: (async () => { throw new Error("connect ECONNREFUSED"); }) as unknown as typeof import("undici").fetch, baseUrl: BASE });
   const r = await down.inject({ method: "POST", url: `/api/modules/candybar/tasks/${TASK_ID}/cancel`, payload: {} });
   assert.equal(r.statusCode, 502);
   await app.close();

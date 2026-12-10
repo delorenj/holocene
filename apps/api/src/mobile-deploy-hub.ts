@@ -1,10 +1,9 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyInstance } from "fastify";
-import { fetch } from "undici";
-import { createSseRelay, describeError, type RelayFetch } from "./sse-relay.js";
+import { Agent, fetch } from "undici";
+import { createSseRelay, describeError } from "./sse-relay.js";
 
-export const READ_TIMEOUT_MS = { read: 4_000, history: 10_000 } as const;
-export const TIMEOUT_MS = { ...READ_TIMEOUT_MS, write: 25_000, slotForceRelease: 210_000, emulatorTake: 900_000 } as const;
+export const TIMEOUT_MS = { read: 4_000, history: 10_000, write: 25_000, slotForceRelease: 210_000, emulatorTake: 900_000, streamConnect: 10_000, streamBody: 45_000 } as const;
 export const SOURCE_MAX_SECONDS = 60;
 export const DEFAULT_OWN_HOLDERS: Record<string, string[]> = {
   "jaradd@gmail.com": ["delorenj@big-chungus", "delorenj@mommymac.local"]
@@ -100,7 +99,7 @@ const projections: Record<string, Parser> = {
   lease: object({ lease_id: s, resource: s, lock: s, device: s, holder: s, why: s, claimant_kind: s, started_at: t, expires_at: t, env: prims, emulator: nullable(object({ slot: s, serial: s, profile: s, console_port: n, adb_server_port: n })) })
 };
 type Query = Record<string, unknown>;
-type Read = { path: string; upstream: (params: Record<string, string>) => string; key: string; timeout: keyof typeof READ_TIMEOUT_MS; query?: (query: Query) => URLSearchParams | Problem };
+type Read = { path: string; upstream: (params: Record<string, string>) => string; key: string; timeout: "read" | "history"; query?: (query: Query) => URLSearchParams | Problem };
 function rangeQuery(query: Query, capacity: boolean): URLSearchParams | Problem {
   if (typeof query.window !== "string" || !["1", "7", "14", "30"].includes(query.window)) return usage("bad-window", "window must be one of 1, 7, 14 or 30 days");
   const params = new URLSearchParams(windowRange(Number(query.window), Date.now()));
@@ -159,7 +158,7 @@ const WRITES: WriteRow[] = [
   { path: "registry/resources/:id", kind: "edit", upstream: (p) => `/registry/resources/${encodeURIComponent(p.id)}` },
   { path: "registry/resources/:id/retire", kind: "retire", upstream: (p) => `/registry/resources/${encodeURIComponent(p.id)}/retire` }
 ];
-type BuiltWrite = { body: Obj; timeout: keyof typeof TIMEOUT_MS };
+type BuiltWrite = { body: Obj; timeout: "write" | "slotForceRelease" | "emulatorTake" };
 function buildWrite(kind: WriteKind, input: unknown, params: Record<string, string>, holder: string): BuiltWrite | Problem {
   if (!isRecord(input)) return usage("bad-body", "body must be an object");
   if ((params.id !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(params.id)) || (params.runKey !== undefined && !/^[A-Za-z0-9._-]{1,128}$/.test(params.runKey))) return usage("bad-id", "invalid id");
@@ -191,16 +190,20 @@ function buildWrite(kind: WriteKind, input: unknown, params: Record<string, stri
   }
   return { body, timeout: slot ? "slotForceRelease" : kind === "lease" && (input.id as string).startsWith("e-") ? "emulatorTake" : "write" };
 }
-type Options = { fetchImpl?: typeof import("undici").fetch; baseUrl?: string; pingMs?: number; ownHolders?: Record<string, string[]> };
+type Options = { fetchImpl?: typeof import("undici").fetch; baseUrl?: string; pingMs?: number; ownHolders?: Record<string, string[]>; timeoutMs?: { [K in keyof typeof TIMEOUT_MS]?: number } };
 export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Options = {}) {
   const baseUrl = (opts.baseUrl ?? process.env.MOBILE_DEPLOY_HUB_API_URL ?? "http://127.0.0.1:8794").replace(/\/+$/, "");
   const fetchImpl = opts.fetchImpl ?? fetch;
   const configuredOwnHolders = opts.ownHolders === undefined ? DEFAULT_OWN_HOLDERS : opts.ownHolders;
   validateOwnHolders(configuredOwnHolders);
   const ownHolders = Object.fromEntries(Object.entries(configuredOwnHolders).map(([user, holders]) => [user, [...holders]]));
+  const timeouts = { ...TIMEOUT_MS, ...opts.timeoutMs };
+  const agent = (headersTimeout: number, bodyTimeout = headersTimeout) => new Agent({ headersTimeout, bodyTimeout, connectTimeout: Math.min(headersTimeout, 10_000) });
+  const agents = { read: agent(timeouts.read), history: agent(timeouts.history), write: agent(timeouts.write), slotForceRelease: agent(timeouts.slotForceRelease), emulatorTake: agent(timeouts.emulatorTake), stream: agent(timeouts.streamConnect, timeouts.streamBody) };
+  app.addHook("onClose", async () => { await Promise.all(Object.values(agents).map((a) => a.close())); });
   const cache = new Map<string, { value: unknown; predates: string[]; at: number }>();
-  async function read(path: string, timeout: number): Promise<{ status: number; body: Obj }> {
-    const response = await fetchImpl(`${baseUrl}${path}`, { signal: AbortSignal.timeout(timeout) });
+  async function read(path: string, timeout: "read" | "history"): Promise<{ status: number; body: Obj }> {
+    const response = await fetchImpl(`${baseUrl}${path}`, { dispatcher: agents[timeout] });
     const text = await response.text();
     let body: unknown;
     try { body = JSON.parse(text); } catch { throw new Error("hub returned non-JSON"); }
@@ -209,10 +212,10 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
   }
   async function writeGate(): Promise<Problem | undefined> {
     try {
-      const result = await read("/health", READ_TIMEOUT_MS.read);
+      const result = await read("/health", "read");
       if (result.status < 200 || result.status >= 300) return down(`hub health returned ${result.status}${result.body.code ? ` ${result.body.code}` : ""}`);
       return checkContract(result.body, "health");
-    } catch (error) { return down(describeError(error, READ_TIMEOUT_MS.read)); }
+    } catch (error) { return down(describeError(error, timeouts.read)); }
   }
   for (const row of WRITES) {
     app.post(`/api/modules/mobile-deploy-hub/${row.path}`, {
@@ -241,15 +244,15 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       if ("status" in built) return sendProblem(built);
       const gate = await writeGate();
       if (gate) return sendProblem(gate);
-      const timeout = TIMEOUT_MS[built.timeout];
+      const timeout = timeouts[built.timeout];
       try {
-        const response = await fetchImpl(`${baseUrl}${row.upstream(params)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body), redirect: "manual", signal: AbortSignal.timeout(timeout) });
+        const response = await fetchImpl(`${baseUrl}${row.upstream(params)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body), redirect: "manual", dispatcher: agents[built.timeout] });
         const body: unknown = await response.json();
         if (!isRecord(body)) throw new Error("hub returned a non-object JSON document");
         return reply.type(response.status >= 200 && response.status < 300 ? "application/json" : "application/problem+json").status(response.status).send(body);
       } catch (error) {
         const cause = isRecord(error) && isRecord(error.cause) ? error.cause.code : undefined;
-        if (typeof cause === "string" && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"].includes(cause)) return sendProblem(down(describeError(error, timeout)));
+        if (typeof cause === "string" && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"].includes(cause)) return sendProblem(down(describeError(error, timeout)));
         return sendProblem(problem(504, "MDH_UNKNOWN", "unknown", `the write may have applied; ${describeError(error, timeout)}`));
       }
     });
@@ -280,7 +283,7 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       };
       try {
         const suffix = query?.toString();
-        const result = await read(`${path}${suffix ? `?${suffix}` : ""}`, READ_TIMEOUT_MS[row.timeout]);
+        const result = await read(`${path}${suffix ? `?${suffix}` : ""}`, row.timeout);
         if (result.status === 404 && result.body.code === "HUB_NO_ROUTE" && result.body.reason === "no-route") { cache.delete(cacheKey); return answer(null, ["route"], source("live", 0, `hub predates ${path}`)); }
         if (result.status >= 400 && result.status < 500) { cache.delete(cacheKey); return sendProblem(result.body, result.status); }
         if (result.status < 200 || result.status >= 300) return failure(result.body, result.status, `hub returned ${result.status}${result.body.code ? ` ${result.body.code}` : ""}`);
@@ -294,15 +297,15 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
         if (cache.size > 100) cache.delete(cache.keys().next().value!);
         return answer(value, predates, source("live", 0));
       } catch (error) {
-        const p = down(describeError(error, READ_TIMEOUT_MS[row.timeout]));
+        const p = down(describeError(error, timeouts[row.timeout]));
         return failure(p, p.status, p.detail);
       }
     });
   }
   const relay = createSseRelay(app, {
-    fetchImpl: fetchImpl as unknown as RelayFetch, upstreamKeepaliveMs: 15_000, pingFromKeepalive: true, pingMs: opts.pingMs,
+    fetchImpl, dispatcher: agents.stream, upstreamKeepaliveMs: 15_000, pingFromKeepalive: true, pingMs: opts.pingMs,
     renderError: (reason) => ({ status: 502, contentType: "application/problem+json", body: down(reason) })
   });
   app.get("/api/modules/mobile-deploy-hub/stream", (request, reply) => relay(request, reply, `${baseUrl}/stream`));
-  return { writeGate };
+  return { writeGate, agents };
 }

@@ -9,9 +9,9 @@ import { registerCandybarRoutes } from "./candybar.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const hubError = (reason: string) => ({ status: 502, contentType: "application/problem+json", body: { code: "MDH_HUB_DOWN", reason } });
-function setup(fetchImpl: RelayFetch, options: Partial<RelayOptions> = {}) {
+function setup(fetchImpl: (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>, options: Partial<RelayOptions> = {}) {
   const app = Fastify({ forceCloseConnections: true });
-  const relay = createSseRelay(app, { fetchImpl, upstreamKeepaliveMs: 15_000, pingFromKeepalive: true, renderError: hubError, ...options });
+  const relay = createSseRelay(app, { fetchImpl: fetchImpl as unknown as RelayFetch, upstreamKeepaliveMs: 15_000, pingFromKeepalive: true, renderError: hubError, ...options });
   app.get("/stream", (req, reply) => relay(req, reply, "http://upstream.test/stream"));
   return app;
 }
@@ -72,7 +72,7 @@ test("Candybar schedule route emits id-less pings at default and injected interv
     let pulled = false;
     const fetchImpl = (async () => new Response(new ReadableStream<Uint8Array>({
       start(c) { controller = c; }, pull() { pulled = true; }
-    }))) as typeof fetch;
+    }))) as unknown as RelayFetch;
     const app = Fastify();
     registerCandybarRoutes(app, { fetchImpl, baseUrl: "http://candybar.test", ...(pingMs === undefined ? {} : { pingMs }) });
     try {
@@ -198,9 +198,9 @@ async function assertSilentDeadline(candybar: boolean) {
   const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
     signal = init?.signal ?? undefined;
     return new Response(new ReadableStream({ pull() { pulled = true; } }));
-  }) as typeof fetch;
+  });
   const app = candybar ? Fastify() : setup(fetchImpl, { upstreamKeepaliveMs: 15_000 });
-  if (candybar) registerCandybarRoutes(app, { fetchImpl, baseUrl: "http://candybar.test" });
+  if (candybar) registerCandybarRoutes(app, { fetchImpl: fetchImpl as unknown as RelayFetch, baseUrl: "http://candybar.test" });
   const path = candybar
     ? "/api/modules/candybar/schedule/stream?from=2026-11-03T00%3A00%3A00Z&to=2026-11-04T00%3A00%3A00Z"
     : "/stream";

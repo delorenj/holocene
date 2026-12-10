@@ -79,7 +79,7 @@ function fakeFetch(routes: Routes) {
     const handler = routes[key];
     if (!handler) return new Response("not found", { status: 404 });
     return handler();
-  }) as typeof fetch;
+  }) as unknown as typeof import("undici").fetch;
   return { impl, calls };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

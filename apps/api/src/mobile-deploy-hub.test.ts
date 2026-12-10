@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
-import { registerMobileDeployHubRoutes, ownHoldersFor, DEFAULT_OWN_HOLDERS, windowRange, READ_TIMEOUT_MS, TIMEOUT_MS } from "./mobile-deploy-hub.js";
+import { registerMobileDeployHubRoutes, ownHoldersFor, DEFAULT_OWN_HOLDERS, windowRange, TIMEOUT_MS } from "./mobile-deploy-hub.js";
 
 const prefix = "/api/modules/mobile-deploy-hub/";
 type Fetch = typeof import("undici").fetch;
@@ -103,8 +103,8 @@ test("write routes build only their allowlisted fields and use their timeout cla
   const routes: string[] = [];
   const app = Fastify();
   app.addHook("onRoute", (route) => { if (route.method === "POST") routes.push(route.url); });
-  registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async (url, init) => {
-    if (!init.method) return json({ contract: 1 });
+  const { agents } = registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async (url, init) => {
+    if (!init.method) { assert.equal(init.dispatcher, agents.read); assert.equal(init.signal, undefined); return json({ contract: 1 }); }
     seen.push({ url, init, body: JSON.parse(init.body) }); return json({ ok: true });
   }) });
   const actor = { holder: "User@Example", via: "control-surface" };
@@ -125,14 +125,12 @@ test("write routes build only their allowlisted fields and use their timeout cla
   ];
   try {
     assert.deepEqual(routes.sort(), ["leases", "leases/:id/extend", "leases/:id/release", "leases/:id/force-release", "reservations/:runKey/force-release", "requests/:id/cancel", "registry/resources", "registry/resources/:id", "registry/resources/:id/retire"].map((p) => prefix + p).sort());
-    const deadlines: number[] = [];
-    mock.method(AbortSignal, "timeout", (ms: number) => { deadlines.push(ms); return new AbortController().signal; });
     for (const [path, payload, expected] of cases) {
       const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": actor.holder }, payload });
       assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store"); assert.deepEqual(res.json(), { ok: true });
-      const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.ok(sent.init.signal instanceof AbortSignal); assert.equal(sent.init.redirect, "manual"); assert.deepEqual(sent.body, expected);
-      const expectedTimeout = path === "leases/emulator-2/force-release" ? 210_000 : (payload as any).id?.startsWith("e-") ? 900_000 : 25_000;
-      assert.equal(deadlines.at(-1), expectedTimeout);
+      const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.equal(sent.init.signal, undefined); assert.equal(sent.init.redirect, "manual"); assert.deepEqual(sent.body, expected);
+      const expectedClass = path === "leases/emulator-2/force-release" ? "slotForceRelease" : (payload as any).id?.startsWith("e-") ? "emulatorTake" : "write";
+      assert.equal(sent.init.dispatcher, agents[expectedClass]);
     }
     assert.equal((await app.inject({ method: "POST", url: prefix + "agent/push", payload: {} })).statusCode, 404);
   } finally { mock.restoreAll(); await app.close(); }
@@ -172,7 +170,7 @@ test("write identity and validation refuse before the gate", async () => {
     }
     const cases: [string, object, string][] = [
       ["leases", [], "bad-body"], ["leases", { resource: "x", why: "x" }, "bad-id"],
-      ["leases", { id: "L-1", resource: "x", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", resource: "emulator", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "profile=playstore", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "kind=emulator-pool", why: "x" }, "bad-id"],
+      ["leases", { id: "L-1", resource: "x", why: "x" }, "bad-id"], ...["l-ABC", "x-0123456789ab", "l-0123456789abc"].map((id): [string, object, string] => ["leases", { id, resource: "x", why: "x" }, "bad-id"]), ["leases", { id: "l-0123456789ab", resource: "emulator", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "profile=playstore", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "kind=emulator-pool", why: "x" }, "bad-id"],
       ["leases", { id: "l-0123456789ab", resource: "x", match: "x", why: "x" }, "bad-target"],
       ["leases/bad%20id/release", { resource: "x" }, "bad-id"], ["reservations/a%20b/force-release", { name: "x", why: "x" }, "bad-id"],
       ["leases/l-1/extend", { resource: "x", for_ms: 0 }, "bad-for-ms"], ["leases/l-1/extend", { resource: "x", for_ms: 1, override: { why: 3 } }, "bad-override"],
@@ -199,6 +197,8 @@ test("writes gate first and preserve hub answers and ambiguous failures", async 
     if (!init.method) { if (mode === "gate-down") throw new Error("down"); return json({ contract: mode === "contract" ? 2 : 1 }); }
     writes++;
     if (mode === "down") throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    if (mode === "connect-timeout") throw Object.assign(new Error("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    if (mode === "headers-timeout" || mode === "body-timeout") throw Object.assign(new Error("fetch failed"), { cause: { code: mode === "headers-timeout" ? "UND_ERR_HEADERS_TIMEOUT" : "UND_ERR_BODY_TIMEOUT" } });
     if (mode === "reset") throw Object.assign(new Error("reset"), { cause: { code: "ECONNRESET" } });
     if (mode === "timeout") throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
     if (mode === "bad-json") return new Response("oops");
@@ -211,8 +211,10 @@ test("writes gate first and preserve hub answers and ambiguous failures", async 
     mode = "conflict"; let res = await post(); assert.equal(res.statusCode, 409); assert.match(String(res.headers["content-type"]), /^application\/problem\+json/); assert.deepEqual(res.json(), { code: "HUB_REGISTRY_CONFLICT", rev: 7 });
     mode = "job"; res = await post(); assert.deepEqual(res.json(), { code: "HUB_FORCE_RELEASE_JOB", repo: "r", run: "1", job: "j" });
     mode = "down"; assert.equal((await post()).json().code, "MDH_HUB_DOWN");
+    mode = "connect-timeout"; assert.equal((await post()).json().code, "MDH_HUB_DOWN");
+    for (mode of ["headers-timeout", "body-timeout"]) { res = await post(); assert.equal(res.statusCode, 504); assert.equal(res.json().detail, "the write may have applied; timed out after 25000ms"); }
     for (mode of ["reset", "timeout", "bad-json", "array"]) { res = await post(); assert.equal(res.statusCode, 504); assert.equal(res.json().code, "MDH_UNKNOWN"); assert.match(res.json().detail, /^the write may have applied;/); }
-    assert.equal(writes, 7);
+    assert.equal(writes, 10);
   } finally { await app.close(); }
 });
 
@@ -301,7 +303,7 @@ test("read timeout classes are reported for each route", async () => {
 test("registration resolves environment once and defaults without network", async () => {
   const previous = process.env.MOBILE_DEPLOY_HUB_API_URL;
   const urls: string[] = [];
-  const fetchImpl = fake(async (url, init) => { urls.push(url); assert.ok(init.signal instanceof AbortSignal); return json({}); });
+  const fetchImpl = fake(async (url, init) => { urls.push(url); assert.equal(init.signal, undefined); assert.ok(init.dispatcher); return json({}); });
   try {
     delete process.env.MOBILE_DEPLOY_HUB_API_URL;
     const fallback = Fastify(); registerMobileDeployHubRoutes(fallback, { fetchImpl });
@@ -311,8 +313,7 @@ test("registration resolves environment once and defaults without network", asyn
     process.env.MOBILE_DEPLOY_HUB_API_URL = "http://b.test";
     await app.inject(prefix + "health"); await app.close();
     assert.deepEqual(urls, ["http://127.0.0.1:8794/health", "http://a.test/health"]);
-    assert.deepEqual(READ_TIMEOUT_MS, { read: 4000, history: 10000 });
-    assert.deepEqual(TIMEOUT_MS, { read: 4000, history: 10000, write: 25000, slotForceRelease: 210000, emulatorTake: 900000 });
+    assert.deepEqual(TIMEOUT_MS, { read: 4000, history: 10000, write: 25000, slotForceRelease: 210000, emulatorTake: 900000, streamConnect: 10000, streamBody: 45000 });
   } finally { if (previous === undefined) delete process.env.MOBILE_DEPLOY_HUB_API_URL; else process.env.MOBILE_DEPLOY_HUB_API_URL = previous; }
 });
 
@@ -462,9 +463,78 @@ test("first-read failures answer the hub's problem or the module's, and writeGat
   } finally { await app.close(); }
 });
 
+test("dispatchers follow every read class", async () => {
+  const calls: any[] = [];
+  const app = Fastify();
+  const { agents, writeGate } = registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async (_url, init) => { calls.push(init); return json({ contract: 1, resources: [], targets: [], events: [] }); }) });
+  try {
+    for (const [route, cls] of [["resources", "read"], ["capacity?window=1", "history"], ["utilisation?window=1", "history"], ["history", "history"]] as const) {
+      await app.inject(prefix + route);
+      assert.equal(calls.at(-1).dispatcher, agents[cls]);
+      assert.equal(calls.at(-1).signal, undefined);
+    }
+    await writeGate();
+    assert.equal(calls.at(-1).dispatcher, agents.read);
+    assert.equal(calls.at(-1).signal, undefined);
+  } finally { await app.close(); }
+});
+
+test("real transport enforces class bounds and survives browser disconnect", async () => {
+  let finished!: () => void;
+  const upstreamFinished = new Promise<void>((resolve) => { finished = resolve; });
+  let aborted = false;
+  const hub = createServer((req, res) => {
+    if (req.url === "/health") { res.end(JSON.stringify({ contract: 1 })); return; }
+    if (req.url === "/resources") return;
+    req.resume();
+    req.on("end", () => {
+      if (req.url === "/leases/l-0123456789ab/release") return;
+      req.on("aborted", () => { aborted = true; });
+      res.on("close", () => { if (!res.writableFinished) aborted = true; });
+      if (req.url === "/leases/emulator-3/force-release") res.on("finish", finished);
+      setTimeout(() => res.end(JSON.stringify({ ok: true })), req.url === "/leases" ? 900 : 300);
+    });
+  });
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+  const app = Fastify({ forceCloseConnections: true });
+  registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { read: 150, write: 150, emulatorTake: 3000, slotForceRelease: 3000 } });
+  try {
+    const start = Date.now();
+    const read = await app.inject(prefix + "resources");
+    assert.equal(read.statusCode, 502); assert.equal(read.json().detail, "timed out after 150ms"); assert.ok(Date.now() - start < 2500);
+    const post = (path: string, payload: object) => app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "test" }, payload });
+    const take = await post("leases", { id: "e-0123456789ab", resource: "emulator", why: "test" });
+    assert.equal(take.statusCode, 200); assert.deepEqual(take.json(), { ok: true });
+    const cut = await post("leases/l-0123456789ab/release", { resource: "s24" });
+    assert.equal(cut.statusCode, 504); assert.equal(cut.json().code, "MDH_UNKNOWN"); assert.match(cut.json().detail, /^the write may have applied; timed out after 150ms/);
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    let bodyReceived!: () => void;
+    const received = new Promise<void>((resolve) => { bodyReceived = resolve; });
+    hub.on("request", (req) => { if (req.url === "/leases/emulator-3/force-release") req.on("end", bodyReceived); });
+    const req = httpRequest({ host: "127.0.0.1", port: (app.server.address() as AddressInfo).port, path: prefix + "leases/emulator-3/force-release", method: "POST", headers: { "x-forwarded-user": "test", "content-type": "application/json" } });
+    req.on("error", () => {}); req.end(JSON.stringify({ why: "test" }));
+    await received; req.destroy();
+    await upstreamFinished;
+    assert.equal(aborted, false);
+  } finally { await app.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve())); }
+});
+
+test("closed loopback port is hub down", async () => {
+  const hub = createServer();
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+  const port = (hub.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => hub.close(() => resolve()));
+  const app = Fastify(); registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${port}` });
+  try {
+    const res = await app.inject({ method: "POST", url: prefix + "leases/l-0123456789ab/release", headers: { "x-forwarded-user": "test" }, payload: { resource: "s24" } });
+    assert.equal(res.statusCode, 502); assert.equal(res.json().code, "MDH_HUB_DOWN");
+  } finally { await app.close(); }
+});
+
 test("stream forwards frames, translates keepalive and forwards resume id", async () => {
   let seen: any;
-  const app = setup(fake(async (url, init) => { seen = { url, init }; return new Response("id: abc-1\nevent: status\ndata: {}\n\n: keepalive\n\n"); }));
+  const app = Fastify();
+  const { agents } = registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async (url, init) => { seen = { url, init }; return new Response("id: abc-1\nevent: status\ndata: {}\n\n: keepalive\n\n"); }) });
   await app.listen({ host: "127.0.0.1", port: 0 });
   try {
     const port = (app.server.address() as AddressInfo).port;
@@ -474,7 +544,7 @@ test("stream forwards frames, translates keepalive and forwards resume id", asyn
       }); req.on("error", reject); req.end();
     });
     assert.equal(body, "id: abc-1\nevent: status\ndata: {}\n\nevent: ping\ndata: {}\n\n");
-    assert.equal(seen.url, "http://hub.test/stream"); assert.equal(seen.init.headers["last-event-id"], "abc-1");
+    assert.equal(seen.url, "http://hub.test/stream"); assert.equal(seen.init.headers["last-event-id"], "abc-1"); assert.equal(seen.init.dispatcher, agents.stream);
   } finally { await app.close(); }
   const failed = setup(fake(async () => { throw new Error("connection refused"); }));
   try { const res = await failed.inject(prefix + "stream"); assert.equal(res.statusCode, 502); assert.equal(res.json().reason, "hub-down"); assert.match(res.json().detail, /connection refused/); } finally { await failed.close(); }
