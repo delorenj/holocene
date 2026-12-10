@@ -2,7 +2,69 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Board } from "./board-view";
-import { boardFreshness, buildBoard, fromSnapshot, parsePools } from "./board-model";
-import { asleep, checked, down, poolAnswer } from "./fixtures";
-test("board renders deploy target, old Mac and down state", () => { const model = fromSnapshot({ ...down, status: asleep }); const now = Date.parse(checked); const html = renderToStaticMarkup(<Board board={buildBoard(model.status!, parsePools(poolAnswer), now)} freshness={boardFreshness({ model, stream: "reconnecting", now })} now={now}/>); assert.match(html, /deploy target/); assert.match(html, /Last change 3h ago/); assert.match(html, /Hub API unreachable/); assert.doesNotMatch(html, /Mac down/i); });
+import { Board, BoardPlaceholder } from "./board-view";
+import {
+  boardFreshness,
+  buildBoard,
+  fromSnapshot,
+  parsePools,
+} from "./board-model";
+import { asleep, checked, down, poolAnswer, unreachable } from "./fixtures";
+test("board renders deploy target, old Mac and down state", () => {
+  const model = fromSnapshot({ ...down, status: asleep });
+  const now = Date.parse(checked);
+  const html = renderToStaticMarkup(
+    <Board
+      board={buildBoard(model.status!, parsePools(poolAnswer), now)}
+      freshness={boardFreshness({ model, stream: "reconnecting", now })}
+      now={now}
+    />,
+  );
+  assert.match(html, /deploy target/);
+  assert.match(html, /Last change 3h ago/);
+  assert.match(html, /Hub API unreachable/);
+  const mac = html.split("<h2>mac</h2>")[1];
+  assert.doesNotMatch(mac, /down|unreachable/i);
+});
+
+test("No data placeholder displays problem code and detail", () => {
+  const html = renderToStaticMarkup(
+    <BoardPlaceholder
+      load={{ status: "error", error: "MDH_HUB_DOWN: connect ECONNREFUSED" }}
+    />,
+  );
+  assert.match(html, /MDH_HUB_DOWN/);
+  assert.match(html, /connect ECONNREFUSED/);
+});
+
+test("Hub down, Mac unreachable and relative times render faithfully", () => {
+  const now = Date.parse(checked);
+  const model = fromSnapshot({ ...down, status: unreachable });
+  const render = (status: unknown) =>
+    renderToStaticMarkup(
+      <Board
+        board={buildBoard(
+          fromSnapshot({ ...down, status }).status!,
+          parsePools(poolAnswer),
+          now,
+        )}
+        freshness={boardFreshness({ model, stream: "live", now })}
+        now={now}
+      />,
+    );
+  const html = render(unreachable);
+  assert.match(html, /Hub API unreachable/);
+  assert.match(html, /2026-12-10T12:00:00Z/);
+  assert.match(html, /Unreachable: timeout/);
+  assert.match(html, /no view yet/);
+  assert.match(html, /since <time dateTime="2026-12-10T11:48:00Z">12m<\/time>/);
+  assert.match(
+    html,
+    /expected end <time dateTime="2026-12-10T12:05:00Z">in 5m<\/time>/,
+  );
+  const withView = {
+    ...unreachable,
+    stale: { mac: { ...unreachable.stale.mac, since: "2026-12-10T09:00:00Z" } },
+  };
+  assert.match(render(withView), /last change 3h ago/);
+});
