@@ -59,8 +59,10 @@ export function capabilityPatch(original: Capabilities, edited: Capabilities) {
     Object.create(null);
   for (const key of Object.keys(original))
     if (!Object.hasOwn(edited, key)) patch[key] = null;
+  // Compared as typed text: a stored string "true" or "2" reads back as a boolean or number, and an untouched line must not
+  // change its type (the CLI's --cap cannot tell them apart either).
   for (const [key, value] of Object.entries(edited))
-    if (!Object.hasOwn(original, key) || original[key] !== value)
+    if (!Object.hasOwn(original, key) || String(original[key]) !== String(value))
       patch[key] = value;
   return patch;
 }

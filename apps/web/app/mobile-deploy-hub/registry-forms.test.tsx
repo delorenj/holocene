@@ -234,6 +234,27 @@ test("an unknown outcome keeps the write off, across closing the form, until the
   await act(async () => page.unmount());
 });
 
+test("a write in flight stays off in a reopened form until its answer arrives", async (t) => {
+  let answer!: (r: Response) => void;
+  const calls = withFetch(t, () => new Promise<Response>((resolve) => (answer = resolve)));
+  const { "res-pixel": pixel } = resources();
+  const page = await mount(<Harness rev={8} now={0} render={(a) => <ResourceActions resource={pixel} actions={a} />} />);
+  await act(async () => button(page, "Retire").props.onClick());
+  // Sent, with no answer yet.
+  await act(async () => {
+    void page.root.findByType("form").props.onSubmit({ preventDefault() {} });
+  });
+  await act(async () => button(page, "Cancel").props.onClick());
+  await act(async () => button(page, "Retire").props.onClick());
+  assert.equal(submitDisabled(page), true);
+  assert.match(text(page), /in flight/);
+  await submit(page);
+  assert.equal(calls.length, 1, "never sent twice");
+  await act(async () => answer(json({ code: "HUB_REGISTRY_SEEDED", reason: "retire" }, 409)));
+  assert.equal(submitDisabled(page), false);
+  await act(async () => page.unmount());
+});
+
 test("while the board is not writable the actions are off and an open form keeps its values", async (t) => {
   const calls = withFetch(t, () => json(discoveryAnswer));
   const { "res-pixel": pixel } = resources();

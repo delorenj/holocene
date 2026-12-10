@@ -24,14 +24,15 @@ const disabledReason =
 
 /** A write whose outcome is unknown, keyed by target ("register", "edit:<id>", "retire:<id>"). Held above the forms so
  * closing and reopening a form cannot re-enable a write that may have applied. */
-export type PendingWrites = Record<string, { rev: number; at: number }>;
+export type PendingWrite = { rev: number; at: number; inFlight?: boolean };
+export type PendingWrites = Record<string, PendingWrite>;
 export type RegistryActions = {
   writable: boolean;
   rev: number;
   now: number;
   onSuccess: (message: string) => void;
   pending: PendingWrites;
-  setPending: (key: string, value: { rev: number; at: number } | null) => void;
+  setPending: (key: string, value: PendingWrite | null) => void;
 };
 type Mode = "register" | "edit" | "retire";
 
@@ -183,8 +184,10 @@ function RegistryFormView({
   const [error, setError] = useState("");
   const key = mode === "register" ? "register" : `${mode}:${original!.id}`;
   const entry = pending[key];
-  const resolution = entry ? unresolved(entry, rev, now) : null;
-  const blocked = !writable || busy || resolution === "waiting";
+  // In flight (sent, no answer yet) or unknown and unresolved: either way this target's write stays off, in any form instance.
+  const inFlight = entry?.inFlight === true;
+  const resolution = entry && !inFlight ? unresolved(entry, rev, now) : null;
+  const blocked = !writable || busy || inFlight || resolution === "waiting";
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (blocked) return;
@@ -205,6 +208,7 @@ function RegistryFormView({
     // The page's own clock (the 1 s tick), the same one the resolution compares against.
     const at = now;
     const submitRev = rev;
+    setPending(key, { rev: submitRev, at, inFlight: true });
     const result = await postWrite(
       mode === "register"
         ? REGISTRY_PATHS.register
@@ -250,6 +254,7 @@ function RegistryFormView({
       {outcome?.kind === "refused" && (
         <ProblemView problem={outcome.problem} useRev={setBaseRev} />
       )}
+      {inFlight && !busy && <p>A write for this is in flight; waiting for its answer.</p>}
       {resolution && (
         <UnknownView
           detail={outcome?.kind === "unknown" ? outcome.detail : null}

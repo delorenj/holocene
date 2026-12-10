@@ -28,6 +28,8 @@ test("Capabilities read like the CLI's --cap, and a malformed line throws", () =
 test("the edit patch removes with null and sets what changed", () => {
   assert.deepEqual(plain(capabilityPatch({ nfc: true, a: "x" }, { a: "y", b: 1 })), { nfc: null, a: "y", b: 1 });
   assert.deepEqual(plain(capabilityPatch({ nfc: true }, { nfc: true })), {});
+  // A stored string that reads back as a boolean or number is unchanged when its line is untouched.
+  assert.deepEqual(plain(capabilityPatch({ flag: "true", n: "2" }, parseCapabilities("flag=true\nn=2"))), {});
 });
 
 test("parseStatus keeps the Registry fields the forms prefill from", () => {

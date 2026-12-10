@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { DeployHubApp } from "./deploy-hub-app";
-import { checked, live, poolAnswer, snapshot } from "./fixtures";
+import { checked, live, poolAnswer, registryStatus, snapshot } from "./fixtures";
 
 // The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
 // localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
@@ -124,6 +124,22 @@ test("registration reads discovery and renders only after a stream frame", async
   await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: next }, "b-2"));
   await settle();
   assert.ok(page.root.findAllByType("h3").some(h => h.children.includes("pixel-9")));
+});
+
+test("each registered row on the mounted board offers Edit and Retire for its own Resource", async (t) => {
+  const { mount } = rig(t, (url) => json(url.endsWith("/status") ? { ...snapshot, status: registryStatus } : poolAnswer));
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  const buttons = (label: string) => page.root.findAll((n) => n.type === "button" && n.children.join("") === label);
+  assert.equal(buttons("Edit").length, 2);
+  assert.equal(buttons("Retire").length, 2);
+  assert.ok(buttons("Edit").every((b) => b.props.disabled === false));
+  await act(async () => buttons("Edit")[1].props.onClick());
+  assert.match(text(page), /Edit res-pixel/);
+  assert.match(text(page), /Based on registry rev ","8"/);
+  await act(async () => buttons("Retire")[0].props.onClick());
+  assert.match(text(page), /Retire s26/);
+  assert.match(text(page), /From devices.json: a hub/);
 });
 
 test("the existing tick flips a signal without a frame or fetch", async (t) => {
