@@ -4,8 +4,19 @@ import {
   useRegistryActions,
   type RegistryActions,
 } from "./registry-forms";
+import type { ReactNode } from "react";
 import { formatDuration } from "../hub/ui";
-import type { Board as BoardData, Row, boardFreshness } from "./board-model";
+import type { Board as BoardData, HubStatus, Row, boardFreshness } from "./board-model";
+import {
+  HOLDS_OFF,
+  DepartedNotes,
+  HoldControls,
+  LeaseControl,
+  WaiterControls,
+  useHoldActions,
+  type HoldState,
+} from "./hold-actions";
+import { holdKey, isEmulatorTarget, requestKey } from "./hold-model";
 import { SignalsStrip } from "./signals-view";
 import type { Strip } from "./signals-model";
 const date = (value: string | null) =>
@@ -44,7 +55,15 @@ export function BoardPlaceholder({
     </div>
   );
 }
-function Queue({ rows, now }: { rows: Row[]; now: number }) {
+function Queue({
+  rows,
+  now,
+  controls,
+}: {
+  rows: Row[];
+  now: number;
+  controls?: (row: Row) => ReactNode;
+}) {
   return rows.length ? (
     <ul>
       {rows.map((r, i) => (
@@ -61,6 +80,7 @@ function Queue({ rows, now }: { rows: Row[]; now: number }) {
             ([lock, pos]) => ` · ${lock}: ${pos}`,
           )}
           {r.stale && " · stale ticket"}
+          {controls?.(r)}
         </li>
       ))}
     </ul>
@@ -72,12 +92,16 @@ export function ResourceRow({
   row,
   now,
   actions,
+  holdState,
 }: {
   now: number;
   actions?: RegistryActions;
+  /** Given, the row offers Lease and each Hold's and waiter's actions (Story 16.4). */
+  holdState?: HoldState;
   row: BoardData[number]["resources"][number];
 }) {
-  const { resource, reachability, holds, queue, emulators } = row;
+  const { resource, reachability, holds, queue, emulators, waiters } = row;
+  const place = `resource:${resource.id}`;
   return (
     <article className="mdh-row">
       <h3>
@@ -97,6 +121,14 @@ export function ResourceRow({
         </p>
       )}
       {actions && <ResourceActions resource={resource} actions={actions} />}
+      {holdState && resource.registered && !resource.retiring && (
+        <LeaseControl
+          state={holdState}
+          target={resource.id}
+          host={resource.host}
+          emulator={isEmulatorTarget(resource.id, resource.kind)}
+        />
+      )}
       <p>
         Reachability: {reachability?.state ?? "unknown"}
         {reachability?.stale ? " (stale reading)" : ""}
@@ -124,6 +156,15 @@ export function ResourceRow({
               )}
               {h.blocking && " · blocking"}
               {h.stale ? " · stale" : ended(h.expiresAt, now) && " · expired"}
+              {holdState && (
+                <HoldControls
+                  state={holdState}
+                  hold={h}
+                  resourceId={resource.id}
+                  place={place}
+                  waiters={waiters}
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -136,16 +177,33 @@ export function ResourceRow({
         </p>
       ))}
       <h4>Queue</h4>
-      <Queue rows={queue} now={now} />
+      <Queue
+        rows={queue}
+        now={now}
+        controls={
+          holdState &&
+          ((w) => (
+            <WaiterControls state={holdState} waiter={w} resourceId={resource.id} place={place} host={resource.host} />
+          ))
+        }
+      />
+      {holdState && <DepartedNotes state={holdState} place={place} shown={[...holds.map(holdKey), ...queue.map(requestKey)]} />}
     </article>
   );
 }
 export function PoolRow({
   row,
   now,
+  host,
+  holdState,
+  leasable,
 }: {
   row: BoardData[number]["pools"][number];
   now: number;
+  host?: string;
+  holdState?: HoldState;
+  /** A Pool that is not also a registered Resource (the emulator gate is leased from its Resource row). */
+  leasable?: boolean;
 }) {
   return (
     <article className="mdh-row">
@@ -156,7 +214,25 @@ export function PoolRow({
         {row.pool.kind} · members: {row.pool.members.join(", ") || "none"}
         {row.pool.gate ? ` · gate: ${row.pool.gate}` : ""}
       </p>
-      <Queue rows={row.queue} now={now} />
+      {holdState && leasable && host && (
+        <LeaseControl
+          state={holdState}
+          target={row.pool.name}
+          host={host}
+          emulator={isEmulatorTarget(row.pool.name, row.pool.kind)}
+        />
+      )}
+      <Queue
+        rows={row.queue}
+        now={now}
+        controls={
+          holdState &&
+          ((w) => (
+            <WaiterControls state={holdState} waiter={w} resourceId={row.pool.name} place={`pool:${row.pool.name}`} host={host ?? ""} />
+          ))
+        }
+      />
+      {holdState && <DepartedNotes state={holdState} place={`pool:${row.pool.name}`} shown={row.queue.map(requestKey)} />}
     </article>
   );
 }
@@ -164,10 +240,15 @@ export function HostSection({
   host,
   now,
   actions,
+  holdState,
+  resourceIds,
 }: {
   host: BoardData[number];
   now: number;
   actions?: RegistryActions;
+  holdState?: HoldState;
+  /** Every registered Resource id: a Pool named like one is leased from that Resource's row. */
+  resourceIds?: string[];
 }) {
   const v = host.view;
   return (
@@ -187,10 +268,24 @@ export function HostSection({
         </p>
       </header>
       {host.resources.map((r, i) => (
-        <ResourceRow key={r.resource.id} row={r} now={now} actions={actions} />
+        <ResourceRow
+          key={r.resource.id}
+          row={r}
+          now={now}
+          actions={actions}
+          holdState={holdState}
+        />
       ))}
       {host.pools.map((p, i) => (
-        <PoolRow key={i} row={p} now={now} />
+        <PoolRow
+          key={i}
+          row={p}
+          now={now}
+          host={host.key}
+          holdState={holdState}
+          // A Pool only a waiter named (no `pools` entry, e.g. `match:kind=phone`) is not a Lease target the page can send.
+          leasable={p.pool.kind !== null && !resourceIds?.includes(p.pool.name)}
+        />
       ))}
     </section>
   );
@@ -228,6 +323,7 @@ export function Board({
   now,
   strip,
   rev,
+  status,
 }: {
   board: BoardData;
   freshness: ReturnType<typeof boardFreshness>;
@@ -235,6 +331,8 @@ export function Board({
   strip?: Strip;
   /** The Registry revision; given, the board offers register, edit and retire (writes only while `freshness.writable`). */
   rev?: number;
+  /** The parsed status the board was built from; given, the board offers the Hold actions and resolves lost answers from it. */
+  status?: HubStatus;
 }) {
   const registry = useRegistryActions({
     writable: freshness.writable,
@@ -242,6 +340,14 @@ export function Board({
     now,
   });
   const actions = rev === undefined ? undefined : registry.actions;
+  const holds = useHoldActions({
+    enabled: status !== undefined,
+    writable: freshness.writable,
+    now,
+    status: status ?? null,
+  });
+  const holdState = status === undefined ? undefined : holds;
+  const resourceIds = status?.registry.resources.map((r) => r.id);
   return (
     <>
       <Freshness freshness={freshness} />
@@ -252,8 +358,16 @@ export function Board({
         </p>
       )}
       {actions && <RegisterPanel actions={actions} />}
+      {holdState && !holdState.writable && <p className="hub-lede">{HOLDS_OFF}</p>}
       {board.map((host) => (
-        <HostSection key={host.key} host={host} now={now} actions={actions} />
+        <HostSection
+          key={host.key}
+          host={host}
+          now={now}
+          actions={actions}
+          holdState={holdState}
+          resourceIds={resourceIds}
+        />
       ))}
     </>
   );

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { DeployHubApp } from "./deploy-hub-app";
-import { checked, live, poolAnswer, registryStatus, snapshot } from "./fixtures";
+import { checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, snapshot } from "./fixtures";
 
 // The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
 // localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
@@ -91,16 +91,20 @@ test("the mounted page shows the snapshot, then each stream frame's board, and r
   await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 3, status: { ...gone, signals: {} } }, "b-3"));
   await settle();
   assert.doesNotMatch(text(page), /frame-only-resource/);
-  assert.equal(requests.length, 2);
+  // The identity read happens once, when the board mounts; frames read nothing.
+  const reads = () => requests.filter((url) => !url.endsWith("/identity"));
+  assert.equal(requests.filter((url) => url.endsWith("/identity")).length, 1);
+  assert.equal(reads().length, 2);
 
   // A new rev reads pools again.
   await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 4, status: { ...gone, registry: { ...gone.registry, rev: 8 } } }, "b-4"));
   await settle();
-  assert.deepEqual(requests, [
+  assert.deepEqual(reads(), [
     "/api/modules/mobile-deploy-hub/status",
     "/api/modules/mobile-deploy-hub/pools",
     "/api/modules/mobile-deploy-hub/pools",
   ]);
+  assert.equal(requests.filter((url) => url.endsWith("/identity")).length, 1);
   await act(async () => page.unmount());
   assert.equal(FakeSource.all[0].closed, true);
 });
@@ -191,6 +195,100 @@ test("an unknown edit on the mounted page holds Save until a stream frame moves 
   assert.equal(control(page, "Save")[0].props.disabled, false);
   assert.equal(nameField(page).props.value, "pixel-10");
   assert.equal(posts.length, 1);
+});
+
+// The page's Lease ids live in sessionStorage until resolved; the mounted page gets a fake one the test can read.
+function fakeSession(t: TestContext) {
+  const saved = g.sessionStorage;
+  const store = new Map<string, string>();
+  g.sessionStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+  t.after(() => {
+    g.sessionStorage = saved;
+  });
+  return store;
+}
+const holdAnswer = (url: string) =>
+  url.endsWith("/identity") ? json({ holder: "jaradd@gmail.com", own: [own] }) : json(url.endsWith("/status") ? { ...snapshot, status: holdsStatus } : holdPools);
+const row = (page: ReactTestRenderer, name: string) =>
+  page.root.findAll((n) => n.type === "article" && n.findAll((h) => h.type === "h3" && h.children[0] === name).length > 0)[0];
+
+test("a Lease taken from a row on the mounted page: stored id, no wait, the success line, then the frame renders the Hold", async (t) => {
+  const store = fakeSession(t);
+  const posts: { url: string; body: Record<string, unknown>; stored: number }[] = [];
+  const { requests, mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      posts.push({ url, body, stored: store.get("mdh-lease-ids")?.includes(body.id) ? 1 : 0 });
+      return json({ lease_id: body.id, resource: "s26", expires_at: "2026-12-10T13:00:00Z" });
+    }
+    return holdAnswer(url);
+  });
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  assert.equal(requests.filter((url) => url.endsWith("/identity")).length, 1);
+  await act(async () => control(page, "Lease")[1].props.onClick());
+  const form = row(page, "S26").find((n) => n.type === "form");
+  await act(async () => form.find((n) => n.type === "input" && n.props.name === "why").props.onChange({ target: { value: "qa" } }));
+  await act(async () => form.props.onSubmit({ preventDefault() {} }));
+  await settle();
+  assert.equal(posts.length, 1);
+  const id = String(posts[0].body.id);
+  assert.equal(posts[0].url, "/api/modules/mobile-deploy-hub/leases");
+  assert.equal(posts[0].stored, 1, "the id was in sessionStorage when the POST left");
+  assert.equal("wait_ms" in posts[0].body, false);
+  assert.equal(store.get("mdh-lease-ids")?.includes(id) ?? false, false, "forgotten once answered");
+  assert.match(text(page), new RegExp(`Leased s26 as ${id}`));
+
+  const taken = structuredClone(holdsStatus);
+  Object.assign(taken.hosts.linux.locks[1], { lease_id: id, holder: own, why: "qa" });
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: taken }, "b-2"));
+  await settle();
+  assert.equal(control(page, "Release").length, 2, "the new own Lease offers Release on the frame");
+  assert.equal(requests.filter((url) => url.endsWith("/identity")).length, 1);
+});
+
+test("an unknown take on the mounted page is held until a stream frame shows its id; never resent", async (t) => {
+  fakeSession(t);
+  const posts: Record<string, unknown>[] = [];
+  const { requests, mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") {
+      posts.push(JSON.parse(String(init.body)));
+      return json({ code: "MDH_UNKNOWN", detail: "the write may have applied; timed out" }, 504);
+    }
+    // The read-back proves nothing yet: only the frame settles it.
+    if (url.includes("/leases/")) return json({ code: "HUB_LEASE_NOT_FOUND", reason: "unknown", detail: "no such lease", exit: 1 }, 404);
+    return holdAnswer(url);
+  });
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  await act(async () => control(page, "Lease")[1].props.onClick());
+  const form = row(page, "S26").find((n) => n.type === "form");
+  await act(async () => form.find((n) => n.type === "input" && n.props.name === "why").props.onChange({ target: { value: "qa" } }));
+  await act(async () => form.props.onSubmit({ preventDefault() {} }));
+  await settle();
+  const id = String(posts[0].id);
+  assert.equal(requests.filter((url) => url.endsWith(`/leases/${id}`)).length, 1);
+  assert.match(text(page), /In progress: the outcome is unknown/);
+  assert.equal(control(page, "Lease")[1].props.disabled, true);
+
+  const taken = structuredClone(holdsStatus);
+  taken.hosts.linux.locks[1].lease_id = id;
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: taken }, "b-2"));
+  await settle();
+  assert.match(text(page), new RegExp(`Taken: the board shows ${id}`));
+  assert.equal(posts.length, 1);
+});
+
+test("a stream that stops being live turns hold actions off on the mounted page", async (t) => {
+  fakeSession(t);
+  const { mount } = rig(t, holdAnswer);
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  assert.ok(control(page, "Release").every((b) => b.props.disabled === false));
+  await act(async () => FakeSource.all[0].emit("error"));
+  await settle();
+  assert.match(text(page), /Hub API unreachable or stream not live: hold actions are off/);
+  assert.ok([...control(page, "Lease"), ...control(page, "Release"), ...control(page, "Extend"), ...control(page, "Force-release…")].every((b) => b.props.disabled === true));
 });
 
 test("the existing tick flips a signal without a frame or fetch", async (t) => {

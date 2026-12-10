@@ -136,3 +136,53 @@ export const registryStatus = {
     ],
   },
 };
+// Every kind of Hold and waiter the page acts on (Story 16.4): an own Lease on s24 with a lease waiter and a Pool request behind it,
+// another holder's Lease on s26, a deploy run's Job Hold and Reservation, a held emulator slot, and the Mac's iPad lane.
+export const own = "delorenj@big-chungus";
+export const holdsStatus = {
+  ...live,
+  hosts: {
+    linux: {
+      phones: [
+        { resource: "s24", lock: "s24", lease_id: "l-000000000024", reachability: { state: "reachable" } },
+        { resource: "s26", lock: "adb", lease_id: "l-000000000026", reachability: { state: "reachable" } },
+      ],
+      locks: [
+        { resource: "s24", lock: "s24", kind: "lease", lease_id: "l-000000000024", holder: own, why: "qa", started_at: "2026-12-10T11:50:00Z", expires_at: "2026-12-10T12:50:00Z" },
+        { resource: "s26", lock: "adb", kind: "lease", lease_id: "l-000000000026", holder: "agent@pane", why: "stuck", started_at: "2026-12-10T11:00:00Z", expires_at: "2026-12-10T12:00:30Z" },
+        { resource: "res-auto", lock: "res-auto", kind: "lock", holder: null, repo: "delorenj/holocene", run: "48502787598", started_at: checked },
+        { resource: "res-local", lock: "res-local", kind: "lock", holder: "catch-up", repo: null, run: null, started_at: checked },
+        { resource: "emulator", lock: "emulator-2", kind: "lease", lease_id: "e-0000000000e2", holder: "someone@else", why: "ui", started_at: checked, expires_at: "2026-12-10T13:00:00Z" },
+      ],
+      waiters: [
+        { resource: "s24", lock: "s24", position: 1, kind: "lease", lease_id: "l-0000000000w1", holder: "agent@pane", why: "next", since: checked },
+        { lock: "s24", pool: "phone", request: "l-0000000000p1", lease_id: "l-0000000000p1", kind: "lease", holder: "pool@user", positions: { s24: 2, adb: 1 }, since: checked },
+        { resource: "res-auto", lock: "res-auto", position: 1, kind: "job", repo: "delorenj/holocene", run: "48502787599", job: "deploy", since: checked },
+      ],
+      reservations: [
+        { resource: "res-auto", lock: "res-auto", run_key: "delorenj--holocene--48502787598", repo: "delorenj/holocene", run: "48502787598", place: 1, blocking: true, reserved_at: checked, expires_at: "2026-12-10T15:00:00Z" },
+      ],
+      emulators: [{ resource: "emulator", lease_id: "e-0000000000e2", slot: "emulator-2", profile: "default", serial: "emulator-5556" }],
+    },
+    mac: { phones: [], locks: [], waiters: [], reservations: [], emulators: [] },
+  },
+  registry: {
+    rev: 9,
+    resources: [
+      { id: "s24", lock: "s24", name: "S24", kind: "phone", host: "linux", seeded: true, visibility: "visible" },
+      { id: "s26", lock: "adb", name: "S26", kind: "phone", host: "linux", deploy_target: true, seeded: true, visibility: "visible" },
+      { id: "res-auto", lock: "res-auto", name: "holocene-auto", kind: "phone", host: "linux", visibility: "visible" },
+      { id: "res-local", lock: "res-local", name: "local", kind: "phone", host: "linux", visibility: "visible" },
+      { id: "emulator", lock: "emulator", name: "emulator", kind: "emulator-pool", host: "linux", seeded: true, visibility: "visible" },
+      { id: "ios-lane", lock: "mac-ios", name: "ipad", kind: "ios-lane", host: "mac", seeded: true, visibility: "visible" },
+    ],
+  },
+};
+export const holdPools = {
+  pools: {
+    pools: [
+      { name: "phone", kind: "named", members: ["s24", "s26"], gate: null },
+      { name: "emulator", kind: "gate", members: [], gate: "emulator" },
+    ],
+  },
+};

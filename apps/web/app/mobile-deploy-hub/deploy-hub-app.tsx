@@ -114,6 +114,7 @@ export function DeployHubApp() {
         {data ? (
           <Board
             rev={data.registry.rev}
+            status={data}
             board={buildBoard(data, pools, now)}
             strip={buildStrip(data, now)}
             freshness={freshness}

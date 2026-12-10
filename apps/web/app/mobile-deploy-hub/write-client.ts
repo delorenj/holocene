@@ -4,6 +4,18 @@ export const REGISTRY_PATHS = {
   edit: (id: string) => `${prefix}registry/resources/${encodeURIComponent(id)}`,
   retire: (id: string) => `${prefix}registry/resources/${encodeURIComponent(id)}/retire`,
 };
+const id = (value: string) => encodeURIComponent(value);
+/** Every Hold write the module forwards (AD-64), plus the two reads a Hold action needs. */
+export const HOLD_PATHS = {
+  lease: `${prefix}leases`,
+  extend: (leaseId: string) => `${prefix}leases/${id(leaseId)}/extend`,
+  release: (leaseId: string) => `${prefix}leases/${id(leaseId)}/release`,
+  forceRelease: (leaseIdOrSlot: string) => `${prefix}leases/${id(leaseIdOrSlot)}/force-release`,
+  reservation: (runKey: string) => `${prefix}reservations/${id(runKey)}/force-release`,
+  cancel: (requestId: string) => `${prefix}requests/${id(requestId)}/cancel`,
+  leaseRead: (leaseId: string) => `${prefix}leases/${id(leaseId)}`,
+};
+export const IDENTITY_URL = `${prefix}identity`;
 type Obj = Record<string, unknown>;
 export type WriteOutcome = { kind: "ok"; status: number; body: Obj } | { kind: "refused"; problem: Obj } | { kind: "unknown"; detail: string };
 export async function postWrite(path: string, body: object, fetchImpl: typeof fetch = fetch): Promise<WriteOutcome> {

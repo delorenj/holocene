@@ -19,3 +19,8 @@
 .mdh-registry h3 { margin: .75rem 0 .5rem; }
 .mdh-form-actions, .mdh-row-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
 .mdh-registry-form .hub-error p { margin: .2rem 0; overflow-wrap: anywhere; }
+.mdh-hold-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .35rem 0; }
+.mdh-hold-actions > form { flex-basis: 100%; }
+.mdh-hold-note { flex-basis: 100%; margin: .2rem 0; overflow-wrap: anywhere; }
+.mdh-hold-note p { margin: .2rem 0; }
+.mdh-run-link { margin-left: .5rem; color: var(--ink); }

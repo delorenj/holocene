@@ -38,6 +38,10 @@ export type Row = {
   slot: string | null;
   profile: string | null;
   serial: string | null;
+  /** A Reservation's run key (`owner--repo--run`), or null. */
+  runKey: string | null;
+  /** A Pool request's id, or null. */
+  request: string | null;
 };
 export type HostView = {
   phones: Row[];
@@ -164,6 +168,8 @@ export function parseStatus(
       slot: str(r.slot),
       profile: str(r.profile),
       serial: str(r.serial),
+      runKey: str(r.run_key),
+      request: str(r.request),
     };
   };
   const hosts: HubStatus["hosts"] = {};
@@ -379,6 +385,12 @@ function resourceRows(view: HostView, registered: Resource[], host: string) {
   return [...registered, ...unregisteredRows(all, registered, host)].map(
     (resource) => {
       const matches = (row: Row) => matchesResource(row, resource);
+      const queue = view.waiters.filter((row) => !row.pool && matches(row));
+      const locks = new Set(
+        [resource.lock, ...view.locks.filter(matches).map((row) => row.lock)].filter(
+          (lock): lock is string => !!lock,
+        ),
+      );
       return {
         resource,
         reachability:
@@ -388,7 +400,14 @@ function resourceRows(view: HostView, registered: Resource[], host: string) {
           ...view.locks.filter(matches),
           ...view.reservations.filter(matches),
         ],
-        queue: view.waiters.filter((row) => !row.pool && matches(row)),
+        queue,
+        // Who waits for this Resource: its own queue, plus every Pool request standing in one of its locks' queues (the extend override's test).
+        waiters:
+          queue.length +
+          view.waiters.filter(
+            (row) =>
+              !!row.pool && Object.keys(row.positions).some((lock) => locks.has(lock)),
+          ).length,
         emulators: view.emulators.filter(matches),
       };
     },
