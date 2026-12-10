@@ -93,6 +93,18 @@ test("the register form reads discovery when it opens and on Read again, never b
   await act(async () => page.unmount());
 });
 
+test("closing the register panel forgets the chosen device; reopening starts a fresh form", async (t) => {
+  withFetch(t, () => json(discoveryAnswer));
+  const page = await mount(<Harness rev={7} now={0} render={(a) => <RegisterPanel actions={a} />} />);
+  await act(async () => button(page, "Register a resource").props.onClick());
+  await act(async () => button(page, "Use this device").props.onClick());
+  assert.equal(field(page, "name").props.value, "pixel-9");
+  await act(async () => button(page, "Cancel").props.onClick());
+  await act(async () => button(page, "Register a resource").props.onClick());
+  assert.equal(field(page, "name").props.value, "");
+  assert.equal(field(page, "serial").props.value, "");
+});
+
 test("an older hub's discovery and a down hub's cached discovery still leave manual entry", async (t) => {
   let answer: unknown = { source: { value: "live" }, discovery: null, predates: ["route"] };
   withFetch(t, () => json(answer));

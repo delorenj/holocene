@@ -376,7 +376,11 @@ export function RegisterPanel({ actions }: { actions: RegistryActions }) {
             mode="register"
             initial={prefill}
             actions={actions}
-            onClose={() => setOpen(false)}
+            onClose={() => {
+              // A closed panel forgets the device it was given: reopening starts a fresh form, never the last registration.
+              setOpen(false);
+              setPrefill(emptyForm());
+            }}
           />
         </>
       )}

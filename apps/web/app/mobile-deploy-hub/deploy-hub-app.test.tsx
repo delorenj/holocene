@@ -142,6 +142,57 @@ test("each registered row on the mounted board offers Edit and Retire for its ow
   assert.match(text(page), /From devices.json: a hub/);
 });
 
+const control = (page: ReactTestRenderer, label: string) =>
+  page.root.findAll((n) => n.type === "button" && n.children.join("") === label);
+const nameField = (page: ReactTestRenderer) => page.root.find((n) => n.type === "input" && n.props.name === "name");
+
+test("a stream that stops being live turns registry writes off on the mounted page; an open form keeps its values", async (t) => {
+  const posts: unknown[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") { posts.push(url); return json({ rev: 9, resource: { id: "res-pixel" } }); }
+    return json(url.endsWith("/status") ? { ...snapshot, status: registryStatus } : poolAnswer);
+  });
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  await act(async () => control(page, "Edit")[1].props.onClick());
+  await act(async () => nameField(page).props.onChange({ target: { value: "pixel-10" } }));
+  assert.equal(control(page, "Save")[0].props.disabled, false);
+
+  await act(async () => FakeSource.all[0].emit("error"));
+  await settle();
+  assert.equal(control(page, "Register a resource")[0].props.disabled, true);
+  assert.ok([...control(page, "Edit"), ...control(page, "Retire"), ...control(page, "Save")].every((b) => b.props.disabled === true));
+  assert.match(text(page), /Hub API unreachable or stream not live: registry writes are off/);
+  assert.equal(nameField(page).props.value, "pixel-10");
+  await act(async () => page.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+  assert.deepEqual(posts, []);
+});
+
+test("an unknown edit on the mounted page holds Save until a stream frame moves the Registry rev; never resent", async (t) => {
+  const posts: unknown[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") { posts.push(JSON.parse(String(init.body))); return json({ code: "MDH_UNKNOWN", detail: "the write may have applied; timed out" }, 504); }
+    return json(url.endsWith("/status") ? { ...snapshot, status: registryStatus } : poolAnswer);
+  });
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  await act(async () => control(page, "Edit")[1].props.onClick());
+  await act(async () => nameField(page).props.onChange({ target: { value: "pixel-10" } }));
+  await act(async () => page.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+  await settle();
+  assert.deepEqual(posts, [{ if_rev: 8, name: "pixel-10" }]);
+  assert.match(text(page), /Outcome unknown: the write may have applied/);
+  assert.equal(control(page, "Save")[0].props.disabled, true);
+
+  const moved = { ...registryStatus, registry: { ...registryStatus.registry, rev: 9 } };
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: moved }, "b-2"));
+  await settle();
+  assert.match(text(page), /The Registry changed; check the board./);
+  assert.equal(control(page, "Save")[0].props.disabled, false);
+  assert.equal(nameField(page).props.value, "pixel-10");
+  assert.equal(posts.length, 1);
+});
+
 test("the existing tick flips a signal without a frame or fetch", async (t) => {
   const now = Date.parse(checked);
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now });
