@@ -25,7 +25,7 @@ function rig({ mode = 'healthy', noPing = false, cmdMs = 300, frameDelayMs = 700
     if (mode === 'down') throw new Error('connect ECONNREFUSED 127.0.0.1:61822');
     const path = new URL(url).pathname;
     if (path === '/tabs') { if (options.method === 'POST') state.opened++; return answer(options.method === 'POST' ? { tabId: '7' } : []); }
-    if (options.method === 'DELETE') { state.closed = true; return answer({ success: true, closed: true }); }
+    if (options.method === 'DELETE') { if (mode === 'closeFails') return answer({ error: 'close refused' }); state.closed = true; return answer({ success: true, closed: true }); }
     if (path.endsWith('/navigate')) return answer(mode === 'timeout' ? { error: { message: 'Command timeout: navigate. A JavaScript dialog may be blocking this tab' } } : { success: true });
     if (mode === 'signedout') return answer({ url: 'https://accounts.google.com/o/oauth2/v2/auth', html: '<body>Sign in</body>' });
     if (mode === 'nosse') return answer({ url: URL_, html: '<body><p>Hello</p></body>' });
@@ -148,6 +148,14 @@ test('a redirect off the origin, or no SSE lines, is PUBLIC_STREAM_SIGNED_OUT (e
     assert.match(result.lines.join('\n'), /^PUBLIC_STREAM_SIGNED_OUT /m);
     assert.ok(state.closed, mode);
   }
+});
+
+test('a failed tab close cannot report success', async () => {
+  const { options } = rig({ mode: 'closeFails' });
+  const result = await checkPublicStream(options);
+  assert.equal(result.code, 1);
+  assert.match(result.lines.join('\n'), /PUBLIC_STREAM_FAILED close refused/);
+  assert.doesNotMatch(result.lines.join('\n'), /PUBLIC_STREAM_OK/);
 });
 
 test('Kapture down fails naming its URL and opens nothing', async () => {

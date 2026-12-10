@@ -163,6 +163,10 @@ export async function checkPublicStream({
       }
     }
 
+    // Success requires the owned tab to have actually closed; a failed close is not proof.
+    const closed = await kaptureCall(`/tab/${tab}`, { method: 'DELETE' });
+    if (!closed.closed) throw new Error(`close tab ${tab} was not confirmed`);
+    tab = null;
     passed = true;
     output('PUBLIC_STREAM_OK');
     return { code: 0, lines };
