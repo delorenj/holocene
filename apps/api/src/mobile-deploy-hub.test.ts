@@ -36,7 +36,9 @@ test("write routes build only their allowlisted fields and use their timeout cla
     ["registry/resources", { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, rev: 9 }, { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, actor }],
     ["registry/resources/res-pixel", { if_rev: 4, name: "p2", kind: "x", identity: {}, host: "mac", capabilities: { foo: null } }, { if_rev: 4, name: "p2", capabilities: { foo: null }, actor }],
     ["registry/resources/res-pixel/retire", { if_rev: 4, why: "", host: "mac" }, { if_rev: 4, why: "", actor }],
-    ["leases", { id: "e-0123456789ab", resource: "emulator", why: "qa" }, { id: "e-0123456789ab", resource: "emulator", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }]
+    ["leases", { id: "e-0123456789ab", resource: "emulator", why: "qa" }, { id: "e-0123456789ab", resource: "emulator", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
+    ["leases", { id: "l-0123456789ab", match: "kind=phone", why: "qa", for_ms: 120000 }, { id: "l-0123456789ab", match: "kind=phone", for_ms: 120000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
+    ["leases", { id: "e-0123456789ab", match: "profile=playstore", why: "qa" }, { id: "e-0123456789ab", match: "profile=playstore", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }]
   ];
   try {
     assert.deepEqual(routes.sort(), ["leases", "leases/:id/extend", "leases/:id/release", "leases/:id/force-release", "reservations/:runKey/force-release", "requests/:id/cancel", "registry/resources", "registry/resources/:id", "registry/resources/:id/retire"].map((p) => prefix + p).sort());
@@ -45,8 +47,8 @@ test("write routes build only their allowlisted fields and use their timeout cla
     for (const [path, payload, expected] of cases) {
       const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": actor.holder }, payload });
       assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store"); assert.deepEqual(res.json(), { ok: true });
-      const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.ok(sent.init.signal instanceof AbortSignal); assert.deepEqual(sent.body, expected);
-      const expectedTimeout = path === "leases/emulator-2/force-release" ? TIMEOUT_MS.slotForceRelease : (payload as any).id?.startsWith("e-") ? TIMEOUT_MS.emulatorTake : TIMEOUT_MS.write;
+      const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.ok(sent.init.signal instanceof AbortSignal); assert.equal(sent.init.redirect, "manual"); assert.deepEqual(sent.body, expected);
+      const expectedTimeout = path === "leases/emulator-2/force-release" ? 210_000 : (payload as any).id?.startsWith("e-") ? 900_000 : 25_000;
       assert.equal(deadlines.at(-1), expectedTimeout);
     }
     assert.equal((await app.inject({ method: "POST", url: prefix + "agent/push", payload: {} })).statusCode, 404);
@@ -56,8 +58,8 @@ test("write routes build only their allowlisted fields and use their timeout cla
 test("an empty why is forwarded and the hub's own refusal reaches the caller unchanged", async () => {
   const sent: any[] = [];
   const refusals: Record<string, object> = {
-    "leases/l-1/force-release": { code: "HUB_USAGE", reason: "no-why", exit: 2, detail: "force-release needs a why" },
-    "reservations/owner--app--123/force-release": { code: "HUB_USAGE", reason: "no-why", exit: 2, detail: "force-release needs a why" },
+    "leases/l-1/force-release": { code: "HUB_USAGE", reason: "bad-why", exit: 2, detail: "why must be a non-empty string" },
+    "reservations/owner--app--123/force-release": { code: "HUB_USAGE", reason: "bad-why", exit: 2, detail: "why must be a non-empty string" },
     "leases/l-1/extend": { code: "HUB_USAGE", reason: "bad-override", exit: 2, detail: "an override needs a why" }
   };
   const app = setup(fake(async (url, init) => {
@@ -87,7 +89,7 @@ test("write identity and validation refuse before the gate", async () => {
     }
     const cases: [string, object, string][] = [
       ["leases", [], "bad-body"], ["leases", { resource: "x", why: "x" }, "bad-id"],
-      ["leases", { id: "L-1", resource: "x", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", resource: "emulator", why: "x" }, "bad-id"],
+      ["leases", { id: "L-1", resource: "x", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", resource: "emulator", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "profile=playstore", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", match: "kind=emulator-pool", why: "x" }, "bad-id"],
       ["leases", { id: "l-0123456789ab", resource: "x", match: "x", why: "x" }, "bad-target"],
       ["leases/bad%20id/release", { resource: "x" }, "bad-id"], ["reservations/a%20b/force-release", { name: "x", why: "x" }, "bad-id"],
       ["leases/l-1/extend", { resource: "x", for_ms: 0 }, "bad-for-ms"], ["leases/l-1/extend", { resource: "x", for_ms: 1, override: { why: 3 } }, "bad-override"],
@@ -227,6 +229,7 @@ test("registration resolves environment once and defaults without network", asyn
     await app.inject(prefix + "health"); await app.close();
     assert.deepEqual(urls, ["http://127.0.0.1:8794/health", "http://a.test/health"]);
     assert.deepEqual(READ_TIMEOUT_MS, { read: 4000, history: 10000 });
+    assert.deepEqual(TIMEOUT_MS, { read: 4000, history: 10000, write: 25000, slotForceRelease: 210000, emulatorTake: 900000 });
   } finally { if (previous === undefined) delete process.env.MOBILE_DEPLOY_HUB_API_URL; else process.env.MOBILE_DEPLOY_HUB_API_URL = previous; }
 });
 

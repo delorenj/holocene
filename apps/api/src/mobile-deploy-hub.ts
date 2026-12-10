@@ -173,7 +173,8 @@ function buildWrite(kind: WriteKind, input: unknown, params: Record<string, stri
     body[field] = field === "override" ? { ...((value as Obj).why === undefined ? {} : { why: (value as Obj).why }) } : value;
   }
   if (kind === "lease") {
-    if (input.resource === "emulator" && !(input.id as string).startsWith("e-")) return usage("bad-id", "emulator needs an e- id");
+    const emulator = input.resource === "emulator" || (typeof input.match === "string" && /\b(profile=|kind=emulator-pool\b)/.test(input.match));
+    if (emulator && !(input.id as string).startsWith("e-")) return usage("bad-id", "an emulator take needs an e- id");
     body.for_ms ??= 3_600_000;
     body.holder = holder;
     body.claimant_kind = "person";
@@ -231,7 +232,7 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       if (gate) return sendProblem(gate);
       const timeout = TIMEOUT_MS[built.timeout];
       try {
-        const response = await fetchImpl(`${baseUrl}${row.upstream(params)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body), signal: AbortSignal.timeout(timeout) });
+        const response = await fetchImpl(`${baseUrl}${row.upstream(params)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body), redirect: "manual", signal: AbortSignal.timeout(timeout) });
         const body: unknown = await response.json();
         if (!isRecord(body)) throw new Error("hub returned a non-object JSON document");
         return reply.type(response.status >= 200 && response.status < 300 ? "application/json" : "application/problem+json").status(response.status).send(body);
