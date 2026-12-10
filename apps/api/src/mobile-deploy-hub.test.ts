@@ -519,6 +519,26 @@ test("real transport enforces class bounds and survives browser disconnect", asy
   } finally { await app.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve())); }
 });
 
+test("long write classes time out against a silent upstream", async () => {
+  const hub = createServer((req, res) => {
+    if (req.url === "/health") { res.end(JSON.stringify({ contract: 1 })); return; }
+    req.resume();
+    const watchdog = setTimeout(() => res.destroy(), 8000);
+    res.on("close", () => clearTimeout(watchdog));
+  });
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+  const app = Fastify({ forceCloseConnections: true });
+  registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { emulatorTake: 400, slotForceRelease: 400 } });
+  try {
+    for (const [path, payload] of [["leases", { id: "e-0123456789ab", resource: "emulator", why: "test" }], ["leases/emulator-3/force-release", { why: "test" }]] as const) {
+      const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "test" }, payload });
+      assert.equal(res.statusCode, 504);
+      assert.equal(res.json().code, "MDH_UNKNOWN");
+      assert.match(res.json().detail, /^the write may have applied; timed out after 400ms/);
+    }
+  } finally { await app.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve())); }
+});
+
 test("closed loopback port is hub down", async () => {
   const hub = createServer();
   await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
