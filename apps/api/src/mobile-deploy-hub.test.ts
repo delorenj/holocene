@@ -207,6 +207,29 @@ test("contract, absent routes, write gate, and Mac status", async () => {
   } finally { await app.close(); }
 });
 
+test("first-read failures answer the hub's problem or the module's, and writeGate never uses the cache", async () => {
+  let reply: () => Promise<Response> = async () => json({ resources: [{ id: "r", reachability: { state: "reachable", since: null } }] });
+  let calls = 0;
+  const app = Fastify();
+  const { writeGate } = registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async () => { calls++; return reply(); }) });
+  try {
+    const since = (await app.inject(prefix + "resources")).json();
+    assert.deepEqual(since.predates, []); assert.equal(since.resources.resources[0].reachability.since, null);
+    reply = async () => json({ code: "HUB_API_RESTARTING", reason: "stopping", retry: "requeue" }, 503);
+    const restarting = await app.inject(prefix + "pools");
+    assert.equal(restarting.statusCode, 503); assert.deepEqual(restarting.json(), { code: "HUB_API_RESTARTING", reason: "stopping", retry: "requeue" });
+    reply = async () => json({ devices: 3 });
+    const bad = await app.inject(prefix + "discovery");
+    assert.equal(bad.statusCode, 502); assert.equal(bad.json().code, "MDH_CONTRACT"); assert.equal(bad.json().reason, "bad-document");
+    reply = async () => json({ contract: 1 });
+    await app.inject(prefix + "health");
+    reply = async () => { throw new Error("connection refused"); };
+    assert.equal((await app.inject(prefix + "health")).json().source.down, true);
+    const before = calls;
+    assert.equal((await writeGate())?.code, "MDH_HUB_DOWN"); assert.equal(calls, before + 1);
+  } finally { await app.close(); }
+});
+
 test("stream forwards frames, translates keepalive and forwards resume id", async () => {
   let seen: any;
   const app = setup(fake(async (url, init) => { seen = { url, init }; return new Response("id: abc-1\nevent: status\ndata: {}\n\n: keepalive\n\n"); }));
