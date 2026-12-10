@@ -541,6 +541,77 @@ test("long write classes time out against a silent upstream", async () => {
   } finally { await app.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve())); }
 });
 
+// DW-36 (MOBI-78): undici's default dispatcher cuts a call whose headers or body take longer than its own 300 s, so a call class
+// longer than that (the 900 s emulator take) is only as long as its own Agent. Every class answers through its own Agent, never the
+// process-wide default: with a global dispatcher far shorter than every class, each class still waits for a slow upstream.
+test("a write class's own bound also cuts an upstream that goes silent after its headers", async () => {
+  // bodyTimeout is the half of a class bound that a hub answering headers first and then stalling meets; an agent without it falls back
+  // to undici's 300 s default, so the hub's watchdog (8 s) would close the socket first and the error would not name the class bound.
+  const hub = createServer((req, res) => {
+    if (req.url === "/health") { res.end(JSON.stringify({ contract: 1 })); return; }
+    req.resume();
+    req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.flushHeaders(); res.write("{"); });
+    const watchdog = setTimeout(() => res.destroy(), 8000);
+    res.on("close", () => clearTimeout(watchdog));
+  });
+  const app = Fastify({ forceCloseConnections: true });
+  try {
+    await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+    registerMobileDeployHubRoutes(app, { fetchImpl: fetch, baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { emulatorTake: 400, slotForceRelease: 400, write: 400 } });
+    for (const [path, payload] of [["leases", { id: "e-0123456789ab", resource: "emulator", why: "test" }], ["leases/emulator-3/force-release", { why: "test" }], ["leases/l-0123456789ab/release", { resource: "s24" }]] as const) {
+      const start = Date.now();
+      const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "test" }, payload });
+      assert.equal(res.statusCode, 504, path);
+      assert.equal(res.json().code, "MDH_UNKNOWN");
+      assert.match(res.json().detail, /^the write may have applied; timed out after 400ms/, path);
+      assert.ok(Date.now() - start < 5000, `${path} waited for the hub's watchdog, not its own bound`);
+    }
+  } finally { await app.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve())); }
+});
+
+test("every call class is bounded by its own agent, never undici's default dispatcher", async () => {
+  const { Agent, getGlobalDispatcher, setGlobalDispatcher } = await import("undici");
+  // undici's fast timers fire a sub-second timeout at about one second, so the upstream stays silent well past that: first before its
+  // headers (headersTimeout), then again between its headers and its body (bodyTimeout).
+  const silence = 1800;
+  const hub = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const body = JSON.stringify({ contract: 1, ok: true, resources: [], targets: [], events: [] });
+      if (req.url === "/health") { res.end(body); return; }
+      setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.flushHeaders(); setTimeout(() => res.end(body), silence); }, silence);
+    });
+  });
+  const previous = getGlobalDispatcher();
+  const tight = new Agent({ headersTimeout: 100, bodyTimeout: 100 });
+  const app = Fastify({ forceCloseConnections: true });
+  try {
+    await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+    setGlobalDispatcher(tight);
+    const used = new Map<string, unknown>();
+    const recording: Fetch = ((url: string, init: any) => { used.set(new URL(url).pathname, init?.dispatcher); return fetch(url, init); }) as unknown as Fetch;
+    // Distinct bounds, each far past the silences, so a call that borrowed another class's agent is caught by identity below.
+    const { agents } = registerMobileDeployHubRoutes(app, { fetchImpl: recording, baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`,
+      timeoutMs: { read: 9001, history: 9002, write: 9003, slotForceRelease: 9004, emulatorTake: 9005 } });
+    const post = (path: string, payload: object) => app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "test" }, payload });
+    const calls = [
+      ["read", "/resources", app.inject(prefix + "resources")],
+      ["history", "/history", app.inject(prefix + "history")],
+      ["emulatorTake", "/leases", post("leases", { id: "e-0123456789ab", resource: "emulator", why: "test" })],
+      ["slotForceRelease", "/leases/emulator-3/force-release", post("leases/emulator-3/force-release", { why: "test" })],
+      ["write", "/leases/l-0123456789ab/release", post("leases/l-0123456789ab/release", { resource: "s24" })]
+    ] as const;
+    for (const [cls, path, pending] of calls) {
+      const res = await pending;
+      assert.equal(res.statusCode, 200, `${cls} class was cut by the default dispatcher: ${res.body}`);
+      assert.equal(used.get(path), agents[cls], `${cls} class did not use its own agent`);
+    }
+  } finally {
+    setGlobalDispatcher(previous);
+    await app.close(); await tight.close(); hub.closeAllConnections(); await new Promise<void>((resolve) => hub.close(() => resolve()));
+  }
+});
+
 test("closed loopback port is hub down", async () => {
   const hub = createServer();
   await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
