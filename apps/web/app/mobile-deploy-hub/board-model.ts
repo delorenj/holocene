@@ -55,6 +55,26 @@ export type Resource = {
   deployTarget: boolean;
   retiring: boolean;
 };
+export type StarvingSignal = { host: string | null; resource: string | null; pool: string | null; lock: string | null; leaseId: string | null; request: string | null; claimant: { kind: string | null; holder: string | null; repo: string | null; run: string | null }; since: string | null; starvingAt: string | null };
+export type BlockingHold = { role: string | null; place: number | null; kind: string | null; holder: string | null; leaseId: string | null; why: string | null; since: string | null; until: string | null };
+export type PendingSignal = { host: string | null; eventId: string | null; at: string | null; lock: string | null; resource: string | null; repo: string | null; run: string | null; job: string | null; holds: BlockingHold[] | null; holdsMore: number | null; blockedBy: string | null };
+export type AwaySignal = { host: string | null; resource: string | null; state: string | null; since: string | null; flagAt: string | null; viewAt: string | null };
+export type RetireSignal = { host: string | null; resource: string | null; absentSince: string | null; suggestAt: string | null; viewAt: string | null };
+export type OtherSignals = { name: string; entries: unknown[] }[];
+export type Signals = { starving: StarvingSignal[]; pending: PendingSignal[]; away: AwaySignal[]; retire: RetireSignal[]; other: OtherSignals };
+
+function parseSignals(raw: unknown): Signals | null {
+  if (!isObj(raw)) return null;
+  const list = (value: unknown) => Array.isArray(value) ? value.map(obj) : [];
+  const hold = (h: Obj): BlockingHold => ({ role: str(h.role), place: num(h.place), kind: str(h.kind), holder: str(h.holder), leaseId: str(h.lease_id), why: str(h.why), since: str(h.since), until: str(h.until) });
+  return {
+    starving: list(raw.starving).map(r => { const c = obj(r.claimant); return { host: str(r.host), resource: str(r.resource), pool: str(r.pool), lock: str(r.lock), leaseId: str(r.lease_id), request: str(r.request), claimant: { kind: str(c.kind), holder: str(c.holder), repo: str(c.repo), run: str(c.run) }, since: str(r.since), starvingAt: str(r.starving_at) }; }),
+    pending: list(raw.pending).map(r => ({ host: str(r.host), eventId: str(r.event_id), at: str(r.at), lock: str(r.lock), resource: str(r.resource), repo: str(r.repo), run: str(r.run), job: str(r.job), holds: Array.isArray(r.holds) ? list(r.holds).map(hold) : null, holdsMore: num(r.holds_more), blockedBy: str(r.blocked_by) })),
+    away: list(raw.away).map(r => ({ host: str(r.host), resource: str(r.resource), state: str(r.state), since: str(r.since), flagAt: str(r.flag_at), viewAt: str(r.view_at) })),
+    retire: list(raw.retire).map(r => ({ host: str(r.host), resource: str(r.resource), absentSince: str(r.absent_since), suggestAt: str(r.suggest_at), viewAt: str(r.view_at) })),
+    other: Object.entries(raw).filter(([key]) => !["starving", "pending", "away", "retire"].includes(key)).map(([name, value]) => ({ name, entries: Array.isArray(value) ? value : [value] })),
+  };
+}
 export type HubStatus = {
   checkedAt: string;
   hosts: Record<string, HostView>;
@@ -66,7 +86,7 @@ export type HubStatus = {
       unreachable: { since: string | null; reason: string | null } | null;
     }
   >;
-  signals: unknown | null;
+  signals: Signals | null;
 };
 export type Pool = {
   name: string;
@@ -178,7 +198,7 @@ export function parseStatus(
         })),
       },
       stale,
-      signals: doc.signals ?? null,
+      signals: parseSignals(doc.signals),
     },
   };
 }

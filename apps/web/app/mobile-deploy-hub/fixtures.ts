@@ -77,6 +77,22 @@ export const live = {
   stale: {},
   signals: {},
 };
+export const signalled = {
+  ...live,
+  signals: {
+    starving: [
+      { host: "linux", resource: "s26", claimant: { kind: "robot", holder: "alice" }, since: "2026-12-10T11:50:00Z", starving_at: checked },
+      { host: "linux", resource: "s26", since: checked, starving_at: "2026-12-10T12:05:00Z" },
+    ],
+    pending: [
+      { host: "linux", resource: "s26", at: checked, holds: [{ role: "ahead", place: 1, kind: "job", holder: "runner" }, { role: "holder", kind: "lease", holder: "alice", why: "test", until: "2026-12-10T12:05:00Z" }], holds_more: 2 },
+      { resource: "s26", holds: null, blocked_by: "lease l-abc by alice" },
+    ],
+    away: [{ host: "linux", resource: "s26", state: "offline", since: checked, flag_at: checked, view_at: "2026-12-10T11:58:00Z" }],
+    retire: [{ host: "linux", resource: "s26", absent_since: checked, suggest_at: checked, view_at: null }],
+    hot: [{ resource: "s24" }],
+  },
+};
 export const snapshot = {
   source: { name: "status", value: "live" },
   status: live,

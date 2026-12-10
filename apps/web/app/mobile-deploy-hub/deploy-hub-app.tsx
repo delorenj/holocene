@@ -13,6 +13,7 @@ import {
 } from "./board-model";
 import { startBoard } from "./board-live";
 import { Board, BoardPlaceholder } from "./board-view";
+import { buildStrip } from "./signals-model";
 
 export function DeployHubApp() {
   const [theme, toggle] = useTheme();
@@ -113,6 +114,7 @@ export function DeployHubApp() {
         {data ? (
           <Board
             board={buildBoard(data, pools, now)}
+            strip={buildStrip(data, now)}
             freshness={freshness}
             now={now}
           />

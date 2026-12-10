@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { DeployHubApp } from "./deploy-hub-app";
-import { live, poolAnswer, snapshot } from "./fixtures";
+import { checked, live, poolAnswer, snapshot } from "./fixtures";
 
 // The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
 // localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
@@ -99,6 +99,19 @@ test("the mounted page shows the snapshot, then each stream frame's board, and r
   ]);
   await act(async () => page.unmount());
   assert.equal(FakeSource.all[0].closed, true);
+});
+
+test("the existing tick flips a signal without a frame or fetch", async (t) => {
+  const now = Date.parse(checked);
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now });
+  const status = { ...live, signals: { starving: [{ resource: "s26", starving_at: new Date(now + 500).toISOString() }] } };
+  const { requests, mount } = rig(t, url => json(url.endsWith("/status") ? { ...snapshot, status } : poolAnswer));
+  const page = await mount();
+  assert.match(text(page), /"waiting"/);
+  const before = requests.length;
+  await act(async () => t.mock.timers.tick(1000));
+  assert.match(text(page), /"starving"/);
+  assert.equal(requests.length, before);
 });
 
 test("a failed first read shows the problem in the placeholder and the status source as down", async (t) => {

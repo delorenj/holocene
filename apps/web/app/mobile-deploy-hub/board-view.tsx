@@ -1,5 +1,7 @@
 import { formatDuration } from "../hub/ui";
 import type { Board as BoardData, Row, boardFreshness } from "./board-model";
+import { SignalsStrip } from "./signals-view";
+import type { Strip } from "./signals-model";
 const date = (value: string | null) =>
   value ? <time dateTime={value}>{value}</time> : null;
 function relative(value: string, now: number, future = false) {
@@ -207,14 +209,17 @@ export function Board({
   board,
   freshness,
   now,
+  strip,
 }: {
   board: BoardData;
   freshness: ReturnType<typeof boardFreshness>;
   now: number;
+  strip?: Strip;
 }) {
   return (
     <>
       <Freshness freshness={freshness} />
+      {strip && <SignalsStrip strip={strip} />}
       {board.map((host) => (
         <HostSection key={host.key} host={host} now={now} />
       ))}
