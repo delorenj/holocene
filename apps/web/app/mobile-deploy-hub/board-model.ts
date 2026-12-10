@@ -54,6 +54,12 @@ export type Resource = {
   host: string;
   deployTarget: boolean;
   retiring: boolean;
+  registered: boolean;
+  seeded: boolean;
+  seedMissing: boolean;
+  identity: Record<string, string> | null;
+  capabilities: Record<string, string | number | boolean>;
+  retiredAt: string | null;
 };
 export type StarvingSignal = { host: string | null; resource: string | null; pool: string | null; lock: string | null; leaseId: string | null; request: string | null; claimant: { kind: string | null; holder: string | null; repo: string | null; run: string | null }; since: string | null; starvingAt: string | null };
 export type BlockingHold = { role: string | null; place: number | null; kind: string | null; holder: string | null; leaseId: string | null; why: string | null; since: string | null; until: string | null };
@@ -195,6 +201,12 @@ export function parseStatus(
           host: str(r.host) ?? "unknown",
           deployTarget: r.deploy_target === true,
           retiring: !!r.retired_at || r.visibility === "retiring",
+          registered: true,
+          seeded: r.seeded === true,
+          seedMissing: r.seed_missing === true,
+          identity: isObj(r.identity) ? Object.fromEntries(Object.entries(r.identity).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : null,
+          capabilities: Object.fromEntries(Object.entries(obj(r.capabilities)).filter((entry): entry is [string, string | number | boolean] => typeof entry[1] === "string" || typeof entry[1] === "boolean" || (typeof entry[1] === "number" && Number.isFinite(entry[1])))),
+          retiredAt: str(r.retired_at),
         })),
       },
       stale,
@@ -348,6 +360,12 @@ function unregisteredRows(
     host,
     deployTarget: false,
     retiring: false,
+    registered: false,
+    seeded: false,
+    seedMissing: false,
+    identity: null,
+    capabilities: {},
+    retiredAt: null,
   }));
 }
 function resourceRows(view: HostView, registered: Resource[], host: string) {

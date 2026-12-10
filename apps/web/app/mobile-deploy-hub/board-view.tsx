@@ -1,3 +1,9 @@
+import {
+  ResourceActions,
+  RegisterPanel,
+  useRegistryActions,
+  type RegistryActions,
+} from "./registry-forms";
 import { formatDuration } from "../hub/ui";
 import type { Board as BoardData, Row, boardFreshness } from "./board-model";
 import { SignalsStrip } from "./signals-view";
@@ -65,8 +71,10 @@ function Queue({ rows, now }: { rows: Row[]; now: number }) {
 export function ResourceRow({
   row,
   now,
+  actions,
 }: {
   now: number;
+  actions?: RegistryActions;
   row: BoardData[number]["resources"][number];
 }) {
   const { resource, reachability, holds, queue, emulators } = row;
@@ -82,6 +90,13 @@ export function ResourceRow({
           <span className="hub-tag is-stuck">retiring</span>
         )}
       </h3>
+      {resource.seeded && (
+        <p>
+          <span className="hub-tag">seeded</span> From devices.json: a hub
+          release changes its name, identity and retirement.
+        </p>
+      )}
+      {actions && <ResourceActions resource={resource} actions={actions} />}
       <p>
         Reachability: {reachability?.state ?? "unknown"}
         {reachability?.stale ? " (stale reading)" : ""}
@@ -148,9 +163,11 @@ export function PoolRow({
 export function HostSection({
   host,
   now,
+  actions,
 }: {
   host: BoardData[number];
   now: number;
+  actions?: RegistryActions;
 }) {
   const v = host.view;
   return (
@@ -170,7 +187,7 @@ export function HostSection({
         </p>
       </header>
       {host.resources.map((r, i) => (
-        <ResourceRow key={i} row={r} now={now} />
+        <ResourceRow key={r.resource.id} row={r} now={now} actions={actions} />
       ))}
       {host.pools.map((p, i) => (
         <PoolRow key={i} row={p} now={now} />
@@ -210,18 +227,33 @@ export function Board({
   freshness,
   now,
   strip,
+  rev,
 }: {
   board: BoardData;
   freshness: ReturnType<typeof boardFreshness>;
   now: number;
   strip?: Strip;
+  /** The Registry revision; given, the board offers register, edit and retire (writes only while `freshness.writable`). */
+  rev?: number;
 }) {
+  const registry = useRegistryActions({
+    writable: freshness.writable,
+    rev: rev ?? 0,
+    now,
+  });
+  const actions = rev === undefined ? undefined : registry.actions;
   return (
     <>
       <Freshness freshness={freshness} />
       {strip && <SignalsStrip strip={strip} />}
+      {actions && registry.message && (
+        <p className="hub-lede" role="status">
+          {registry.message}
+        </p>
+      )}
+      {actions && <RegisterPanel actions={actions} />}
       {board.map((host) => (
-        <HostSection key={host.key} host={host} now={now} />
+        <HostSection key={host.key} host={host} now={now} actions={actions} />
       ))}
     </>
   );

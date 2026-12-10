@@ -10,3 +10,12 @@
 .mdh-row h3, .mdh-row h4, .mdh-row p { margin: .35rem 0; }
 .mdh-row h4 { color: var(--ink-2); }
 .mdh-row ul { padding-left: 1.25rem; }
+.mdh-registry-form { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); }
+.mdh-form-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; margin: .75rem 0; }
+.mdh-form-fields label { display: grid; gap: .25rem; }
+.mdh-form-fields input, .mdh-form-fields select, .mdh-form-fields textarea { width: 100%; color: var(--ink); background: var(--sunken); border: 1px solid var(--line); padding: .5rem; }
+.mdh-form-fields textarea { min-height: 5rem; }
+.mdh-registry { margin: 1rem 0; padding: 1.25rem; }
+.mdh-registry h3 { margin: .75rem 0 .5rem; }
+.mdh-form-actions, .mdh-row-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
+.mdh-registry-form .hub-error p { margin: .2rem 0; overflow-wrap: anywhere; }

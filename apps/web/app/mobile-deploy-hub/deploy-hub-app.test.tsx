@@ -30,7 +30,7 @@ class FakeSource extends EventTarget {
   }
 }
 
-function rig(t: TestContext, answer: (url: string) => Response) {
+function rig(t: TestContext, answer: (url: string, init?: RequestInit) => Response) {
   const pages: ReactTestRenderer[] = [];
   const saved = new Map(
     ["window", "document", "fetch", "EventSource", "requestAnimationFrame", "cancelAnimationFrame"].map((k) => [k, g[k]]),
@@ -47,9 +47,9 @@ function rig(t: TestContext, answer: (url: string) => Response) {
     localStorage: { getItem: () => null, setItem() {} },
   });
   g.document = { documentElement: { dataset: {} } };
-  g.fetch = async (input: RequestInfo | URL) => {
+  g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push(String(input));
-    return answer(String(input));
+    return answer(String(input), init);
   };
   g.EventSource = FakeSource;
   g.requestAnimationFrame = (fn: () => void) => setImmediate(fn) as unknown as number;
@@ -103,6 +103,27 @@ test("the mounted page shows the snapshot, then each stream frame's board, and r
   ]);
   await act(async () => page.unmount());
   assert.equal(FakeSource.all[0].closed, true);
+});
+
+test("registration reads discovery and renders only after a stream frame", async (t) => {
+  const writes: unknown[] = [];
+  const { requests, mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") { writes.push(JSON.parse(String(init.body))); return json({ rev: 8, resource: { id: "res-pixel" } }, 201); }
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { host: "linux", devices: [{ model: "Pixel 9", serial: "123", state: "device" }] } });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  await act(async () => page.root.findAllByType("button").find(b => b.children.includes("Register a resource"))!.props.onClick());
+  assert.equal(requests.filter(u => u.endsWith("/discovery")).length, 1);
+  await act(async () => page.root.findAllByType("button").find(b => b.children.includes("Use this device"))!.props.onClick());
+  await act(async () => page.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+  assert.deepEqual(writes[0], { kind: "phone", host: "linux", name: "pixel-9", identity: { serial: "123", model: "Pixel 9" } });
+  assert.match(text(page), /Registered pixel-9 as res-pixel/);
+  const next = { ...live, registry: { rev: 8, resources: [...live.registry.resources, { id: "res-pixel", name: "pixel-9", kind: "phone", host: "linux" }] } };
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: next }, "b-2"));
+  await settle();
+  assert.ok(page.root.findAllByType("h3").some(h => h.children.includes("pixel-9")));
 });
 
 test("the existing tick flips a signal without a frame or fetch", async (t) => {

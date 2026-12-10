@@ -165,7 +165,7 @@ function buildWrite(kind: WriteKind, input: unknown, params: Record<string, stri
   const slot = kind === "force" && /^emulator-[0-9]+$/.test(params.id);
   const body: Obj = { actor: { holder, via: "control-surface" } };
   const required: string[] = ({ lease: ["id", "why"], extend: ["resource", "for_ms"], release: ["resource"], force: slot ? ["why"] : ["resource", "why"], reservation: ["name", "why"], cancel: ["resource"], register: ["kind", "name", "host"], edit: ["if_rev"], retire: ["if_rev"] })[kind];
-  const fields: string[] = ({ lease: ["id", "resource", "match", "for_ms", "why"], extend: ["resource", "for_ms", "override"], release: ["resource"], force: slot ? ["why"] : ["resource", "why"], reservation: ["name", "why"], cancel: ["resource", "pool", "why"], register: ["kind", "name", "host", "identity", "capabilities", "if_rev", "why"], edit: ["if_rev", "name", "capabilities", "why"], retire: ["if_rev", "why"] })[kind];
+  const fields: string[] = ({ lease: ["id", "resource", "match", "for_ms", "why"], extend: ["resource", "for_ms", "override"], release: ["resource"], force: slot ? ["why"] : ["resource", "why"], reservation: ["name", "why"], cancel: ["resource", "pool", "why"], register: ["kind", "name", "host", "identity", "capabilities", "if_rev", "why"], edit: ["if_rev", "name", "capabilities", "identity", "why"], retire: ["if_rev", "why"] })[kind];
   if (kind === "lease" && ((input.resource === undefined) === (input.match === undefined))) return usage("bad-target", "exactly one of resource and match is required");
   for (const field of fields) {
     const value = input[field];

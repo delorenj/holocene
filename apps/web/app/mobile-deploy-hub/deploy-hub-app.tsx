@@ -113,6 +113,7 @@ export function DeployHubApp() {
         </div>
         {data ? (
           <Board
+            rev={data.registry.rev}
             board={buildBoard(data, pools, now)}
             strip={buildStrip(data, now)}
             freshness={freshness}

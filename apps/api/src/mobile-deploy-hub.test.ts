@@ -118,7 +118,7 @@ test("write routes build only their allowlisted fields and use their timeout cla
     ["reservations/owner--app--123/force-release", { name: "mac-ios", why: "", host: "mac" }, { name: "mac-ios", why: "", actor }],
     ["requests/l-1/cancel", { resource: "phone", pool: "phone", host: "mac" }, { resource: "phone", pool: "phone", actor }],
     ["registry/resources", { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, rev: 9 }, { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, actor }],
-    ["registry/resources/res-pixel", { if_rev: 4, name: "p2", kind: "x", identity: {}, host: "mac", capabilities: { foo: null } }, { if_rev: 4, name: "p2", capabilities: { foo: null }, actor }],
+    ["registry/resources/res-pixel", { if_rev: 4, name: "p2", kind: "x", identity: { model: "P9" }, host: "mac", capabilities: { foo: null } }, { if_rev: 4, name: "p2", identity: { model: "P9" }, capabilities: { foo: null }, actor }],
     ["registry/resources/res-pixel/retire", { if_rev: 4, why: "", host: "mac" }, { if_rev: 4, why: "", actor }],
     ["leases", { id: "e-0123456789ab", resource: "emulator", why: "qa" }, { id: "e-0123456789ab", resource: "emulator", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
     ["leases", { id: "l-0123456789ab", match: "kind=phone", why: "qa", for_ms: 120000 }, { id: "l-0123456789ab", match: "kind=phone", for_ms: 120000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],

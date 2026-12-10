@@ -125,3 +125,14 @@ export const poolAnswer = {
     ],
   },
 };
+// The Registry as the hub serves it under `status.registry` (Story 16.3): a seeded deploy target and a runtime phone.
+export const registryStatus = {
+  ...live,
+  registry: {
+    rev: 8,
+    resources: [
+      { id: "s26", lock: "adb", name: "s26", kind: "phone", host: "linux", identity: { serial: "R5S26", model: "Galaxy S26" }, capabilities: { deploy: true }, deploy_target: true, seeded: true, seed_missing: false, visibility: "visible", retired_at: null },
+      { id: "res-pixel", lock: "res-pixel", name: "pixel", kind: "phone", host: "linux", identity: { serial: "3A1", model: "Pixel 9", udid: null }, capabilities: { nfc: true, slots: 2 }, deploy_target: false, seeded: false, seed_missing: false, visibility: "visible", retired_at: null },
+    ],
+  },
+};
