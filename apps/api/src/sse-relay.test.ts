@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { mock, test } from "node:test";
 import Fastify from "fastify";
-import { createSseRelay, PING_FRAME, withPings, type RelayFetch, type RelayOptions } from "./sse-relay.js";
+import { createSseRelay, PING_FRAME, readErrorPrefix, withPings, type RelayFetch, type RelayOptions } from "./sse-relay.js";
 import { registerCandybarRoutes } from "./candybar.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,6 +123,85 @@ test("upstream refusal reasons are limited to 120 characters", async () => {
   assert.equal(res.statusCode, 502);
   assert.equal(res.json().reason, `HTTP 503: ${"x".repeat(120)}`);
   await app.close();
+});
+
+test("a refused upstream that stalls its error body is answered by the deadline and cancelled (DW-31)", async () => {
+  let cancelled = false;
+  const app = setup(async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode("partial reason")); },
+    cancel() { cancelled = true; }
+  }), { status: 500 }), { errorBodyMs: 40 });
+  try {
+    const started = Date.now();
+    const res = await app.inject("/stream");
+    assert.ok(Date.now() - started < 2_000, "the stalled body must not hold the request open");
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.json().reason, "HTTP 500: partial reason");
+    assert.equal(cancelled, true);
+  } finally { await app.close(); }
+});
+
+test("a refused upstream with an endless error body is read only up to its prefix cap (DW-31)", async () => {
+  let pulled = 0;
+  const app = setup(async () => new Response(new ReadableStream({
+    pull(c) { pulled++; c.enqueue(new TextEncoder().encode("y".repeat(64 * 1024))); }
+  }), { status: 503 }), { errorBodyMs: 5_000 });
+  try {
+    const res = await app.inject("/stream");
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.json().reason, `HTTP 503: ${"y".repeat(120)}`);
+    assert.ok(pulled <= 3, `read ${pulled} chunks of an endless body`);
+  } finally { await app.close(); }
+});
+
+test("readErrorPrefix keeps multi-byte characters whole and caps bytes", async () => {
+  const body = new Response("é".repeat(10)).body;
+  assert.equal(await readErrorPrefix(body, 1_000, 5), "éé");
+  assert.equal(await readErrorPrefix(null), "");
+});
+
+test("a viewer slower than its upstream pauses the upstream until it drains (DW-35)", async () => {
+  const source = new Readable({ read() {} });
+  const output = withPings(source, 60_000);
+  try {
+    const frame = `data: ${"z".repeat(64 * 1024)}\n\n`;
+    let pushed = 0;
+    while (!source.isPaused() && pushed < 16) {
+      source.push(frame);
+      pushed++;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(source.isPaused(), true, `the upstream kept flowing into an unread viewer after ${pushed} frames`);
+    assert.ok(output.writableLength + output.readableLength <= 4 * frame.length, "the viewer buffer is bounded");
+    let received = "";
+    output.on("data", (chunk: Buffer) => { received += chunk.toString(); });
+    await sleep(20);
+    assert.equal(source.isPaused(), false, "a drained viewer resumes the upstream");
+    assert.equal(received, frame.repeat(pushed));
+  } finally { output.destroy(); source.destroy(); }
+});
+
+test("a stalled viewer is destroyed at the silence deadline, with no ping written after end (DW-35 review)", async () => {
+  const source = new Readable({ read() {} });
+  let silenced = false;
+  const output = withPings(source, 20, { silenceMs: 60, onSilence: () => { silenced = true; } });
+  const errors: unknown[] = [];
+  output.on("error", (err) => errors.push(err));
+  let closed = false;
+  output.on("close", () => { closed = true; });
+  try {
+    const frame = `data: ${"q".repeat(64 * 1024)}\n\n`;
+    for (let i = 0; i < 16 && !source.isPaused(); i++) {
+      source.push(frame + (i % 2 ? "data: incomplete" : ""));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(source.isPaused(), true);
+    await sleep(150);
+    assert.equal(silenced, true);
+    assert.equal(closed, true, "the stalled viewer's stream must close at the silence deadline");
+    assert.equal(source.destroyed, true);
+    assert.deepEqual(errors, []);
+  } finally { output.destroy(); source.destroy(); }
 });
 
 test("connection failures identify their cause", async () => {
