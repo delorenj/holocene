@@ -3,6 +3,7 @@ import { test, mock } from "node:test";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
+import { fetch } from "undici";
 import { registerMobileDeployHubRoutes, ownHoldersFor, DEFAULT_OWN_HOLDERS, windowRange, TIMEOUT_MS } from "./mobile-deploy-hub.js";
 
 const prefix = "/api/modules/mobile-deploy-hub/";
@@ -49,14 +50,14 @@ test("registration rejects malformed ownHolders", async () => {
   for (const ownHolders of [null, [], { a: "b" }, { a: [""] }, { a: [1] }, { a: new Array(1) }, new Date(), Object.create({ a: ["b"] })]) {
     const app = Fastify();
     try {
-      assert.throws(() => registerMobileDeployHubRoutes(app, { ownHolders: ownHolders as any }), { name: "TypeError", message: /ownHolders/ });
+      assert.throws(() => registerMobileDeployHubRoutes(app, { ownHolders: ownHolders as any, baseUrl: "http://hub.test", fetchImpl: fake(async () => { throw new Error("unexpected hub call"); }) }), { name: "TypeError", message: /ownHolders/ });
     } finally { await app.close(); }
   }
   const app = Fastify();
   const ownHolders = Object.assign(Object.create(null), { a: ["b"] });
   Object.defineProperty(ownHolders, "u", { value: 4 });
   try {
-    registerMobileDeployHubRoutes(app, { ownHolders });
+    registerMobileDeployHubRoutes(app, { ownHolders, baseUrl: "http://hub.test", fetchImpl: fake(async () => { throw new Error("unexpected hub call"); }) });
     ownHolders.a.push("changed");
     ownHolders.a = ["replaced"];
     ownHolders.newUser = ["new holder"];
@@ -300,6 +301,7 @@ test("read timeout classes are reported for each route", async () => {
   } finally { await app.close(); }
 });
 
+// This test deliberately exercises URL resolution; its recording fetch never uses the network.
 test("registration resolves environment once and defaults without network", async () => {
   const previous = process.env.MOBILE_DEPLOY_HUB_API_URL;
   const urls: string[] = [];
@@ -497,7 +499,7 @@ test("real transport enforces class bounds and survives browser disconnect", asy
   });
   await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
   const app = Fastify({ forceCloseConnections: true });
-  registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { read: 150, write: 150, emulatorTake: 3000, slotForceRelease: 3000 } });
+  registerMobileDeployHubRoutes(app, { fetchImpl: fetch, baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { read: 150, write: 150, emulatorTake: 3000, slotForceRelease: 3000 } });
   try {
     const start = Date.now();
     const read = await app.inject(prefix + "resources");
@@ -528,7 +530,7 @@ test("long write classes time out against a silent upstream", async () => {
   });
   await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
   const app = Fastify({ forceCloseConnections: true });
-  registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { emulatorTake: 400, slotForceRelease: 400 } });
+  registerMobileDeployHubRoutes(app, { fetchImpl: fetch, baseUrl: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`, timeoutMs: { emulatorTake: 400, slotForceRelease: 400 } });
   try {
     for (const [path, payload] of [["leases", { id: "e-0123456789ab", resource: "emulator", why: "test" }], ["leases/emulator-3/force-release", { why: "test" }]] as const) {
       const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "test" }, payload });
@@ -544,7 +546,7 @@ test("closed loopback port is hub down", async () => {
   await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
   const port = (hub.address() as AddressInfo).port;
   await new Promise<void>((resolve) => hub.close(() => resolve()));
-  const app = Fastify(); registerMobileDeployHubRoutes(app, { baseUrl: `http://127.0.0.1:${port}` });
+  const app = Fastify(); registerMobileDeployHubRoutes(app, { fetchImpl: fetch, baseUrl: `http://127.0.0.1:${port}` });
   try {
     const res = await app.inject({ method: "POST", url: prefix + "leases/l-0123456789ab/release", headers: { "x-forwarded-user": "test" }, payload: { resource: "s24" } });
     assert.equal(res.statusCode, 502); assert.equal(res.json().code, "MDH_HUB_DOWN");
