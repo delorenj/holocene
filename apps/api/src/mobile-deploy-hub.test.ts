@@ -120,7 +120,7 @@ test("projection, required rows and optional reachability", async () => {
     discovery: { devices: [{ id: "d", model: 5, extra: 1 }, { state: "device" }] },
     resources: { resources: [{ id: "r", identity: { serial: "x", nested: {}, count: 3 }, capabilities: { ok: true, nested: [] }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }, {}] },
     pools: { pools: [{ name: "p", members: ["r", 4], extra: 1 }, {}] },
-    capacity: { targets: [{ target: { kind: "pool", id: "p", extra: 1 }, measured: { wait_mean_ms: "bad", extra: 1 }, extra: 1 }, { target: { id: "missing" } }] },
+    capacity: { targets: [{ target: { kind: "pool", id: "p", extra: 1 }, measured: { wait_mean_ms: "bad", extra: 1 }, replay: { c: { wait_mean_ms: { lo: 1, hi: 2, extra: 1 }, extra: 1 }, extra: 1 }, savings_hours_per_week: { lo: 3, hi: 4, extra: 1 }, model: { name: "erlang", stable: true, extra: 1 }, series: [{ start: "2026-12-01T00:00:00Z", arrivals: 2, extra: 1 }], starved: [{ host: "linux", claimant: { kind: "person", extra: 1 }, extra: 1 }], pending: [{ lock: "adb", holds: [{ role: "holder", holder: "a", extra: 1 }], extra: 1 }], extra: 1 }, { target: { id: "missing" } }] },
     utilisation: { resources: [{ id: "r", ms: { held: 4, other: 8 } }, {}], slots: [{ slot: "s", extra: 1 }, {}] },
     history: { events: [{ id: "e", event: { type: "timeout", unknown: { nested: 1 } }, extra: 1 }, {}] },
     leases: { lease_id: "l-1", env: { A: "x", B: null, C: {} }, emulator: null, extra: 1 }
@@ -134,7 +134,7 @@ test("projection, required rows and optional reachability", async () => {
     assert.deepEqual(resources.predates, ["reachability.since"]);
     assert.deepEqual(resources.resources.resources, [{ id: "r", identity: { serial: "x", count: 3 }, capabilities: { ok: true }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }]);
     assert.deepEqual((await get("pools")).pools.pools, [{ name: "p", members: ["r"] }]);
-    assert.deepEqual((await get("capacity?window=7")).capacity.targets, [{ target: { kind: "pool", id: "p" }, measured: { wait_mean_ms: null } }]);
+    assert.deepEqual((await get("capacity?window=7")).capacity.targets, [{ target: { kind: "pool", id: "p" }, measured: { wait_mean_ms: null }, replay: { c: { wait_mean_ms: { lo: 1, hi: 2 } } }, savings_hours_per_week: { lo: 3, hi: 4 }, model: { name: "erlang", stable: true }, series: [{ start: "2026-12-01T00:00:00Z", arrivals: 2 }], starved: [{ host: "linux", claimant: { kind: "person" } }], pending: [{ lock: "adb", holds: [{ role: "holder", holder: "a" }] }] }]);
     assert.deepEqual((await get("utilisation?window=1")).utilisation, { resources: [{ id: "r", ms: { held: 4 } }], slots: [{ slot: "s" }] });
     assert.deepEqual((await get("history")).history.events, [{ id: "e", event: { type: "timeout", unknown: { nested: 1 } } }]);
     assert.deepEqual((await get("leases/l-1")).lease, { lease_id: "l-1", env: { A: "x", B: null }, emulator: null });
@@ -150,11 +150,17 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     if (mode === "bad") return json({ targets: 3 });
     if (mode === "server") return json({ code: "HUB_API_RESTARTING", status: 503 }, 503);
     if (mode === "missing") return json({ code: "HUB_LEASE_NOT_FOUND", status: 404 }, 404);
-    return json(path === "/capacity" ? { targets: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : { contract: 1 });
+    if (mode === "no-route") return json({ code: "HUB_NO_ROUTE" }, 404);
+    return json(path === "/capacity" ? { targets: [] } : path === "/history" ? { events: [] } : path === "/resources" ? { resources: [{ id: "r", reachability: { state: "unknown" }, extra: true }] } : path === "/utilisation" ? { resources: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : { contract: 1 });
   }));
   try {
     await app.inject(prefix + "health");
     await app.inject(prefix + "capacity?window=7");
+    await app.inject(prefix + "capacity?window=7&pool=a");
+    await app.inject(prefix + "history?resource=a");
+    await app.inject(prefix + "utilisation?window=7&pool=a");
+    const goodResources = (await app.inject(prefix + "resources")).json();
+    assert.deepEqual(goodResources.predates, ["reachability.since"]);
     await app.inject(prefix + "leases/l-1");
     mock.timers.tick(30_000);
     mode = "down";
@@ -162,6 +168,19 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     assert.equal(health.source.value, "stale"); assert.equal(health.source.ageSeconds, 30); assert.equal(health.source.down, true);
     assert.equal((await app.inject(prefix + "capacity?window=7")).json().source.value, "stale");
     assert.equal((await app.inject(prefix + "capacity?window=14")).statusCode, 502);
+    const staleResources = (await app.inject(prefix + "resources")).json();
+    assert.equal(staleResources.source.value, "stale");
+    assert.deepEqual(staleResources.resources, goodResources.resources);
+    assert.deepEqual(staleResources.predates, ["reachability.since"]);
+    assert.equal((await app.inject(prefix + "capacity?window=7&pool=a")).json().source.value, "stale");
+    assert.equal((await app.inject(prefix + "capacity?window=7&pool=b")).statusCode, 502);
+    assert.equal((await app.inject(prefix + "history?resource=a")).json().source.value, "stale");
+    assert.equal((await app.inject(prefix + "history?resource=b")).statusCode, 502);
+    assert.equal((await app.inject(prefix + "utilisation?window=7&resource=b")).json().source.value, "stale");
+    mode = "no-route";
+    assert.deepEqual((await app.inject(prefix + "capacity?window=7&pool=a")).json().predates, ["route"]);
+    mode = "down";
+    assert.equal((await app.inject(prefix + "capacity?window=7&pool=a")).statusCode, 502);
     mode = "bad"; assert.equal((await app.inject(prefix + "capacity?window=7")).json().source.value, "stale");
     mode = "server"; assert.match((await app.inject(prefix + "health")).json().source.detail, /HUB_API_RESTARTING/);
     mode = "missing"; assert.equal((await app.inject(prefix + "leases/l-1")).statusCode, 404);

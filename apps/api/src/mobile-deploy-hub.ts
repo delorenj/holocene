@@ -169,7 +169,7 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       const query = row.query?.(input);
       if (query && !(query instanceof URLSearchParams)) return sendProblem(query);
       const path = row.upstream(params);
-      const cacheInput = row.key === "capacity" || row.key === "utilisation" ? [input.window, input.pool, input.resource] : row.key === "history" ? query?.toString() : undefined;
+      const cacheInput = row.key === "capacity" ? [input.window, input.pool, input.resource] : row.key === "utilisation" ? [input.window] : row.key === "history" ? query?.toString() : undefined;
       const cacheKey = JSON.stringify([path, cacheInput]);
       const source = (value: "live" | "stale", ageSeconds: number, detail?: string) => ({ name: `mobile-deploy-hub/${row.key}`, value, ageSeconds, maxSeconds: SOURCE_MAX_SECONDS, down: value === "stale", ...(detail === undefined ? {} : { detail }) });
       const answer = (value: unknown, predates: string[], state: ReturnType<typeof source>) => ({ source: state, [row.key]: value, ...(row.key === "status" ? {} : { predates }) });
@@ -180,7 +180,7 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       try {
         const suffix = query?.toString();
         const result = await read(`${path}${suffix ? `?${suffix}` : ""}`, READ_TIMEOUT_MS[row.timeout]);
-        if (result.status === 404 && result.body.code === "HUB_NO_ROUTE") return answer(null, ["route"], source("live", 0, `hub predates ${path}`));
+        if (result.status === 404 && result.body.code === "HUB_NO_ROUTE") { cache.delete(cacheKey); return answer(null, ["route"], source("live", 0, `hub predates ${path}`)); }
         if (result.status >= 400 && result.status < 500) { cache.delete(cacheKey); return sendProblem(result.body, result.status); }
         if (result.status < 200 || result.status >= 300) return failure(result.body, result.status, `hub returned ${result.status}${result.body.code ? ` ${result.body.code}` : ""}`);
         const error = checkDocument(result.body, row.key);
