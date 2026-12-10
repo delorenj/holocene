@@ -1,6 +1,6 @@
 # Public stream check
 
-`check.mjs` proves that a Holocene module stream reaches a signed-in browser over the public path without buffering:
+`check.mjs` checks that a Holocene module stream reaches a signed-in browser over the public path within latency bounds:
 Cloudflare's edge, the cloudflared tunnel, Traefik (`google-auth@file`), Next's `/api/modules/*` rewrite, the API's
 SSE relay, then the upstream service. It drives the signed-in Chrome through Kapture (`http://127.0.0.1:61822`):
 it opens its own tab on the stream URL (Chrome renders `text/event-stream` as growing text), polls the tab's DOM,
@@ -19,8 +19,9 @@ produces. It never reads or copies cookies, and it always closes the tab it open
 
 After any change to Traefik or its middlewares (`~/docker/core/traefik`), the cloudflared image or tunnel config,
 Cloudflare settings for `delo.sh` (caching, compression, Rocket Loader, buffering), or Next / `next.config.mjs`.
-A buffering hop shows up as a missed ping bound or a late change frame: each change frame must arrive on its own
-within the bound, which is the "not batched" proof. A run with no `--change` proves the ping bound only.
+A hop that holds frames longer than the relevant ping or change bound causes the check to fail. Buffering shorter
+than the bound may pass and is within what this check and the epic's 2 s change bound accept; the check does not prove
+that no buffering occurs. A run with no `--change` proves the ping bound only.
 
 ## Running it
 
