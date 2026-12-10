@@ -92,7 +92,9 @@ export function ResourceRow({
         <ul>
           {holds.map((h, i) => (
             <li key={i}>
-              {h.kind ?? "reservation"} ·{" "}
+              {h.kind ?? "reservation"}
+              {/* A pooled Resource (the emulator slots) has one lock per member: name it so each Hold reads against its slot. */}
+              {h.lock && h.lock !== resource.lock && ` on ${h.lock}`} ·{" "}
               {claimant(h)}
               {h.place !== null && ` · place ${h.place}`}
               {h.why ? ` · ${h.why}` : ""}

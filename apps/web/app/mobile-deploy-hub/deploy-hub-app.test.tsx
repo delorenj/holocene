@@ -1,0 +1,112 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { DeployHubApp } from "./deploy-hub-app";
+import { live, poolAnswer, snapshot } from "./fixtures";
+
+// The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
+// localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
+const g = globalThis as Record<string, unknown>;
+g.React = React;
+g.IS_REACT_ACT_ENVIRONMENT = true;
+
+class FakeSource extends EventTarget {
+  static all: FakeSource[] = [];
+  closed = false;
+  constructor(readonly url: string) {
+    super();
+    FakeSource.all.push(this);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(name: string, data?: unknown, id = "") {
+    this.dispatchEvent(
+      data === undefined
+        ? new Event(name)
+        : new MessageEvent(name, { data: JSON.stringify(data), lastEventId: id }),
+    );
+  }
+}
+
+function rig(t: TestContext, answer: (url: string) => Response) {
+  const pages: ReactTestRenderer[] = [];
+  const saved = new Map(
+    ["window", "document", "fetch", "EventSource", "requestAnimationFrame", "cancelAnimationFrame"].map((k) => [k, g[k]]),
+  );
+  t.after(async () => {
+    // An assertion that fails mid-test must not leave the page's 1 s tick running, or the run never ends.
+    for (const page of pages) await act(async () => page.unmount());
+    for (const [k, v] of saved) g[k] = v;
+  });
+  FakeSource.all = [];
+  const requests: string[] = [];
+  g.window = Object.assign(Object.create(globalThis), {
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    localStorage: { getItem: () => null, setItem() {} },
+  });
+  g.document = { documentElement: { dataset: {} } };
+  g.fetch = async (input: RequestInfo | URL) => {
+    requests.push(String(input));
+    return answer(String(input));
+  };
+  g.EventSource = FakeSource;
+  g.requestAnimationFrame = (fn: () => void) => setImmediate(fn) as unknown as number;
+  g.cancelAnimationFrame = (handle: number) => clearImmediate(handle as unknown as NodeJS.Immediate);
+  const mount = async () => {
+    let page!: ReactTestRenderer;
+    await act(async () => {
+      page = create(<DeployHubApp />);
+    });
+    pages.push(page);
+    await settle();
+    return page;
+  };
+  return { requests, mount };
+}
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve));
+  });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const text = (page: ReactTestRenderer) => JSON.stringify(page.toJSON());
+
+test("the mounted page shows the snapshot, then each stream frame's board, and re-reads pools on a new rev", async (t) => {
+  const { requests, mount } = rig(t, (url) => json(url.endsWith("/status") ? snapshot : poolAnswer));
+  const page = await mount();
+  assert.equal(FakeSource.all[0].url, "/api/modules/mobile-deploy-hub/stream");
+  assert.match(text(page), /"S26"/);
+  assert.match(text(page), /"emulators"/);
+  await act(async () => FakeSource.all[0].emit("open"));
+  assert.match(text(page), /"Live"/);
+
+  // Same rev, no pools read: only the frame's render request can put the new board on screen.
+  const gone = { ...live, hosts: { linux: {}, mac: {} }, registry: { rev: 7, resources: [live.registry.resources[1]] } };
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: gone }, "b-2"));
+  await settle();
+  assert.doesNotMatch(text(page), /"S26"/);
+  assert.equal(requests.length, 2);
+
+  // A new rev reads pools again.
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 3, status: { ...gone, registry: { ...gone.registry, rev: 8 } } }, "b-3"));
+  await settle();
+  assert.deepEqual(requests, [
+    "/api/modules/mobile-deploy-hub/status",
+    "/api/modules/mobile-deploy-hub/pools",
+    "/api/modules/mobile-deploy-hub/pools",
+  ]);
+  await act(async () => page.unmount());
+  assert.equal(FakeSource.all[0].closed, true);
+});
+
+test("a failed first read shows the problem in the placeholder and the status source as down", async (t) => {
+  const { mount } = rig(t, () => json({ code: "MDH_HUB_DOWN", detail: "connect ECONNREFUSED", status: 502 }, 502));
+  const page = await mount();
+  assert.match(text(page), /Hub unavailable: MDH_HUB_DOWN: connect ECONNREFUSED/);
+  const status = page.root.findAll(
+    (node) => node.type === "li" && String(node.props.title ?? "").startsWith("status is down"),
+  );
+  assert.equal(status.length, 1);
+});

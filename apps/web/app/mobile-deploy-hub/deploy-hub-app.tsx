@@ -77,6 +77,11 @@ export function DeployHubApp() {
   const model = board.current?.model() ?? emptyModel();
   const data = model.status;
   const freshness = boardFreshness({ model, stream: stream.status, now });
+  // Before any snapshot has landed the model's source says "loading"; a failed read must show as down in the strip too.
+  const statusSource: Source =
+    !data && load.status === "error"
+      ? { ...model.source, value: "stale", down: true, detail: load.error }
+      : model.source;
   return (
     <div className="hub-root" data-theme={theme}>
       <HubShell current="mobile-deploy-hub">
@@ -84,7 +89,7 @@ export function DeployHubApp() {
         <div className="hub-header-end">
           <SourceStrip
             sources={[
-              model.source,
+              statusSource,
               poolSource,
               {
                 name: "stream",

@@ -108,3 +108,24 @@ test("Live board renders claimants with their run, places, stale tickets, expiry
   assert.match(html, /ETA 1s–2s · stale ticket/);
   assert.match(html, /gone[\s\S]*orphan request/);
 });
+
+test("each Hold on a pooled Resource names the slot lock it holds", () => {
+  const now = Date.parse(checked);
+  const slot = (lock: string, holder: string) => ({ resource: "emu", lock, kind: "lease", holder });
+  const status = {
+    ...live,
+    hosts: { ...live.hosts, linux: { ...live.hosts.linux, locks: [slot("emu-1", "alice"), slot("emu-2", "bob")] } },
+  };
+  const model = fromSnapshot({ ...snapshot, status });
+  const html = renderToStaticMarkup(
+    <Board
+      board={buildBoard(model.status!, parsePools(poolAnswer), now)}
+      freshness={boardFreshness({ model, stream: "live", now })}
+      now={now}
+    />,
+  );
+  assert.match(html, /lease on emu-1 · alice/);
+  assert.match(html, /lease on emu-2 · bob/);
+  // A Hold on the Resource's own lock reads as before.
+  assert.doesNotMatch(html, /on adb/);
+});
