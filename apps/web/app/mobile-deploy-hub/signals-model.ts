@@ -14,6 +14,8 @@ export function buildStrip(status: HubStatus, now: number) {
   const away = signals.away.map(s => ({ ...s, name: name(s.resource), flagged: reached(s.flagAt, now), viewAgeS: age(s.viewAt, now) }));
   const retire = signals.retire.map(s => ({ ...s, name: name(s.resource), flagged: reached(s.suggestAt, now), viewAgeS: age(s.viewAt, now) }));
   const other = signals.other;
-  return { state: "ok" as const, counts: { starving: starving.length, pending: pending.length, away: away.length, retire: retire.length, other: other.reduce((n, group) => n + group.entries.length, 0) }, starving, pending, away, retire, other };
+  const counts = { starving: starving.filter(s => s.flagged).length, pending: pending.length, away: away.filter(s => s.flagged).length, retire: retire.filter(s => s.flagged).length, other: other.reduce((n, group) => n + group.entries.length, 0) };
+  const notDue = starving.length - counts.starving + away.length - counts.away + retire.length - counts.retire;
+  return { state: "ok" as const, counts, notDue, starving, pending, away, retire, other };
 }
 export type Strip = ReturnType<typeof buildStrip>;

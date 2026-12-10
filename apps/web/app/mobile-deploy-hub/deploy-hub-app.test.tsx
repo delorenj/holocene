@@ -83,14 +83,18 @@ test("the mounted page shows the snapshot, then each stream frame's board, and r
   assert.match(text(page), /"Live"/);
 
   // Same rev, no pools read: only the frame's render request can put the new board on screen.
-  const gone = { ...live, hosts: { linux: {}, mac: {} }, registry: { rev: 7, resources: [live.registry.resources[1]] } };
+  const gone = { ...live, hosts: { linux: {}, mac: {} }, registry: { rev: 7, resources: [live.registry.resources[1]] }, signals: { away: [{ resource: "frame-only-resource", flag_at: checked }] } };
   await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 2, status: gone }, "b-2"));
   await settle();
   assert.doesNotMatch(text(page), /"S26"/);
+  assert.match(text(page), /frame-only-resource/);
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 3, status: { ...gone, signals: {} } }, "b-3"));
+  await settle();
+  assert.doesNotMatch(text(page), /frame-only-resource/);
   assert.equal(requests.length, 2);
 
   // A new rev reads pools again.
-  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 3, status: { ...gone, registry: { ...gone.registry, rev: 8 } } }, "b-3"));
+  await act(async () => FakeSource.all[0].emit("status", { type: "status", seq: 4, status: { ...gone, registry: { ...gone.registry, rev: 8 } } }, "b-4"));
   await settle();
   assert.deepEqual(requests, [
     "/api/modules/mobile-deploy-hub/status",

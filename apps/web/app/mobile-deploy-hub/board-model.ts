@@ -65,7 +65,7 @@ export type Signals = { starving: StarvingSignal[]; pending: PendingSignal[]; aw
 
 function parseSignals(raw: unknown): Signals | null {
   if (!isObj(raw)) return null;
-  const list = (value: unknown) => Array.isArray(value) ? value.map(obj) : [];
+  const list = rows;
   const hold = (h: Obj): BlockingHold => ({ role: str(h.role), place: num(h.place), kind: str(h.kind), holder: str(h.holder), leaseId: str(h.lease_id), why: str(h.why), since: str(h.since), until: str(h.until) });
   return {
     starving: list(raw.starving).map(r => { const c = obj(r.claimant); return { host: str(r.host), resource: str(r.resource), pool: str(r.pool), lock: str(r.lock), leaseId: str(r.lease_id), request: str(r.request), claimant: { kind: str(c.kind), holder: str(c.holder), repo: str(c.repo), run: str(c.run) }, since: str(r.since), starvingAt: str(r.starving_at) }; }),
