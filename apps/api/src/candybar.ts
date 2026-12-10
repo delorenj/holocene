@@ -1,9 +1,11 @@
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { streamHeaders } from "./event-stream.js";
 import { fetchRegistry, lookupProject } from "./project-identity.js";
 import { parseDefinitionBody, parseRunnerRead } from "./candybar-definition.js";
 import { swr } from "./swr.js";
+import { createSseRelay, describeError, PING_FRAME, STREAM_PING_MS } from "./sse-relay.js";
+export { withPings } from "./sse-relay.js";
 
 // Projection of Candybar, the host's single clock for recurring work (HOLOC-24: Definitions and Schedule), plus the
 // row actions and HOLOC-79 definition adapter. Browser writes stay on the narrow Holocene proxies; Candybar owns execution.
@@ -160,15 +162,6 @@ export type CandybarPayload = {
 
 type Fetch = typeof fetch;
 type Raw = { ok: true; body: unknown } | { ok: false; error: string };
-
-function describeError(err: unknown, timeoutMs: number): string {
-  if (err instanceof Error) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") return `timed out after ${timeoutMs}ms`;
-    const cause = (err as { cause?: { code?: string } }).cause;
-    return cause?.code ? `${err.message} (${cause.code})` : err.message;
-  }
-  return String(err);
-}
 
 async function getJson(fetchImpl: Fetch, baseUrl: string, path: string, timeoutMs = SOURCE_TIMEOUT_MS): Promise<Raw> {
   try {
@@ -882,53 +875,6 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
 const DAY_WINDOW_MAX_MS = 26 * 3_600_000;
 // Each /schedule read stays far under Candybar's 20,000-row refusal (a 5 h slice is ~2,400 rows today).
 const DAY_SLICE_MS = 5 * 3_600_000;
-const STREAM_CONNECT_TIMEOUT_MS = 10_000;
-// Candybar's own keepalive is once a minute, but the Next.js rewrite drops a proxied response after 30 s without
-// bytes, silently: the browser sees neither an error nor an end. A ping every 15 s keeps the path open and gives the
-// page something to watch.
-const STREAM_PING_MS = 15_000;
-const PING_FRAME = "event: ping\ndata: {}\n\n";
-
-/**
- * Candybar's SSE frames, unchanged and whole, with a `ping` event between frames whenever the line has been quiet
- * for `intervalMs`. A ping carries no id, so it never moves the browser's Last-Event-ID.
- */
-export function withPings(source: Readable, intervalMs = STREAM_PING_MS): PassThrough {
-  const out = new PassThrough();
-  let partial = "";
-  let quietSince = Date.now();
-  source.setEncoding("utf8");
-  source.on("data", (chunk: string) => {
-    partial += chunk;
-    const end = partial.lastIndexOf("\n\n");
-    if (end < 0) return;
-    out.write(partial.slice(0, end + 2));
-    partial = partial.slice(end + 2);
-    quietSince = Date.now();
-  });
-  const timer = setInterval(() => {
-    // Only between frames: a ping inside a half-received frame would corrupt it.
-    if (partial || Date.now() - quietSince < intervalMs) return;
-    out.write(PING_FRAME);
-    quietSince = Date.now();
-  }, Math.max(10, Math.floor(intervalMs / 3)));
-  const stop = () => clearInterval(timer);
-  source.on("end", () => {
-    stop();
-    out.end(partial);
-  });
-  // An aborted upstream (viewer gone, shutdown) ends with an AbortError; the viewer then reconnects on its own.
-  source.on("error", () => {
-    stop();
-    out.end();
-  });
-  out.on("close", () => {
-    stop();
-    source.destroy();
-  });
-  return out;
-}
-
 /** `timezone` is the candybar's own zone (from the definitions; absent when they could not be read): a rest-of-day
  *  skip covers one date in it, which the view names before it asks. */
 export type ScheduleCandybar = { id: string; name: string; schedule: string; noise: boolean; timezone?: string };
@@ -1436,46 +1382,13 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
   // Candybar's SSE, frame for frame: its ids (<boot>-<seq>), `retry`, keepalives and id-only out-of-window frames all
   // reach the browser unchanged (plus id-less pings), so EventSource resume works end to end. One upstream
   // connection per viewer.
-  const open = new Set<AbortController>();
-  app.addHook("preClose", async () => {
-    for (const ctl of open) ctl.abort();
+  const relay = createSseRelay(app, {
+    fetchImpl, upstreamKeepaliveMs: 60_000, pingFromKeepalive: false, pingMs,
+    renderError: (reason) => ({ status: 502, body: { error: `${baseUrl}: ${reason}` } })
   });
   app.get("/api/modules/candybar/schedule/stream", async (request, reply) => {
-    const query = request.query as Record<string, unknown>;
-    const window = parseWindow(query);
+    const window = parseWindow(request.query as Record<string, unknown>);
     if ("error" in window) return reply.status(400).send({ error: window.error });
-    const header = request.headers["last-event-id"];
-    // EventSource sends Last-Event-ID on its own retries; `after` carries it when the page reconnects by hand.
-    const lastEventId = typeof header === "string" && header ? header : typeof query.after === "string" ? query.after : "";
-    const ctl = new AbortController();
-    open.add(ctl);
-    reply.raw.on("close", () => {
-      ctl.abort();
-      open.delete(ctl);
-    });
-    const connect = setTimeout(() => ctl.abort(), STREAM_CONNECT_TIMEOUT_MS);
-    let upstream: Response;
-    try {
-      upstream = await fetchImpl(`${baseUrl}/schedule/stream?${new URLSearchParams(window)}`, {
-        method: "GET",
-        headers: { accept: "text/event-stream", ...(/^[\w-]{1,64}$/.test(lastEventId) ? { "last-event-id": lastEventId } : {}) },
-        signal: ctl.signal
-      });
-    } catch (err) {
-      open.delete(ctl);
-      return reply.status(502).send({ error: `${baseUrl}: ${describeError(err, STREAM_CONNECT_TIMEOUT_MS)}` });
-    } finally {
-      clearTimeout(connect);
-    }
-    if (!upstream.ok || !upstream.body) {
-      // Read Candybar's reason before aborting: an aborted signal fails the body read too.
-      const text = (await upstream.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 120);
-      ctl.abort();
-      open.delete(ctl);
-      return reply.status(502).send({ error: `${baseUrl}: HTTP ${upstream.status}${text ? `: ${text}` : ""}` });
-    }
-    streamHeaders(reply);
-    reply.header("Content-Type", "text/event-stream; charset=utf-8");
-    return reply.send(withPings(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), pingMs));
+    return relay(request, reply, `${baseUrl}/schedule/stream?${new URLSearchParams(window)}`);
   });
 }
