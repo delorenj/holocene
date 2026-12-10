@@ -9,6 +9,16 @@ export const SOURCE_MAX_SECONDS = 60;
 export const DEFAULT_OWN_HOLDERS: Record<string, string[]> = {
   "jaradd@gmail.com": ["delorenj@big-chungus", "delorenj@mommymac.local"]
 };
+export function ownHoldersFor(user: unknown, map: Record<string, string[]>): string[] {
+  if (typeof user !== "string" || !user.trim()) return [];
+  return [...new Set([user, ...(Object.hasOwn(map, user) ? map[user] : [])])];
+}
+function validateOwnHolders(value: unknown): asserts value is Record<string, string[]> {
+  if (!isRecord(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+      !Object.values(value).every((holders) => Array.isArray(holders) && Array.from(holders).every((holder) => typeof holder === "string" && holder.length > 0))) {
+    throw new TypeError("ownHolders must be a plain object of arrays of non-empty strings");
+  }
+}
 export function windowRange(windowDays: number, nowMs: number): { from: string; to: string } {
   const to = Math.floor(nowMs / 60_000) * 60_000;
   return { from: new Date(to - windowDays * 86_400_000).toISOString(), to: new Date(to).toISOString() };
@@ -185,8 +195,8 @@ type Options = { fetchImpl?: typeof import("undici").fetch; baseUrl?: string; pi
 export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Options = {}) {
   const baseUrl = (opts.baseUrl ?? process.env.MOBILE_DEPLOY_HUB_API_URL ?? "http://127.0.0.1:8794").replace(/\/+$/, "");
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const ownHolders = opts.ownHolders ?? DEFAULT_OWN_HOLDERS;
-  void ownHolders;
+  const ownHolders = opts.ownHolders === undefined ? DEFAULT_OWN_HOLDERS : opts.ownHolders;
+  validateOwnHolders(ownHolders);
   const cache = new Map<string, { value: unknown; predates: string[]; at: number }>();
   async function read(path: string, timeout: number): Promise<{ status: number; body: Obj }> {
     const response = await fetchImpl(`${baseUrl}${path}`, { signal: AbortSignal.timeout(timeout) });
@@ -243,6 +253,12 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       }
     });
   }
+  app.get("/api/modules/mobile-deploy-hub/identity", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const user = request.headers["x-forwarded-user"];
+    const own = ownHoldersFor(user, ownHolders);
+    return { holder: own.length ? user : null, own };
+  });
   for (const row of READS) {
     app.get(`/api/modules/mobile-deploy-hub/${row.path}`, async (request, reply) => {
       reply.header("Cache-Control", "no-store");

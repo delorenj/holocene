@@ -3,7 +3,7 @@ import { test, mock } from "node:test";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
-import { registerMobileDeployHubRoutes, windowRange, READ_TIMEOUT_MS, TIMEOUT_MS } from "./mobile-deploy-hub.js";
+import { registerMobileDeployHubRoutes, ownHoldersFor, DEFAULT_OWN_HOLDERS, windowRange, READ_TIMEOUT_MS, TIMEOUT_MS } from "./mobile-deploy-hub.js";
 
 const prefix = "/api/modules/mobile-deploy-hub/";
 type Fetch = typeof import("undici").fetch;
@@ -14,6 +14,78 @@ function setup(fetchImpl: Fetch, baseUrl = "http://hub.test/") {
   return app;
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+test("identity describes the signed-in holder and configured own holders without contacting the hub", async () => {
+  let calls = 0;
+  const fetchImpl = fake(async () => { calls++; throw new Error("unexpected hub call"); });
+  const app = setup(fetchImpl);
+  const injected = Fastify();
+  registerMobileDeployHubRoutes(injected, { fetchImpl, baseUrl: "http://hub.test", ownHolders: { x: ["y"], a: ["a", "b", "b"], "user@example": ["other"] } });
+  try {
+    const check = async (instance: typeof app, user: string | undefined, holder: string | null, own: string[]) => {
+      const res = await instance.inject({ url: prefix + "identity", headers: user === undefined ? {} : { "x-forwarded-user": user } });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.headers["cache-control"], "no-store");
+      assert.deepEqual(res.json(), { holder, own });
+    };
+    await check(app, "jaradd@gmail.com", "jaradd@gmail.com", ["jaradd@gmail.com", "delorenj@big-chungus", "delorenj@mommymac.local"]);
+    await check(app, "ops@delo.sh", "ops@delo.sh", ["ops@delo.sh"]);
+    await check(app, undefined, null, []);
+    await check(app, "  ", null, []);
+    await check(injected, "User@Example", "User@Example", ["User@Example"]);
+    await check(injected, "constructor", "constructor", ["constructor"]);
+    await check(injected, "__proto__", "__proto__", ["__proto__"]);
+    await check(injected, "a", "a", ["a", "b"]);
+    await check(injected, "x", "x", ["x", "y"]);
+    await check(injected, "jaradd@gmail.com", "jaradd@gmail.com", ["jaradd@gmail.com"]);
+    await check(injected, " x ", " x ", [" x "]);
+    assert.deepEqual(ownHoldersFor(null, DEFAULT_OWN_HOLDERS), []);
+    assert.deepEqual(ownHoldersFor(4, DEFAULT_OWN_HOLDERS), []);
+    assert.equal(calls, 0);
+  } finally { await app.close(); await injected.close(); }
+});
+
+test("registration rejects malformed ownHolders", async () => {
+  for (const ownHolders of [null, [], { a: "b" }, { a: [""] }, { a: [1] }, { a: new Array(1) }, new Date(), Object.create({ a: ["b"] })]) {
+    const app = Fastify();
+    try {
+      assert.throws(() => registerMobileDeployHubRoutes(app, { ownHolders: ownHolders as any }), { name: "TypeError", message: /ownHolders/ });
+    } finally { await app.close(); }
+  }
+  const app = Fastify();
+  try { registerMobileDeployHubRoutes(app, { ownHolders: Object.assign(Object.create(null), { a: ["b"] }) }); } finally { await app.close(); }
+});
+
+test("ownership config never changes write actors or authorizes releases", async () => {
+  const sent: any[] = [];
+  const app = Fastify();
+  registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", ownHolders: { "jaradd@gmail.com": ["delorenj@big-chungus"] }, fetchImpl: fake(async (_url, init) => {
+    if (!init.method) return json({ contract: 1 });
+    sent.push(JSON.parse(init.body)); return json({ ok: true });
+  }) });
+  try {
+    const release = await app.inject({ method: "POST", url: prefix + "leases/l-1/release", headers: { "x-forwarded-user": "ops@delo.sh" }, payload: { resource: "s24" } });
+    assert.equal(release.statusCode, 200);
+    assert.deepEqual(sent[0], { resource: "s24", actor: { holder: "ops@delo.sh", via: "control-surface" } });
+    const take = await app.inject({ method: "POST", url: prefix + "leases", headers: { "x-forwarded-user": "jaradd@gmail.com" }, payload: { id: "l-0123456789ab", resource: "s24", why: "test" } });
+    assert.equal(take.statusCode, 200);
+    assert.equal(sent[1].holder, "jaradd@gmail.com");
+    assert.deepEqual(sent[1].actor, { holder: "jaradd@gmail.com", via: "control-surface" });
+    const verbatim = await app.inject({ method: "POST", url: prefix + "leases/l-1/release", headers: { "x-forwarded-user": " User@Example " }, payload: { resource: "s24" } });
+    assert.equal(verbatim.statusCode, 200);
+    assert.equal(sent[2].actor.holder, " User@Example ");
+  } finally { await app.close(); }
+});
+
+test("lease and status reads preserve holders without mapping", async () => {
+  const holder = "delorenj@big-chungus";
+  const status = { contract: 1, format: 1, checked_at: "now", hosts: { linux: { locks: [{ holder }] } }, registry: {} };
+  const app = setup(fake(async (url) => json(new URL(url).pathname === "/status" ? status : { lease_id: "l-1", holder })));
+  try {
+    assert.deepEqual((await app.inject(prefix + "status")).json().status, status);
+    assert.equal((await app.inject(prefix + "leases/l-1")).json().lease.holder, holder);
+  } finally { await app.close(); }
+});
 
 test("write routes build only their allowlisted fields and use their timeout class", async () => {
   const seen: { url: string; init: any; body: any }[] = [];
@@ -145,7 +217,7 @@ test("route set and all mirrored bodies", async () => {
     return json({ ...(bodies[key] as object), extra: 7 });
   }) });
   try {
-    assert.deepEqual(routes.sort(), ["health", "status", "stream", "discovery", "resources", "pools", "capacity", "utilisation", "history", "leases/:id"].map((s) => prefix + s).sort());
+    assert.deepEqual(routes.sort(), ["identity", "health", "status", "stream", "discovery", "resources", "pools", "capacity", "utilisation", "history", "leases/:id"].map((s) => prefix + s).sort());
     for (const [route, key] of [["health", "health"], ["status", "status"], ["discovery", "discovery"], ["resources", "resources"], ["pools", "pools"], ["capacity?window=7", "capacity"], ["utilisation?window=1", "utilisation"], ["history", "history"], ["leases/l-0123456789ab", "lease"]]) {
       const res = await app.inject(prefix + route);
       assert.equal(res.statusCode, 200);
