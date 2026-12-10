@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
@@ -22,7 +22,9 @@ test("route set and all mirrored bodies", async () => {
   app.addHook("onRoute", (route) => { if (route.method === "GET") routes.push(route.url); });
   registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test/", fetchImpl: fake(async (url) => {
     seen.push(url);
-    return json(url.endsWith("/status") ? { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, extra: 7 } : { extra: 7 });
+    const key = new URL(url).pathname.split("/")[1];
+    const bodies: Record<string, unknown> = { health: { contract: 1 }, status: { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, extra: 7 }, discovery: { devices: [] }, resources: { resources: [] }, pools: { pools: [] }, capacity: { targets: [] }, utilisation: { resources: [] }, history: { events: [] }, leases: { lease_id: "l-0123456789ab" } };
+    return json({ ...(bodies[key] as object), extra: 7 });
   }) });
   try {
     assert.deepEqual(routes.sort(), ["health", "status", "stream", "discovery", "resources", "pools", "capacity", "utilisation", "history", "leases/:id"].map((s) => prefix + s).sort());
@@ -30,8 +32,9 @@ test("route set and all mirrored bodies", async () => {
       const res = await app.inject(prefix + route);
       assert.equal(res.statusCode, 200);
       assert.equal(res.headers["cache-control"], "no-store");
-      assert.deepEqual(res.json().source, { name: `mobile-deploy-hub/${key}`, value: "live", ageSeconds: 0, down: false });
-      assert.equal(res.json()[key].extra, 7);
+      assert.deepEqual(res.json().source, { name: `mobile-deploy-hub/${key}`, value: "live", ageSeconds: 0, maxSeconds: 60, down: false });
+      assert.equal(res.json()[key].extra, key === "status" ? 7 : undefined);
+      if (key !== "status") assert.deepEqual(res.json().predates, []);
       if (key === "status") assert.deepEqual(res.json().status, { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, extra: 7 });
     }
     assert.deepEqual(seen.map((url) => new URL(url).pathname), ["/health", "/status", "/discovery", "/resources", "/pools", "/capacity", "/utilisation", "/history", "/leases/l-0123456789ab"]);
@@ -109,6 +112,99 @@ test("registration resolves environment once and defaults without network", asyn
     assert.deepEqual(urls, ["http://127.0.0.1:8794/health", "http://a.test/health"]);
     assert.deepEqual(READ_TIMEOUT_MS, { read: 4000, history: 10000 });
   } finally { if (previous === undefined) delete process.env.MOBILE_DEPLOY_HUB_API_URL; else process.env.MOBILE_DEPLOY_HUB_API_URL = previous; }
+});
+
+test("projection, required rows and optional reachability", async () => {
+  const docs: Record<string, unknown> = {
+    health: { contract: 1, ok: true, ports: { hub_api: 8794, other: 1 }, extra: 1 },
+    discovery: { devices: [{ id: "d", model: 5, extra: 1 }, { state: "device" }] },
+    resources: { resources: [{ id: "r", identity: { serial: "x", nested: {}, count: 3 }, capabilities: { ok: true, nested: [] }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }, {}] },
+    pools: { pools: [{ name: "p", members: ["r", 4], extra: 1 }, {}] },
+    capacity: { targets: [{ target: { kind: "pool", id: "p", extra: 1 }, measured: { wait_mean_ms: "bad", extra: 1 }, extra: 1 }, { target: { id: "missing" } }] },
+    utilisation: { resources: [{ id: "r", ms: { held: 4, other: 8 } }, {}], slots: [{ slot: "s", extra: 1 }, {}] },
+    history: { events: [{ id: "e", event: { type: "timeout", unknown: { nested: 1 } }, extra: 1 }, {}] },
+    leases: { lease_id: "l-1", env: { A: "x", B: null, C: {} }, emulator: null, extra: 1 }
+  };
+  const app = setup(fake(async (url) => json(docs[new URL(url).pathname.split("/")[1]])));
+  try {
+    const get = async (path: string) => (await app.inject(prefix + path)).json();
+    assert.deepEqual((await get("health")).health, { contract: 1, ok: true, ports: { hub_api: 8794 } });
+    assert.deepEqual((await get("discovery")).discovery.devices, [{ id: "d", model: null }]);
+    const resources = await get("resources");
+    assert.deepEqual(resources.predates, ["reachability.since"]);
+    assert.deepEqual(resources.resources.resources, [{ id: "r", identity: { serial: "x", count: 3 }, capabilities: { ok: true }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }]);
+    assert.deepEqual((await get("pools")).pools.pools, [{ name: "p", members: ["r"] }]);
+    assert.deepEqual((await get("capacity?window=7")).capacity.targets, [{ target: { kind: "pool", id: "p" }, measured: { wait_mean_ms: null } }]);
+    assert.deepEqual((await get("utilisation?window=1")).utilisation, { resources: [{ id: "r", ms: { held: 4 } }], slots: [{ slot: "s" }] });
+    assert.deepEqual((await get("history")).history.events, [{ id: "e", event: { type: "timeout", unknown: { nested: 1 } } }]);
+    assert.deepEqual((await get("leases/l-1")).lease, { lease_id: "l-1", env: { A: "x", B: null }, emulator: null });
+  } finally { await app.close(); }
+});
+
+test("last good ages, isolates inputs, and handles hub failures", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 0 });
+  let mode = "ok";
+  const app = setup(fake(async (url) => {
+    const path = new URL(url).pathname;
+    if (mode === "down") throw new Error("connection refused");
+    if (mode === "bad") return json({ targets: 3 });
+    if (mode === "server") return json({ code: "HUB_API_RESTARTING", status: 503 }, 503);
+    if (mode === "missing") return json({ code: "HUB_LEASE_NOT_FOUND", status: 404 }, 404);
+    return json(path === "/capacity" ? { targets: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : { contract: 1 });
+  }));
+  try {
+    await app.inject(prefix + "health");
+    await app.inject(prefix + "capacity?window=7");
+    await app.inject(prefix + "leases/l-1");
+    mock.timers.tick(30_000);
+    mode = "down";
+    const health = (await app.inject(prefix + "health")).json();
+    assert.equal(health.source.value, "stale"); assert.equal(health.source.ageSeconds, 30); assert.equal(health.source.down, true);
+    assert.equal((await app.inject(prefix + "capacity?window=7")).json().source.value, "stale");
+    assert.equal((await app.inject(prefix + "capacity?window=14")).statusCode, 502);
+    mode = "bad"; assert.equal((await app.inject(prefix + "capacity?window=7")).json().source.value, "stale");
+    mode = "server"; assert.match((await app.inject(prefix + "health")).json().source.detail, /HUB_API_RESTARTING/);
+    mode = "missing"; assert.equal((await app.inject(prefix + "leases/l-1")).statusCode, 404);
+    mode = "down"; assert.equal((await app.inject(prefix + "leases/l-1")).statusCode, 502);
+  } finally { await app.close(); mock.timers.reset(); }
+});
+
+test("last-good cache evicts the oldest of 100 keys", async () => {
+  let unavailable = false;
+  const app = setup(fake(async (url) => {
+    if (unavailable) throw new Error("down");
+    return json({ lease_id: new URL(url).pathname.split("/").pop() });
+  }));
+  try {
+    for (let i = 0; i < 101; i++) assert.equal((await app.inject(prefix + `leases/l-${i}`)).statusCode, 200);
+    unavailable = true;
+    assert.equal((await app.inject(prefix + "leases/l-0")).statusCode, 502);
+    assert.equal((await app.inject(prefix + "leases/l-1")).json().source.value, "stale");
+  } finally { await app.close(); }
+});
+
+test("contract, absent routes, write gate, and Mac status", async () => {
+  let body: unknown = { contract: 1 };
+  let status = 200;
+  let calls = 0;
+  const app = Fastify();
+  const { writeGate } = registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async () => { calls++; if (status === 0) throw new Error("down"); return json(body, status); }) });
+  try {
+    assert.equal(await writeGate(), undefined); assert.equal(calls, 1);
+    await app.inject(prefix + "health");
+    body = { contract: 2 }; const invalid = await app.inject(prefix + "health");
+    assert.equal(invalid.statusCode, 502); assert.equal(invalid.json().detail, "hub serves contract 2; this module reads contract 1");
+    assert.equal((await writeGate())?.reason, "unsupported-contract");
+    body = {}; assert.equal((await writeGate())?.reason, "bad-document");
+    status = 0; assert.equal((await writeGate())?.code, "MDH_HUB_DOWN");
+    assert.equal((await app.inject(prefix + "health")).statusCode, 502);
+    status = 404; body = { code: "HUB_NO_ROUTE" };
+    const absent = (await app.inject(prefix + "capacity?window=7")).json();
+    assert.deepEqual(absent.predates, ["route"]); assert.equal(absent.capacity, null); assert.equal(absent.source.detail, "hub predates /capacity");
+    status = 200; body = { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, stale: { mac: { since: "old", unreachable: { reason: "timeout" } } } };
+    const mac = (await app.inject(prefix + "status")).json();
+    assert.deepEqual(mac.status, body); assert.equal(mac.source.down, false); assert.equal(mac.source.value, "live");
+  } finally { await app.close(); }
 });
 
 test("stream forwards frames, translates keepalive and forwards resume id", async () => {
