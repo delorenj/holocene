@@ -62,7 +62,7 @@ export function withPings(source: Readable, intervalMs = STREAM_PING_MS, frameOp
       const eventFields = [...frame.matchAll(/^event(?::([^\n]*))?\r?$/gm)];
       const event = eventFields.at(-1)?.[1]?.replace(/\r$/, "").replace(/^ /, "") ?? "";
       if (event === "reset") {
-        try { frameOpts.onReset?.(frame); } catch { /* A side effect cannot break the stream. */ }
+        try { void Promise.resolve(frameOpts.onReset?.(frame)).catch(() => {}); } catch { /* A side effect cannot break the stream. */ }
       }
     }
   });

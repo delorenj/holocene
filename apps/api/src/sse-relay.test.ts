@@ -30,6 +30,18 @@ test("hub translates keepalives and preserves frames, reset hooks, and relay-own
   await app.close();
 });
 
+test("a rejecting async reset hook cannot interrupt frames or escape as an unhandled rejection", async () => {
+  const frames = "event: reset\ndata: first\n\ndata: second\n\n";
+  let calls = 0;
+  const app = setup(async () => new Response(frames), { onReset: async () => { calls++; throw new Error("ignored"); } });
+  try {
+    const res = await app.inject("/stream");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(res.body, frames);
+    assert.equal(calls, 1);
+  } finally { await app.close(); }
+});
+
 test("reset hook follows the last SSE event field exactly", async () => {
   const frames = [
     "event: reset\nevent: update\n\n",
@@ -51,6 +63,33 @@ test("Candybar mode leaves keepalive comments intact", async () => {
   const app = setup(async () => new Response(": keepalive\n\n"), { pingFromKeepalive: false });
   assert.equal((await app.inject("/stream")).body, ": keepalive\n\n");
   await app.close();
+});
+
+test("Candybar schedule route emits id-less pings at default and injected intervals", async () => {
+  for (const [pingMs, atDeadline] of [[undefined, false], [undefined, true], [30, false], [30, true]] as const) {
+    mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let pulled = false;
+    const fetchImpl = (async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) { controller = c; }, pull() { pulled = true; }
+    }))) as typeof fetch;
+    const app = Fastify();
+    registerCandybarRoutes(app, { fetchImpl, baseUrl: "http://candybar.test", ...(pingMs === undefined ? {} : { pingMs }) });
+    try {
+      const pending = app.inject("/api/modules/candybar/schedule/stream?from=2026-11-03T00%3A00%3A00Z&to=2026-11-04T00%3A00%3A00Z");
+      for (let i = 0; i < 100 && !pulled; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.ok(pulled);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const interval = pingMs ?? 15_000;
+      for (let i = 0; i < (atDeadline ? 3 : 2); i++) {
+        mock.timers.tick(interval / 3);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      controller!.close();
+      const res = await pending;
+      assert.equal(res.body, atDeadline ? PING_FRAME : "");
+    } finally { mock.timers.reset(); await app.close(); }
+  }
 });
 
 test("resume prefers the header and rejects invalid IDs rather than falling back", async () => {
