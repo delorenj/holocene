@@ -1,0 +1,8 @@
+.mdh-heading { margin-bottom: 2rem; }
+.mdh-host { margin: 1rem 0; padding: 1.25rem; }
+.mdh-host header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem; border-bottom: 1px solid var(--line); }
+.mdh-row { border-bottom: 1px solid var(--line); padding: 1rem 0; }
+.mdh-row:last-child { border-bottom: 0; }
+.mdh-row h3, .mdh-row h4, .mdh-row p { margin: .35rem 0; }
+.mdh-row h4 { color: var(--ink-2); }
+.mdh-row ul { padding-left: 1.25rem; }

@@ -1,0 +1,10 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { applyFrame, boardFreshness, buildBoard, eventKey, fromSnapshot, hostView, needsPoolsRead, parsePools, parseStatus, resetFrame } from "./board-model";
+import { asleep, checked, down, live, older, poolAnswer, snapshot, unreachable } from "./fixtures";
+const now = Date.parse(checked);
+function parsed(doc: unknown) { const result = parseStatus(doc); assert.ok(result.ok); return result.status; }
+test("one decoder validates required fields and tolerates old hubs", () => { assert.equal(parseStatus({ ...live, registry: undefined }).ok, false); assert.equal(parsed(older).signals, null); assert.equal(parsed({ ...live, hosts: { linux: {} } }).hosts.linux.waiters.length, 0); });
+test("absolute frames recover a down snapshot and reset validates", () => { const model = fromSnapshot(down); assert.equal(boardFreshness({ model, stream: "live", now }).state, "down"); assert.equal(applyFrame(model, "status", { status: { ...live, registry: { ...live.registry, rev: 8 } } }), "ok"); assert.equal(model.status?.registry.rev, 8); assert.equal(boardFreshness({ model, stream: "live", now }).writable, true); assert.equal(boardFreshness({ model, stream: "reconnecting", now }).writable, false); assert.equal(resetFrame(model, { status: {} }), "refetch"); assert.equal(eventKey("event", { event_id: "one" }), "one"); assert.equal(needsPoolsRead(8, 7), true); assert.equal(needsPoolsRead(8, 8), false); });
+test("host view preserves age and reachability separately", () => { assert.deepEqual(hostView("mac", parsed(asleep), now), { kind: "old", sinceAgeS: 10800, approximate: false }); assert.equal(hostView("mac", parsed(unreachable), now).kind, "unreachable"); assert.equal(hostView("mac", parsed(live), now + 61000).kind, "old"); });
+test("board carries holds, queue and pool request without duplication", () => { const board = buildBoard(parsed(snapshot.status), parsePools(poolAnswer), now); const linux = board[0]; assert.equal(linux.resources[0].holds.length, 2); assert.equal(linux.resources[0].queue[0].position, 1); assert.equal(linux.pools[0].queue.length, 1); });

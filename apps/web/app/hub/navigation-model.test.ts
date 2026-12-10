@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { currentGroup, nativeModifiedClick, NAV_GROUPS, PRODUCT_LINKS, PROJECT_LINKS, projectsAncestor, productStage } from "./navigation-model";
 test("shared hierarchy retains old routes with one Projects parent and exact child wording", () => {
   const links = [...PRODUCT_LINKS, ...PROJECT_LINKS, ...NAV_GROUPS.flatMap((g) => g.items)];
-  for (const href of ["/products", "/products?stage=launch", "/products?stage=polish", "/products?stage=live", "/live", "/?view=agents", "/?view=projects", "/genesis", "/voice", "/wax", "/transcripts", "/artifacts", "/mobile", "/candybar", "/settings", "/mini", "/hooks", "/legacy"]) assert.ok(links.some((l) => l.href === href), href);
+  for (const href of ["/products", "/products?stage=launch", "/products?stage=polish", "/products?stage=live", "/live", "/?view=agents", "/?view=projects", "/genesis", "/voice", "/wax", "/transcripts", "/artifacts", "/mobile", "/mobile-deploy-hub", "/candybar", "/settings", "/mini", "/hooks", "/legacy"]) assert.ok(links.some((l) => l.href === href), href);
   assert.deepEqual(PROJECT_LINKS.map((x) => x.label), ["Live products", "Launch mode products", "Polish mode products", "All projects"]);
   assert.equal(links.filter((x) => x.label === "Projects").length, 0);
   assert.equal(PRODUCT_LINKS[0].label, "Products");
