@@ -26,7 +26,7 @@ test("write routes build only their allowlisted fields and use their timeout cla
   }) });
   const actor = { holder: "User@Example", via: "control-surface" };
   const cases: [string, object, object][] = [
-    ["leases", { id: "l-0123456789ab", resource: "s24", why: "qa", host: "mac", holder: "evil", wait_ms: 1, require_reachable: true }, { id: "l-0123456789ab", resource: "s24", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
+    ["leases", { id: "l-0123456789ab", resource: "s24", why: "qa", host: "mac", holder: "evil", wait_ms: 1, require_reachable: true, junk: 1 }, { id: "l-0123456789ab", resource: "s24", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
     ["leases/l-1/extend", { resource: "phone", for_ms: 1, override: { why: "", actor: "evil" } }, { resource: "phone", for_ms: 1, override: { why: "" }, actor }],
     ["leases/l-1/release", { resource: "phone", host: "mac" }, { resource: "phone", actor }],
     ["leases/l-1/force-release", { resource: "phone", why: "" }, { resource: "phone", why: "", actor }],
@@ -44,13 +44,37 @@ test("write routes build only their allowlisted fields and use their timeout cla
     mock.method(AbortSignal, "timeout", (ms: number) => { deadlines.push(ms); return new AbortController().signal; });
     for (const [path, payload, expected] of cases) {
       const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": actor.holder }, payload });
-      assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store");
+      assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store"); assert.deepEqual(res.json(), { ok: true });
       const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.ok(sent.init.signal instanceof AbortSignal); assert.deepEqual(sent.body, expected);
       const expectedTimeout = path === "leases/emulator-2/force-release" ? TIMEOUT_MS.slotForceRelease : (payload as any).id?.startsWith("e-") ? TIMEOUT_MS.emulatorTake : TIMEOUT_MS.write;
       assert.equal(deadlines.at(-1), expectedTimeout);
     }
     assert.equal((await app.inject({ method: "POST", url: prefix + "agent/push", payload: {} })).statusCode, 404);
   } finally { mock.restoreAll(); await app.close(); }
+});
+
+test("an empty why is forwarded and the hub's own refusal reaches the caller unchanged", async () => {
+  const sent: any[] = [];
+  const refusals: Record<string, object> = {
+    "leases/l-1/force-release": { code: "HUB_USAGE", reason: "no-why", exit: 2, detail: "force-release needs a why" },
+    "reservations/owner--app--123/force-release": { code: "HUB_USAGE", reason: "no-why", exit: 2, detail: "force-release needs a why" },
+    "leases/l-1/extend": { code: "HUB_USAGE", reason: "bad-override", exit: 2, detail: "an override needs a why" }
+  };
+  const app = setup(fake(async (url, init) => {
+    if (!init.method) return json({ contract: 1 });
+    sent.push(JSON.parse(init.body));
+    return json(refusals[new URL(url).pathname.slice(1)], 400);
+  }));
+  try {
+    for (const [path, payload] of [["leases/l-1/force-release", { resource: "s24", why: "" }], ["reservations/owner--app--123/force-release", { name: "adb", why: "" }], ["leases/l-1/extend", { resource: "s24", for_ms: 60000, override: { why: "" } }]] as const) {
+      const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "a" }, payload });
+      assert.equal(res.statusCode, 400, path);
+      assert.match(String(res.headers["content-type"]), /^application\/problem\+json/);
+      assert.deepEqual(res.json(), refusals[path]);
+      const body = sent.at(-1);
+      assert.equal(path.endsWith("extend") ? body.override.why : body.why, "");
+    }
+  } finally { await app.close(); }
 });
 
 test("write identity and validation refuse before the gate", async () => {
