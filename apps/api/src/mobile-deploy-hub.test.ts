@@ -3,7 +3,7 @@ import { test, mock } from "node:test";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
-import { registerMobileDeployHubRoutes, windowRange, READ_TIMEOUT_MS } from "./mobile-deploy-hub.js";
+import { registerMobileDeployHubRoutes, windowRange, READ_TIMEOUT_MS, TIMEOUT_MS } from "./mobile-deploy-hub.js";
 
 const prefix = "/api/modules/mobile-deploy-hub/";
 type Fetch = typeof import("undici").fetch;
@@ -14,6 +14,98 @@ function setup(fetchImpl: Fetch, baseUrl = "http://hub.test/") {
   return app;
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+test("write routes build only their allowlisted fields and use their timeout class", async () => {
+  const seen: { url: string; init: any; body: any }[] = [];
+  const routes: string[] = [];
+  const app = Fastify();
+  app.addHook("onRoute", (route) => { if (route.method === "POST") routes.push(route.url); });
+  registerMobileDeployHubRoutes(app, { baseUrl: "http://hub.test", fetchImpl: fake(async (url, init) => {
+    if (!init.method) return json({ contract: 1 });
+    seen.push({ url, init, body: JSON.parse(init.body) }); return json({ ok: true });
+  }) });
+  const actor = { holder: "User@Example", via: "control-surface" };
+  const cases: [string, object, object][] = [
+    ["leases", { id: "l-0123456789ab", resource: "s24", why: "qa", host: "mac", holder: "evil", wait_ms: 1, require_reachable: true }, { id: "l-0123456789ab", resource: "s24", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }],
+    ["leases/l-1/extend", { resource: "phone", for_ms: 1, override: { why: "", actor: "evil" } }, { resource: "phone", for_ms: 1, override: { why: "" }, actor }],
+    ["leases/l-1/release", { resource: "phone", host: "mac" }, { resource: "phone", actor }],
+    ["leases/l-1/force-release", { resource: "phone", why: "" }, { resource: "phone", why: "", actor }],
+    ["leases/emulator-2/force-release", { resource: "bad", why: "" }, { why: "", actor }],
+    ["reservations/owner--app--123/force-release", { name: "mac-ios", why: "", host: "mac" }, { name: "mac-ios", why: "", actor }],
+    ["requests/l-1/cancel", { resource: "phone", pool: "phone", host: "mac" }, { resource: "phone", pool: "phone", actor }],
+    ["registry/resources", { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, rev: 9 }, { kind: "phone", name: "pixel", host: "linux", identity: { model: "P8" }, capabilities: { nfc: true }, if_rev: 3, actor }],
+    ["registry/resources/res-pixel", { if_rev: 4, name: "p2", kind: "x", identity: {}, host: "mac", capabilities: { foo: null } }, { if_rev: 4, name: "p2", capabilities: { foo: null }, actor }],
+    ["registry/resources/res-pixel/retire", { if_rev: 4, why: "", host: "mac" }, { if_rev: 4, why: "", actor }],
+    ["leases", { id: "e-0123456789ab", resource: "emulator", why: "qa" }, { id: "e-0123456789ab", resource: "emulator", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }]
+  ];
+  try {
+    assert.deepEqual(routes.sort(), ["leases", "leases/:id/extend", "leases/:id/release", "leases/:id/force-release", "reservations/:runKey/force-release", "requests/:id/cancel", "registry/resources", "registry/resources/:id", "registry/resources/:id/retire"].map((p) => prefix + p).sort());
+    const deadlines: number[] = [];
+    mock.method(AbortSignal, "timeout", (ms: number) => { deadlines.push(ms); return new AbortController().signal; });
+    for (const [path, payload, expected] of cases) {
+      const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": actor.holder }, payload });
+      assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store");
+      const sent = seen.at(-1)!; assert.equal(sent.url, `http://hub.test/${path}`); assert.equal(sent.init.method, "POST"); assert.equal(sent.init.headers["content-type"], "application/json"); assert.ok(sent.init.signal instanceof AbortSignal); assert.deepEqual(sent.body, expected);
+      const expectedTimeout = path === "leases/emulator-2/force-release" ? TIMEOUT_MS.slotForceRelease : (payload as any).id?.startsWith("e-") ? TIMEOUT_MS.emulatorTake : TIMEOUT_MS.write;
+      assert.equal(deadlines.at(-1), expectedTimeout);
+    }
+    assert.equal((await app.inject({ method: "POST", url: prefix + "agent/push", payload: {} })).statusCode, 404);
+  } finally { mock.restoreAll(); await app.close(); }
+});
+
+test("write identity and validation refuse before the gate", async () => {
+  let calls = 0;
+  const app = setup(fake(async () => { calls++; return json({ contract: 1 }); }));
+  try {
+    for (const identity of [undefined, "   "]) {
+      const res = await app.inject({ method: "POST", url: prefix + "leases", headers: identity === undefined ? {} : { "x-forwarded-user": identity }, payload: {} });
+      assert.equal(res.statusCode, 403); assert.equal(res.json().code, "MDH_NO_IDENTITY");
+    }
+    const cases: [string, object, string][] = [
+      ["leases", [], "bad-body"], ["leases", { resource: "x", why: "x" }, "bad-id"],
+      ["leases", { id: "L-1", resource: "x", why: "x" }, "bad-id"], ["leases", { id: "l-0123456789ab", resource: "emulator", why: "x" }, "bad-id"],
+      ["leases", { id: "l-0123456789ab", resource: "x", match: "x", why: "x" }, "bad-target"],
+      ["leases/bad%20id/release", { resource: "x" }, "bad-id"], ["reservations/a%20b/force-release", { name: "x", why: "x" }, "bad-id"],
+      ["leases/l-1/extend", { resource: "x", for_ms: 0 }, "bad-for-ms"], ["leases/l-1/extend", { resource: "x", for_ms: 1, override: { why: 3 } }, "bad-override"],
+      ["registry/resources", { kind: "phone", name: "x", host: "linux", capabilities: { x: {} } }, "bad-capabilities"],
+      ["registry/resources", { kind: "phone", name: "x", host: "linux", identity: { x: 1 } }, "bad-identity"],
+      ["registry/resources/x/retire", {}, "bad-if-rev"]
+    ];
+    for (const [path, payload, reason] of cases) {
+      const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": "a" }, payload });
+      assert.equal(res.statusCode, 400, path); assert.equal(res.json().reason, reason, path);
+    }
+    const malformed = { method: "POST" as const, url: prefix + "leases", headers: { "content-type": "application/json" }, payload: "{" };
+    let invalid = await app.inject(malformed);
+    assert.equal(invalid.statusCode, 403); assert.equal(invalid.json().code, "MDH_NO_IDENTITY");
+    invalid = await app.inject({ ...malformed, headers: { ...malformed.headers, "x-forwarded-user": "a" } });
+    assert.equal(invalid.statusCode, 400); assert.equal(invalid.json().reason, "bad-body");
+    assert.equal(calls, 0);
+  } finally { await app.close(); }
+});
+
+test("writes gate first and preserve hub answers and ambiguous failures", async () => {
+  let mode = "contract"; let writes = 0;
+  const app = setup(fake(async (_url, init) => {
+    if (!init.method) { if (mode === "gate-down") throw new Error("down"); return json({ contract: mode === "contract" ? 2 : 1 }); }
+    writes++;
+    if (mode === "down") throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    if (mode === "reset") throw Object.assign(new Error("reset"), { cause: { code: "ECONNRESET" } });
+    if (mode === "timeout") throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+    if (mode === "bad-json") return new Response("oops");
+    if (mode === "array") return json([]);
+    return json(mode === "job" ? { code: "HUB_FORCE_RELEASE_JOB", repo: "r", run: "1", job: "j" } : { code: "HUB_REGISTRY_CONFLICT", rev: 7 }, 409);
+  }));
+  try {
+    const post = () => app.inject({ method: "POST", url: prefix + "registry/resources/x", headers: { "x-forwarded-user": "a" }, payload: { if_rev: 4 } });
+    assert.equal((await post()).json().code, "MDH_CONTRACT"); mode = "gate-down"; assert.equal((await post()).json().code, "MDH_HUB_DOWN"); assert.equal(writes, 0);
+    mode = "conflict"; let res = await post(); assert.equal(res.statusCode, 409); assert.match(String(res.headers["content-type"]), /^application\/problem\+json/); assert.deepEqual(res.json(), { code: "HUB_REGISTRY_CONFLICT", rev: 7 });
+    mode = "job"; res = await post(); assert.deepEqual(res.json(), { code: "HUB_FORCE_RELEASE_JOB", repo: "r", run: "1", job: "j" });
+    mode = "down"; assert.equal((await post()).json().code, "MDH_HUB_DOWN");
+    for (mode of ["reset", "timeout", "bad-json", "array"]) { res = await post(); assert.equal(res.statusCode, 504); assert.equal(res.json().code, "MDH_UNKNOWN"); assert.match(res.json().detail, /^the write may have applied;/); }
+    assert.equal(writes, 7);
+  } finally { await app.close(); }
+});
 
 test("route set and all mirrored bodies", async () => {
   const seen: string[] = [];

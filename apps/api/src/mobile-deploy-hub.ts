@@ -4,6 +4,7 @@ import { fetch } from "undici";
 import { createSseRelay, describeError, type RelayFetch } from "./sse-relay.js";
 
 export const READ_TIMEOUT_MS = { read: 4_000, history: 10_000 } as const;
+export const TIMEOUT_MS = { ...READ_TIMEOUT_MS, write: 25_000, slotForceRelease: 210_000, emulatorTake: 900_000 } as const;
 export const SOURCE_MAX_SECONDS = 60;
 export const DEFAULT_OWN_HOLDERS: Record<string, string[]> = {
   "jaradd@gmail.com": ["delorenj@big-chungus", "delorenj@mommymac.local"]
@@ -137,6 +138,48 @@ const READS: Read[] = [
   { path: "history", upstream: () => "/history", key: "history", timeout: "history", query: historyQuery },
   { path: "leases/:id", upstream: (params) => `/leases/${encodeURIComponent(params.id)}`, key: "lease", timeout: "read" }
 ];
+type WriteKind = "lease" | "extend" | "release" | "force" | "reservation" | "cancel" | "register" | "edit" | "retire";
+type WriteRow = { path: string; kind: WriteKind; upstream: (params: Record<string, string>) => string };
+const WRITES: WriteRow[] = [
+  { path: "leases", kind: "lease", upstream: () => "/leases" },
+  ...(["extend", "release", "force-release"] as const).map((action): WriteRow => ({ path: `leases/:id/${action}`, kind: action === "force-release" ? "force" : action, upstream: (p) => `/leases/${encodeURIComponent(p.id)}/${action}` })),
+  { path: "reservations/:runKey/force-release", kind: "reservation", upstream: (p) => `/reservations/${encodeURIComponent(p.runKey)}/force-release` },
+  { path: "requests/:id/cancel", kind: "cancel", upstream: (p) => `/requests/${encodeURIComponent(p.id)}/cancel` },
+  { path: "registry/resources", kind: "register", upstream: () => "/registry/resources" },
+  { path: "registry/resources/:id", kind: "edit", upstream: (p) => `/registry/resources/${encodeURIComponent(p.id)}` },
+  { path: "registry/resources/:id/retire", kind: "retire", upstream: (p) => `/registry/resources/${encodeURIComponent(p.id)}/retire` }
+];
+type BuiltWrite = { body: Obj; timeout: keyof typeof TIMEOUT_MS };
+function buildWrite(kind: WriteKind, input: unknown, params: Record<string, string>, holder: string): BuiltWrite | Problem {
+  if (!isRecord(input)) return usage("bad-body", "body must be an object");
+  if ((params.id !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(params.id)) || (params.runKey !== undefined && !/^[A-Za-z0-9._-]{1,128}$/.test(params.runKey))) return usage("bad-id", "invalid id");
+  const slot = kind === "force" && /^emulator-[0-9]+$/.test(params.id);
+  const body: Obj = { actor: { holder, via: "control-surface" } };
+  const required: string[] = ({ lease: ["id", "why"], extend: ["resource", "for_ms"], release: ["resource"], force: slot ? ["why"] : ["resource", "why"], reservation: ["name", "why"], cancel: ["resource"], register: ["kind", "name", "host"], edit: ["if_rev"], retire: ["if_rev"] })[kind];
+  const fields: string[] = ({ lease: ["id", "resource", "match", "for_ms", "why"], extend: ["resource", "for_ms", "override"], release: ["resource"], force: slot ? ["why"] : ["resource", "why"], reservation: ["name", "why"], cancel: ["resource", "pool", "why"], register: ["kind", "name", "host", "identity", "capabilities", "if_rev", "why"], edit: ["if_rev", "name", "capabilities", "why"], retire: ["if_rev", "why"] })[kind];
+  if (kind === "lease" && ((input.resource === undefined) === (input.match === undefined))) return usage("bad-target", "exactly one of resource and match is required");
+  for (const field of fields) {
+    const value = input[field];
+    if (value === undefined && !required.includes(field)) continue;
+    let valid = true;
+    if (field === "id") valid = typeof value === "string" && /^[le]-[0-9a-f]{12}$/.test(value);
+    else if (["resource", "match", "pool", "name", "kind", "host"].includes(field)) valid = typeof value === "string" && value.trim().length > 0;
+    else if (field === "why") valid = typeof value === "string";
+    else if (field === "for_ms" || field === "if_rev") valid = Number.isSafeInteger(value) && (value as number) >= (field === "for_ms" ? 1 : 0);
+    else if (field === "override") valid = isRecord(value) && (value.why === undefined || typeof value.why === "string");
+    else if (field === "identity") valid = isRecord(value) && Object.values(value).every((v) => typeof v === "string");
+    else if (field === "capabilities") valid = isRecord(value) && Object.values(value).every((v) => typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (kind === "edit" && v === null));
+    if (!valid) return usage(`bad-${field.replaceAll("_", "-")}`, `invalid ${field}`);
+    body[field] = field === "override" ? { ...((value as Obj).why === undefined ? {} : { why: (value as Obj).why }) } : value;
+  }
+  if (kind === "lease") {
+    if (input.resource === "emulator" && !(input.id as string).startsWith("e-")) return usage("bad-id", "emulator needs an e- id");
+    body.for_ms ??= 3_600_000;
+    body.holder = holder;
+    body.claimant_kind = "person";
+  }
+  return { body, timeout: slot ? "slotForceRelease" : kind === "lease" && (input.id as string).startsWith("e-") ? "emulatorTake" : "write" };
+}
 type Options = { fetchImpl?: typeof import("undici").fetch; baseUrl?: string; pingMs?: number; ownHolders?: Record<string, string[]> };
 export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Options = {}) {
   const baseUrl = (opts.baseUrl ?? process.env.MOBILE_DEPLOY_HUB_API_URL ?? "http://127.0.0.1:8794").replace(/\/+$/, "");
@@ -158,6 +201,46 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       if (result.status < 200 || result.status >= 300) return down(`hub health returned ${result.status}${result.body.code ? ` ${result.body.code}` : ""}`);
       return checkContract(result.body, "health");
     } catch (error) { return down(describeError(error, READ_TIMEOUT_MS.read)); }
+  }
+  for (const row of WRITES) {
+    app.post(`/api/modules/mobile-deploy-hub/${row.path}`, {
+      onRequest: async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const holder = request.headers["x-forwarded-user"];
+        if (typeof holder !== "string" || !holder.trim()) {
+          const p = problem(403, "MDH_NO_IDENTITY", "no-identity", "signed-in identity is required");
+          return reply.type("application/problem+json").status(p.status).send(p);
+        }
+      },
+      errorHandler: (error, _request, reply) => {
+        if (error.statusCode === 400 || error.statusCode === 415) {
+          const p = usage("bad-body", "body must be a JSON object");
+          return reply.type("application/problem+json").status(p.status).send(p);
+        }
+        return reply.send(error);
+      }
+    }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const sendProblem = (p: Problem) => reply.type("application/problem+json").status(p.status).send(p);
+      const holder = request.headers["x-forwarded-user"];
+      if (typeof holder !== "string" || !holder.trim()) return sendProblem(problem(403, "MDH_NO_IDENTITY", "no-identity", "signed-in identity is required"));
+      const params = request.params as Record<string, string>;
+      const built = buildWrite(row.kind, request.body === undefined ? {} : request.body, params, holder);
+      if ("status" in built) return sendProblem(built);
+      const gate = await writeGate();
+      if (gate) return sendProblem(gate);
+      const timeout = TIMEOUT_MS[built.timeout];
+      try {
+        const response = await fetchImpl(`${baseUrl}${row.upstream(params)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(built.body), signal: AbortSignal.timeout(timeout) });
+        const body: unknown = await response.json();
+        if (!isRecord(body)) throw new Error("hub returned a non-object JSON document");
+        return reply.type(response.status >= 200 && response.status < 300 ? "application/json" : "application/problem+json").status(response.status).send(body);
+      } catch (error) {
+        const cause = isRecord(error) && isRecord(error.cause) ? error.cause.code : undefined;
+        if (typeof cause === "string" && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"].includes(cause)) return sendProblem(down(describeError(error, timeout)));
+        return sendProblem(problem(504, "MDH_UNKNOWN", "unknown", `the write may have applied; ${describeError(error, timeout)}`));
+      }
+    });
   }
   for (const row of READS) {
     app.get(`/api/modules/mobile-deploy-hub/${row.path}`, async (request, reply) => {
