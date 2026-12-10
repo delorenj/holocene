@@ -53,7 +53,18 @@ test("registration rejects malformed ownHolders", async () => {
     } finally { await app.close(); }
   }
   const app = Fastify();
-  try { registerMobileDeployHubRoutes(app, { ownHolders: Object.assign(Object.create(null), { a: ["b"] }) }); } finally { await app.close(); }
+  const ownHolders = Object.assign(Object.create(null), { a: ["b"] });
+  Object.defineProperty(ownHolders, "u", { value: 4 });
+  try {
+    registerMobileDeployHubRoutes(app, { ownHolders });
+    ownHolders.a.push("changed");
+    ownHolders.a = ["replaced"];
+    ownHolders.newUser = ["new holder"];
+    const identity = async (user: string) => (await app.inject({ url: prefix + "identity", headers: { "x-forwarded-user": user } })).json();
+    assert.deepEqual(await identity("u"), { holder: "u", own: ["u"] });
+    assert.deepEqual(await identity("a"), { holder: "a", own: ["a", "b"] });
+    assert.deepEqual(await identity("newUser"), { holder: "newUser", own: ["newUser"] });
+  } finally { await app.close(); }
 });
 
 test("ownership config never changes write actors or authorizes releases", async () => {

@@ -195,8 +195,9 @@ type Options = { fetchImpl?: typeof import("undici").fetch; baseUrl?: string; pi
 export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Options = {}) {
   const baseUrl = (opts.baseUrl ?? process.env.MOBILE_DEPLOY_HUB_API_URL ?? "http://127.0.0.1:8794").replace(/\/+$/, "");
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const ownHolders = opts.ownHolders === undefined ? DEFAULT_OWN_HOLDERS : opts.ownHolders;
-  validateOwnHolders(ownHolders);
+  const configuredOwnHolders = opts.ownHolders === undefined ? DEFAULT_OWN_HOLDERS : opts.ownHolders;
+  validateOwnHolders(configuredOwnHolders);
+  const ownHolders = Object.fromEntries(Object.entries(configuredOwnHolders).map(([user, holders]) => [user, [...holders]]));
   const cache = new Map<string, { value: unknown; predates: string[]; at: number }>();
   async function read(path: string, timeout: number): Promise<{ status: number; body: Obj }> {
     const response = await fetchImpl(`${baseUrl}${path}`, { signal: AbortSignal.timeout(timeout) });
