@@ -27,3 +27,26 @@ test("shared stream resumes, skips unreadable frames, guards old sources and det
   t.mock.timers.tick(45000); assert.match(status.at(-1)!, /went silent/);
   close();
 });
+
+test("backoff doubles from 1 s and stops at 30 s; a readable frame resets it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sources: Source[] = [];
+  const details: string[] = [];
+  const close = subscribeLiveStream({
+    url: "/api/modules/mobile-deploy-hub/stream",
+    events: ["status"],
+    createSource: (url) => (sources.push(new Source(url)), sources.at(-1)! as unknown as EventSource),
+    onEvent: () => undefined,
+    onStatus: (s, d) => void (s === "reconnecting" && details.push(d ?? ""))
+  });
+  for (let i = 0; i < 7; i++) {
+    sources.at(-1)!.dispatchEvent(new Event("error"));
+    t.mock.timers.tick(30_000);
+  }
+  assert.deepEqual(details.map((d) => /retrying in (\d+)s/.exec(d)?.[1]), ["1", "2", "4", "8", "16", "30", "30"]);
+  assert.equal(new URL(sources.at(-1)!.url, "http://x").searchParams.get("after"), null, "no frame yet: no cursor");
+  sources.at(-1)!.emit("status", "{}", "b-1");
+  sources.at(-1)!.dispatchEvent(new Event("error"));
+  assert.match(details.at(-1)!, /retrying in 1s/);
+  close();
+});

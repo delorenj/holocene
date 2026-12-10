@@ -1,3 +1,10 @@
+// The shared live feed for any page that rides a stream the Holocene API relays (Candybar's Schedule tab, the
+// mobile-deploy-hub board). The page owns recovery for every failure (a proxy's 502 stops a browser's own retries,
+// because EventSource gives up for good on a non-200), with backoff from 1 s doubling to 30 s, reset by the next
+// readable frame. Each reconnect carries the last seen id as `after`, so the upstream replays exactly the missed
+// frames or answers `reset` when it cannot. The relay pings between frames; a line silent for SILENCE_MS is dead (a
+// proxy can drop it without an error) and is replaced. Never a poll: one EventSource at a time, nothing periodic.
+
 export type StreamStatus = "connecting" | "live" | "reconnecting";
 export type Source = Pick<EventSource, "addEventListener" | "removeEventListener" | "close">;
 export const SILENCE_MS = 45_000;
@@ -64,7 +71,7 @@ export function subscribeLiveStream(options: LiveStreamOptions): () => void {
       source.addEventListener(name, guarded);
     };
 
-    // Open means the proxy reached Candybar; a resumed stream may carry nothing but pings until the next tick.
+    // Open means the proxy reached the upstream; a resumed stream may carry nothing but pings until the next change.
     listen("open", () => {
       heard();
       options.onStatus("live");

@@ -1,3 +1,20 @@
+// How a page keeps its model in step with a relayed stream: one snapshot, then the stream's frames applied on top.
+// Plain and DOM-free (the fetch, the timers and the view's state are injected), so the ordering rules are tested
+// directly. The rules:
+//
+//   * `loaded` is false from the moment a snapshot is wanted until the LAST queued snapshot read has completed. Frames
+//     heard meanwhile are buffered and applied on top of the snapshot that answers, never to a model that is about to
+//     be replaced (Candybar's N3: a read already in flight when another was asked for used to flip `loaded` early).
+//   * Everything heard before a read starts is older than the snapshot it returns, so each read starts with an empty
+//     buffer; this also bounds the buffer while the upstream keeps refusing the snapshot.
+//   * `reset` clears what was buffered. With no caller `onReset` it asks for a fresh snapshot (Candybar), and a reset
+//     heard during a read is dropped because that read is the refetch. With `onReset` (the hub, whose `reset` frame
+//     carries the whole status) the frame is the newest absolute state: it stays buffered and goes through `onReset`
+//     once the snapshot lands, or straight away on a current model.
+//   * `apply` owns absolute state: a `status`-style frame replaces what it describes, it never merges.
+//   * `dedupeKey` names a frame's stable identity (the hub's `event_id`); a key seen before is dropped. The last 1024
+//     keys are kept.
+
 export type SyncLoad = { status: "ok" } | { status: "error"; error: string };
 export type LiveSyncDeps<S, M> = {
   fetchSnapshot: (signal: AbortSignal) => Promise<S>;
@@ -44,10 +61,10 @@ export function createLiveSync<S, M>(deps: LiveSyncDeps<S, M>) {
     pending.length = 0;
     ctl = new AbortController();
     try {
-      // Candybars the stream archived stay out even if the API's list had not caught up yet.
+      // `fromSnapshot` sees the current model, so state the stream already moved (Candybar's archived set) carries over.
       const model = deps.fromSnapshot(await deps.fetchSnapshot(ctl.signal), deps.getModel());
       if (!alive) return;
-      // Events that arrived while the snapshot was read are applied on top; each is absolute state.
+      // Frames that arrived while the snapshot was read are applied on top; each is absolute state.
       let refetch = false;
       for (const [name, data, id] of pending.splice(0)) refetch = apply(model, name, data, id) === "refetch" || refetch;
       deps.setModel(model);
@@ -68,12 +85,12 @@ export function createLiveSync<S, M>(deps: LiveSyncDeps<S, M>) {
 
   return {
     read,
-    /** A row action moved fires (a rest-of-day skip): buffer like a `reset` until the new snapshot lands. */
+    /** The page knows the model moved (e.g. Candybar's rest-of-day skip): buffer like a `reset` until the new snapshot lands. */
     refetch() {
       loaded = false;
       void read();
     },
-    /** One stream event: applied now when the model is current, buffered while a snapshot is on its way. */
+    /** One stream frame: applied now when the model is current, buffered while a snapshot is on its way. */
     event(name: string, data: unknown, id?: string) {
       if (!alive) return;
       if (!loaded) {

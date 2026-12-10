@@ -41,3 +41,51 @@ test("failed snapshots retry only on the supplied timer and disposal cancels it"
   timer!(); await new Promise<void>(r => setImmediate(r)); assert.equal(reads, 2);
   sync.dispose(); assert.equal(cancelled, true);
 });
+
+// A hub-shaped harness: status frames carry the whole document, event frames carry `event_id`, reset carries status.
+function hubHarness() {
+  let model: Model = { status: "initial", events: [] };
+  const reads: Array<(m: Model) => void> = [];
+  const sync = createLiveSync<Model, Model>({
+    fetchSnapshot: () => new Promise<Model>((r) => void reads.push(r)),
+    getModel: () => model,
+    setModel: (m) => void (model = m),
+    fromSnapshot: (m) => ({ status: m.status, events: [...m.events] }),
+    apply: (m, name, data) => {
+      const d = data as { status?: string; event_id?: string };
+      if (name === "status" || name === "ready") m.status = d.status!;
+      else if (name === "event") m.events.push(d.event_id!);
+      else return "ignored";
+      return "ok";
+    },
+    onReset: (m, data) => ((m.status = (data as { status: string }).status), "ok"),
+    dedupeKey: (name, data) => (name === "event" ? (data as { event_id: string }).event_id : undefined),
+    onLoad: () => undefined,
+    bump: () => undefined,
+    retryMs: 1,
+    after: () => 0,
+    cancelAfter: () => undefined
+  });
+  return { sync, reads, model: () => model };
+}
+
+test("a status frame heard during the snapshot read lands on top of the snapshot", async () => {
+  const h = hubHarness();
+  const read = h.sync.read();
+  h.sync.event("status", { status: "newer than the snapshot" });
+  assert.equal(h.sync.loaded, false);
+  h.reads[0]({ status: "snapshot", events: ["e0"] });
+  await read;
+  assert.deepEqual(h.model(), { status: "newer than the snapshot", events: ["e0"] });
+});
+
+test("an event replayed on a current model (a resume after reconnect) is applied once", async () => {
+  const h = hubHarness();
+  const read = h.sync.read();
+  h.reads[0]({ status: "snapshot", events: [] });
+  await read;
+  h.sync.event("event", { event_id: "e7" }, "b-7");
+  h.sync.event("event", { event_id: "e7" }, "c-1");
+  h.sync.event("event", { event_id: "e8" }, "c-2");
+  assert.deepEqual(h.model().events, ["e7", "e8"]);
+});

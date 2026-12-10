@@ -1,3 +1,6 @@
+// The Schedule view's live feed: Candybar's /schedule/stream, piped through the Holocene API. The client itself is
+// the shared one in ../hub/live-stream.ts (recovery, `after` resume, the 45 s silence watchdog); this file only names
+// Candybar's URL and frames. Candybar replays missed events from its 1024-event buffer or answers `reset`.
 import { subscribeLiveStream, type Source, type StreamStatus } from "../hub/live-stream";
 export type { StreamStatus } from "../hub/live-stream";
 
