@@ -348,7 +348,7 @@ function toRel(file: string): string {
 
 // Pure: is this apps/api/src file (path relative to apps/api/src) DeloHQ code?
 export function isGuardedApiFile(relPath: string, content: string): boolean {
-  return HQ_MENTION.test(relPath) || HQ_MENTION.test(content) || IMPORTS_CONTRACTS.test(content);
+  return HQ_MENTION.test(relPath) || HQ_MENTION.test(lex(content, { jsx: JSX_FILE.test(relPath) }).code) || IMPORTS_CONTRACTS.test(content);
 }
 
 const JSX_FILE = /\.(tsx|jsx)$/;
@@ -451,6 +451,10 @@ test("isGuardedApiFile selects DeloHQ api code only", () => {
   assert.equal(isGuardedApiFile("company.ts", `import { okProjection } from "@holocene/delohq-contracts";`), true);
   assert.equal(isGuardedApiFile("company.ts", "export function deloHqProjection() {}"), true);
   assert.equal(isGuardedApiFile("company.ts", "const hqClient = make();"), true);
+  assert.equal(isGuardedApiFile("company.ts", '// /hq polls this\nconst x = 1;'), false);
+  assert.equal(isGuardedApiFile("company.ts", '/* /hq polls this */ const x = 1;'), false);
+  assert.equal(isGuardedApiFile("company.ts", 'fetch("/hq/x");'), true);
+  assert.equal(isGuardedApiFile("company.tsx", "const el = <p>don't panic</p>; // /hq"), false);
   assert.equal(isGuardedApiFile("hook-hub.ts", "export const schema_version = 1; // hook hub receipts"), false);
 });
 
