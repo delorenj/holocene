@@ -234,7 +234,7 @@ export function ScheduleView({ now, q, searchText, onSearch, showNoise, onShowNo
     const close = subscribeSchedule({
       ...dayWindow,
       onStatus: (status, detail) => alive && setStream({ status, detail }),
-      onEvent: (name, data) => sync.event(name, data)
+      onEvent: (name, data, id) => sync.event(name, data, id)
     });
     void sync.read();
 
