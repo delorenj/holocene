@@ -34,7 +34,7 @@ test("route set and all mirrored bodies", async () => {
       assert.equal(res.json()[key].extra, 7);
       if (key === "status") assert.deepEqual(res.json().status, { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, extra: 7 });
     }
-    assert.equal(seen.length, 9);
+    assert.deepEqual(seen.map((url) => new URL(url).pathname), ["/health", "/status", "/discovery", "/resources", "/pools", "/capacity", "/utilisation", "/history", "/leases/l-0123456789ab"]);
     assert.ok(seen.every((url) => url.startsWith("http://hub.test/")));
   } finally { await app.close(); }
 });
@@ -78,6 +78,18 @@ test("contract errors, upstream problems, invalid responses and failures", async
       if (status === 404) assert.deepEqual(res.json(), { code, reason, extension: 1 });
       if (route === "health" && res.json().detail.includes("ECONNREFUSED")) assert.match(res.json().detail, /ECONNREFUSED/);
       if (route === "history") assert.match(res.json().detail, /10000ms/);
+    }
+  } finally { await app.close(); }
+});
+
+test("read timeout classes are reported for each route", async () => {
+  const app = setup(fake(async () => { throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); }));
+  try {
+    for (const [route, timeout] of [["health", 4000], ["capacity?window=7", 10000], ["utilisation?window=7", 10000], ["history", 10000]] as const) {
+      const res = await app.inject(prefix + route);
+      assert.equal(res.statusCode, 502);
+      assert.equal(res.json().code, "MDH_HUB_DOWN");
+      assert.equal(res.json().detail, `timed out after ${timeout}ms`);
     }
   } finally { await app.close(); }
 });
