@@ -12,6 +12,9 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 const execAsync = promisify(exec);
+// Every Kapture call and change command is bounded, so a stalled browser or command can never hang the check.
+const KAPTURE_TIMEOUT_MS = 60_000;
+const COMMAND_TIMEOUT_MS = 120_000;
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
 // Chrome escapes `&`, `<` and `>` (and may escape quotes) inside the `<pre>`; frames are parsed from the decoded text.
@@ -69,8 +72,9 @@ export async function checkPublicStream({
   pollMs = 100,
   kapture = 'http://127.0.0.1:61822',
   fetchImpl = fetch,
-  run = cmd => execAsync(cmd),
-  clock = { now: () => Date.now(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) },
+  run = cmd => execAsync(cmd, { timeout: COMMAND_TIMEOUT_MS }),
+  // Monotonic: a wall-clock step can never move a measured latency.
+  clock = { now: () => performance.now(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) },
   log = console.log
 }) {
   const lines = [];
@@ -79,10 +83,12 @@ export async function checkPublicStream({
   const timeline = createTimeline();
   let tab = null;
   let passed = false;
+  let sseSeen = false;
+  let inFlight = null;
 
   // A failed Kapture command on a read is a 200 with an `error` body, so every answer is checked for one.
   async function kaptureCall(path, options) {
-    const response = await fetchImpl(`${kapture}${path}`, options);
+    const response = await fetchImpl(`${kapture}${path}`, { ...options, signal: AbortSignal.timeout(KAPTURE_TIMEOUT_MS) });
     const body = await response.json();
     if (body?.error) throw new Error(typeof body.error === 'string' ? body.error : body.error.message);
     if (!response.ok) throw new Error(`Kapture answered HTTP ${response.status} on ${path}`);
@@ -95,7 +101,13 @@ export async function checkPublicStream({
     if (dom.url && new URL(dom.url).origin !== origin) throw signedOut(`the tab left ${origin} for ${new URL(dom.url).origin} (sign in to Holocene in Chrome)`);
     const pre = (dom.html ?? '').match(/<pre(?:\s[^>]*)?>([\s\S]*?)<\/pre>/i);
     const text = pre ? decodeHtml(pre[1].replace(/<[^>]*>/g, '')) : '';
-    if (!/^(?:data|event|id|retry):/m.test(text)) throw signedOut('the tab shows no SSE field lines (sign in to Holocene in Chrome)');
+    // Before the first bytes arrive the tab can be empty; only a tab that showed the stream and then lost it is signed out
+    // here (an empty tab is judged at the ping deadline).
+    if (!/^(?:data|event|id|retry):/m.test(text)) {
+      if (sseSeen) throw signedOut('the tab no longer shows SSE field lines (sign in to Holocene in Chrome)');
+      return [];
+    }
+    sseSeen = true;
     return timeline.observe(parseFrames(text), clock.now());
   }
 
@@ -115,7 +127,10 @@ export async function checkPublicStream({
         output(`PUBLIC_STREAM ping first at ${seconds(ping.time - opened)} s`);
         break;
       }
-      if (clock.now() - opened >= pingWithin * 1000) throw new Error(`no ping within ${pingWithin} s`);
+      if (clock.now() - opened >= pingWithin * 1000) {
+        if (!sseSeen) throw signedOut(`the tab showed no SSE field lines within ${pingWithin} s (sign in to Holocene in Chrome)`);
+        throw new Error(`no ping within ${pingWithin} s`);
+      }
       await clock.sleep(pollMs);
     }
 
@@ -126,7 +141,7 @@ export async function checkPublicStream({
       // Poll while the command runs, so a frame that lands before the command returns keeps its true arrival time.
       let settled = null;
       // The exit time is taken when the command settles, not at the next poll, so a poll never shortens the latency.
-      const running = Promise.resolve().then(() => run(change.cmd)).then(() => { settled = { ok: true, at: clock.now() }; }, error => { settled = { ok: false, error }; });
+      const running = inFlight = Promise.resolve().then(() => run(change.cmd)).then(() => { settled = { ok: true, at: clock.now() }; }, error => { settled = { ok: false, error }; });
       while (settled === null) {
         await poll();
         await Promise.race([running, clock.sleep(pollMs)]);
@@ -156,6 +171,8 @@ export async function checkPublicStream({
     output(code === 2 ? `PUBLIC_STREAM_SIGNED_OUT ${error.message}` : `PUBLIC_STREAM_FAILED ${error.message}`);
     return { code, lines };
   } finally {
+    // A change still running (a poll failed under it) settles first, so the cleanup never races the change it undoes.
+    if (inFlight) await inFlight;
     if (!passed && cleanup) {
       try { await run(cleanup); output(`PUBLIC_STREAM cleanup ran: ${cleanup}`); } catch (error) { output(`PUBLIC_STREAM cleanup failed: ${error.message}`); }
     }

@@ -11,13 +11,16 @@ notes when each SSE frame is first seen, and asserts
   longer contains `--gone <text>`, within `--frame-within` seconds (default 2) of the command's exit. The time from
   the command's start is printed too.
 
-It never reads or copies cookies, and it always closes the tab it opened. Sign in to Holocene in Chrome first.
+`--expect`/`--gone` assume each frame carries the module's full state, as mobile-deploy-hub's `status` frames do (so
+a frame without the id means the change happened); on a stream of deltas use `--expect` with text only the change
+produces. It never reads or copies cookies, and it always closes the tab it opened. Sign in to Holocene in Chrome first.
 
 ## When to re-run
 
 After any change to Traefik or its middlewares (`~/docker/core/traefik`), the cloudflared image or tunnel config,
 Cloudflare settings for `delo.sh` (caching, compression, Rocket Loader, buffering), or Next / `next.config.mjs`.
-A buffering hop shows up as a missed ping bound, a late change, or pings that first appear in the same poll.
+A buffering hop shows up as a missed ping bound or a late change frame: each change frame must arrive on its own
+within the bound, which is the "not batched" proof. A run with no `--change` proves the ping bound only.
 
 ## Running it
 
@@ -35,5 +38,7 @@ mise run check:public-stream -- --url https://holocene.delo.sh/api/modules/candy
 
 Output is `PUBLIC_STREAM …` lines, then `PUBLIC_STREAM_OK` (exit 0), `PUBLIC_STREAM_FAILED <reason>` (exit 1), or
 `PUBLIC_STREAM_SIGNED_OUT <reason>` (exit 2: sign in to Holocene in Chrome). `--cleanup <cmd>` runs on any failure;
-`--json` prints the result as one JSON line. Arrival is first-seen at a poll (`--poll-ms`, default 100), so a
-latency over-reports by at most one poll interval. Tests: `node --test tools/public-stream/*.test.mjs` (in CI).
+`--json` prints the result as one JSON line. Arrival is first-seen at a poll (`--poll-ms`, default 100) on a
+monotonic clock, so a latency over-reports by at most one poll interval plus one Kapture DOM read (tens of ms). Each
+Kapture call is bounded at 60 s and each command at 120 s; a change still running when the check fails settles before
+`--cleanup` runs. Tests: `node --test tools/public-stream/*.test.mjs` (in CI).

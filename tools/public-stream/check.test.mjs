@@ -1,6 +1,8 @@
 // Hermetic tests for the public-stream check: a fake Kapture (fetchImpl), a fake command runner and a fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { decodeHtml, parseFrames, createTimeline, checkPublicStream, parseArgs } from './check.mjs';
 
 const URL_ = 'https://holocene.test/api/modules/mobile-deploy-hub/stream';
@@ -9,7 +11,7 @@ const URL_ = 'https://holocene.test/api/modules/mobile-deploy-hub/stream';
 // their time; a ping appears at 15 s unless `noPing`. `run('lease')` / `run('release')` takes `cmdMs` and schedules a
 // status frame `frameDelayMs` after the command started (`frameDelayMs < cmdMs` lands it while the command runs).
 function rig({ mode = 'healthy', noPing = false, cmdMs = 300, frameDelayMs = 700, failCmd = false, entities = false } = {}) {
-  const state = { now: 0, closed: false, cleanup: 0, opened: 0 };
+  const state = { now: 0, closed: false, cleanup: 0, opened: 0, order: [] };
   const frames = ['retry: 3000\n\n', 'id: b-1\nevent: ready\ndata: {"held":"free"}\n\n'];
   let scheduled = [];
   let leased = false;
@@ -27,6 +29,8 @@ function rig({ mode = 'healthy', noPing = false, cmdMs = 300, frameDelayMs = 700
     if (path.endsWith('/navigate')) return answer(mode === 'timeout' ? { error: { message: 'Command timeout: navigate. A JavaScript dialog may be blocking this tab' } } : { success: true });
     if (mode === 'signedout') return answer({ url: 'https://accounts.google.com/o/oauth2/v2/auth', html: '<body>Sign in</body>' });
     if (mode === 'nosse') return answer({ url: URL_, html: '<body><p>Hello</p></body>' });
+    if (mode === 'emptyFirst' && state.now < 500) return answer({ url: URL_, html: '<body><pre></pre></body>' });
+    if (mode === 'pollFailsUnderChange' && state.running) throw new Error('tab gone');
     if (!noPing && state.now >= 15_000 && !frames.some(f => f.includes('event: ping'))) frames.push('event: ping\ndata: {}\n\n');
     for (const item of scheduled.filter(s => s.at <= state.now)) frames.push(item.frame);
     scheduled = scheduled.filter(s => s.at > state.now);
@@ -34,12 +38,20 @@ function rig({ mode = 'healthy', noPing = false, cmdMs = 300, frameDelayMs = 700
   };
 
   const run = async cmd => {
-    if (cmd === 'cleanup') { state.cleanup++; return; }
+    if (cmd === 'cleanup') { state.cleanup++; state.order.push('cleanup'); return; }
     if (failCmd) throw new Error('exit 75');
     const start = state.now;
     leased = cmd === 'lease';
     const body = leased ? '{"lease_id":"l-abc","why":"a & b <c>"}' : '{"lease_id":null}';
     scheduled.push({ at: start + frameDelayMs, frame: `id: b-${frames.length + 1}\nevent: status\ndata: ${body}\n\n` });
+    if (mode === 'pollFailsUnderChange') {
+      state.running = true;
+      await new Promise(resolve => setImmediate(resolve));
+      state.running = false;
+      state.now += cmdMs;
+      state.order.push(`settled ${cmd}`);
+      return;
+    }
     await new Promise(resolve => { pendingRun = { at: start + cmdMs, resolve }; });
   };
 
@@ -156,4 +168,32 @@ test('parseArgs pairs each change with --expect or --gone and validates numbers'
   assert.throws(() => parseArgs(['--change', 'a', '--expect', 'x']), /--url is required/);
   assert.throws(() => parseArgs(['--url', URL_, '--poll-ms', '0']), /invalid value/);
   assert.throws(() => parseArgs(['--url', URL_, '--nope', '1']), /unknown option/);
+});
+
+test('an empty tab before the first bytes is not signed out: the stream that follows passes', async () => {
+  const { options } = rig({ mode: 'emptyFirst' });
+  const result = await checkPublicStream(options);
+  assert.equal(result.code, 0, result.lines.join('\n'));
+});
+
+test('a poll failing under a running change lets the change settle before cleanup runs', async () => {
+  const { options, state } = rig({ mode: 'pollFailsUnderChange' });
+  const run = options.run;
+  // Mark a pending command so the fake tab read fails while it runs.
+  options.run = async cmd => { if (cmd !== 'cleanup') { state.order.push(`start ${cmd}`); } return run(cmd); };
+  const result = await checkPublicStream(options);
+  assert.equal(result.code, 1);
+  assert.deepEqual(state.order, ['start lease', 'settled lease', 'cleanup']);
+  assert.ok(state.closed);
+});
+
+const CLI = fileURLToPath(new URL('./check.mjs', import.meta.url));
+test('the CLI entry point parses, runs and sets its exit code', () => {
+  const bad = spawnSync(process.execPath, [CLI], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /PUBLIC_STREAM_FAILED --url is required/);
+  // Port 9 on loopback refuses at once, so no live Kapture or stream is touched.
+  const down = spawnSync(process.execPath, [CLI, '--url', URL_, '--kapture', 'http://127.0.0.1:9', '--json'], { encoding: 'utf8' });
+  assert.equal(down.status, 1);
+  assert.deepEqual(JSON.parse(down.stdout.trim()), { code: 1, lines: ['PUBLIC_STREAM_FAILED kapture unreachable at http://127.0.0.1:9'] });
 });
