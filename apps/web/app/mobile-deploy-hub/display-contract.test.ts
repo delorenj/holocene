@@ -44,8 +44,9 @@ export const allowedLiteral = (value: string) => {
   return true;
 };
 
+// Extended: concatenated, templated, or handed to a constructor (`new URL(path, origin)` then `searchParams`).
 const isConcat = (n: ts.Node) =>
-  ts.isTemplateSpan(n.parent) || (ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.PlusToken);
+  ts.isTemplateSpan(n.parent) || (ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.PlusToken) || ts.isNewExpression(n.parent);
 /** Where the pjangler read is extended rather than used whole (a query, a path suffix): each is a second, filtered lookup. */
 export function extendedProjectsRead(source: ts.SourceFile): string[] {
   const out: string[] = [];
@@ -80,6 +81,15 @@ const SHARED = new Set(["react", "../hub/hub-app", "../hub/hub-shell", "../hub/h
 export const allowedImport = (spec: string) => (spec.startsWith("./") && !spec.includes("..")) || SHARED.has(spec);
 
 const NETWORK = new Set(["fetch", "EventSource", "XMLHttpRequest", "WebSocket", "sendBeacon"]);
+// The page builds no URL objects: every path it reads is a literal or a template the string pin can see.
+const URL_BUILDERS = new Set(["URL", "URLSearchParams"]);
+export const urlBuilders = (source: ts.SourceFile) => {
+  let count = 0;
+  walk(source, (n) => {
+    if (ts.isIdentifier(n) && URL_BUILDERS.has(n.text) && !inType(n) && !ts.isPropertyAccessExpression(n.parent)) count++;
+  });
+  return count;
+};
 /** How many times a module reaches for the network (a value use of fetch, EventSource and the like, not a type). */
 export function networkSites(source: ts.SourceFile): number {
   let count = 0;
@@ -154,6 +164,13 @@ export function holderRewrites(source: ts.SourceFile): string[] {
     if (ts.isCallExpression(p) && p.arguments.includes(n as ts.Expression)) {
       const callee = p.expression.getText(source);
       if (!HOLDER_CALLEES.has(callee)) at(p, `a holder handed to ${callee}(): if it prints the holder unchanged, add "${callee}" to HOLDER_CALLEES`);
+      else {
+        // A printer's answer is still the holder: a method or index on it (`s(h).split("@")[0]`) rewrites it.
+        let r: ts.Node = p;
+        while (ts.isParenthesizedExpression(r.parent) || ts.isNonNullExpression(r.parent) || ts.isAsExpression(r.parent)) r = r.parent;
+        if ((ts.isPropertyAccessExpression(r.parent) || ts.isElementAccessExpression(r.parent)) && r.parent.expression === r && !(callee === "parts" && ts.isPropertyAccessExpression(r.parent) && r.parent.name.text === "length"))
+          at(r.parent, `a holder's printed form rewritten: ${r.parent.parent.getText(source).slice(0, 80)}`);
+      }
     } else if (ts.isArrayLiteralExpression(p)) {
       const why = arrayRewrites(source, p);
       if (why) at(p, why);
@@ -203,8 +220,10 @@ test("the page's own pins accept what they should and refuse a project lookup, a
   assert.equal(allowedImport("../hub/inspector-model"), false);
   assert.equal(allowedImport("./../projects/x"), false);
   assert.deepEqual(extendedProjectsRead(scratch('const a = fetch("/api/modules/projects");')), []);
-  for (const bad of ['read("/api/modules/projects" + "?" + q);', 'const P = "/api/modules/projects"; read(`${P}?repo=${r}`);', 'const P = "/api/modules/projects"; read(P + "/holocene");'])
+  for (const bad of ['const u = new URL("/api/modules/projects", location.origin);', 'read("/api/modules/projects" + "?" + q);', 'const P = "/api/modules/projects"; read(`${P}?repo=${r}`);', 'const P = "/api/modules/projects"; read(P + "/holocene");'])
     assert.notDeepEqual(extendedProjectsRead(scratch(bad)), [], bad);
+  assert.equal(urlBuilders(scratch("const u = new URL(p, o); u.searchParams.set('a', 'b'); const q = new URLSearchParams({ a });")), 2);
+  assert.equal(urlBuilders(scratch("const u: URL | null = null; const v = window.URL;")), 0);
   assert.equal(networkSites(scratch("export const go = (f: typeof fetch = fetch) => f('/x'); const s = new EventSource('/y'); navigator.sendBeacon('/z');")), 3, "the type is not a site");
 });
 
@@ -226,6 +245,8 @@ test("the holder pin passes a copy or a print and names every rewrite", () => {
     'const t = [r.holder, r.repo].map((p) => p.toUpperCase()).join(" · ");',
     "const parts = [r.holder]; const first = parts[0].trim();",
     "const x = <Holder value={row.holder} />;",
+    'const line = `held by ${s(body.holder).split("@")[0]}`;',
+    "const t = str(r.holder)?.toLowerCase();",
   ];
   for (const text of rewrites) assert.notDeepEqual(holderRewrites(scratch(text)), [], text);
 });
@@ -237,6 +258,7 @@ test("every page module reads only its own module or the existing pjangler read,
       assert.ok(allowedLiteral(value), `${file} writes ${JSON.stringify(value)}: the page reads only its module or GET ${PROJECTS_READ}, and its only absolute URL is a deploy run's link (put any other URL in display text through the module's data, not the page source)`);
     for (const spec of imports(source)) assert.ok(allowedImport(spec), `${file} imports ${spec}: not one of the shared hub pieces`);
     assert.equal(networkSites(source), NETWORK_SITES[file] ?? 0, `${file}: a new network site; if it reads only the module (or GET ${PROJECTS_READ} whole) or writes the module, update its count in NETWORK_SITES`);
+    assert.equal(urlBuilders(source), 0, `${file} builds a URL object; write the path as a literal or template so the string pin can read it`);
     assert.deepEqual(extendedProjectsRead(source), [], `${file}: GET ${PROJECTS_READ} is used whole; a query or suffix on it is a second, filtered project lookup`);
   }
 });
