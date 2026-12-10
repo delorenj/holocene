@@ -118,7 +118,7 @@ test("projection, required rows and optional reachability", async () => {
   const docs: Record<string, unknown> = {
     health: { contract: 1, ok: true, ports: { hub_api: 8794, other: 1 }, extra: 1 },
     discovery: { devices: [{ id: "d", model: 5, extra: 1 }, { state: "device" }] },
-    resources: { resources: [{ id: "r", identity: { serial: "x", nested: {}, count: 3 }, capabilities: { ok: true, nested: [] }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }, {}] },
+    resources: { resources: [{ id: "r", junk: 1, identity: { serial: "x", nested: {}, count: 3 }, capabilities: { ok: true, nested: [] }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }, {}] },
     pools: { pools: [{ name: "p", members: ["r", 4], extra: 1 }, {}] },
     capacity: { targets: [{ target: { kind: "pool", id: "p", extra: 1 }, measured: { wait_mean_ms: "bad", extra: 1 }, replay: { c: { wait_mean_ms: { lo: 1, hi: 2, extra: 1 }, extra: 1 }, extra: 1 }, savings_hours_per_week: { lo: 3, hi: 4, extra: 1 }, model: { name: "erlang", stable: true, extra: 1 }, series: [{ start: "2026-12-01T00:00:00Z", arrivals: 2, extra: 1 }], starved: [{ host: "linux", claimant: { kind: "person", extra: 1 }, extra: 1 }], pending: [{ lock: "adb", holds: [{ role: "holder", holder: "a", extra: 1 }], extra: 1 }], extra: 1 }, { target: { id: "missing" } }] },
     utilisation: { resources: [{ id: "r", ms: { held: 4, other: 8 } }, {}], slots: [{ slot: "s", extra: 1 }, {}] },
@@ -151,7 +151,7 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     if (mode === "server") return json({ code: "HUB_API_RESTARTING", status: 503 }, 503);
     if (mode === "missing") return json({ code: "HUB_LEASE_NOT_FOUND", status: 404 }, 404);
     if (mode === "no-route") return json({ code: "HUB_NO_ROUTE" }, 404);
-    return json(path === "/capacity" ? { targets: [] } : path === "/history" ? { events: [] } : path === "/resources" ? { resources: [{ id: "r", reachability: { state: "unknown" }, extra: true }] } : path === "/utilisation" ? { resources: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : { contract: 1 });
+    return json(path === "/capacity" ? { targets: [] } : path === "/history" ? { events: [] } : path === "/resources" ? { resources: [{ id: "r", reachability: { state: "unknown" }, extra: true }] } : path === "/utilisation" ? { resources: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : path === "/status" ? { contract: 1, format: 1, checked_at: "2026-12-09T00:00:00Z", hosts: {}, registry: {}, stale: { mac: null } } : { contract: 1 });
   }));
   try {
     await app.inject(prefix + "health");
@@ -162,6 +162,8 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     const goodResources = (await app.inject(prefix + "resources")).json();
     assert.deepEqual(goodResources.predates, ["reachability.since"]);
     await app.inject(prefix + "leases/l-1");
+    const goodStatus = (await app.inject(prefix + "status")).json();
+    assert.equal(goodStatus.source.value, "live");
     mock.timers.tick(30_000);
     mode = "down";
     const health = (await app.inject(prefix + "health")).json();
@@ -183,6 +185,9 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     assert.equal((await app.inject(prefix + "capacity?window=7&pool=a")).statusCode, 502);
     mode = "bad"; assert.equal((await app.inject(prefix + "capacity?window=7")).json().source.value, "stale");
     mode = "server"; assert.match((await app.inject(prefix + "health")).json().source.detail, /HUB_API_RESTARTING/);
+    const staleStatus = (await app.inject(prefix + "status")).json();
+    assert.deepEqual([staleStatus.source.value, staleStatus.source.down, staleStatus.status], ["stale", true, goodStatus.status]);
+    assert.match(staleStatus.source.detail, /503 HUB_API_RESTARTING/);
     mode = "missing"; assert.equal((await app.inject(prefix + "leases/l-1")).statusCode, 404);
     mode = "down"; assert.equal((await app.inject(prefix + "leases/l-1")).statusCode, 502);
   } finally { await app.close(); mock.timers.reset(); }
