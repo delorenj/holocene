@@ -1,9 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { CapacityPanel } from "./capacity-panel";
 import { DeployHubApp } from "./deploy-hub-app";
-import { capacityAnswer, capacityPredates, checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, snapshot, utilisationAnswer } from "./fixtures";
+import { ConfirmDialog } from "./hold-actions";
+import { SignalsStrip } from "./signals-view";
+import { capacityAnswer, capacityPredates, checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, signalled, snapshot, utilisationAnswer } from "./fixtures";
 
 // The mounted page, not its parts: the browser globals it reaches for (fetch, EventSource, rAF, matchMedia,
 // localStorage, the theme's documentElement) are swapped for fakes, so a frame on the stream has to travel through React state to the markup.
@@ -360,4 +363,74 @@ test("a failed first read shows the problem in the placeholder and the status so
     (node) => node.type === "li" && String(node.props.title ?? "").startsWith("status is down"),
   );
   assert.equal(status.length, 1);
+});
+
+// AD-66 Display (mobile-deploy-hub DW-37): holders are shown as given, never mapped to an agent, pane, project or the
+// signed-in person's email, on every surface that names one; the page reads only its module (a repo link would use only
+// GET /api/modules/projects, and the page links no repo to a project: display-contract.test.ts pins the sources).
+/** Every string a rendered subtree carries: its text and its string props (a dialog's title, a button's label). */
+function strings(node: ReactTestInstance): string {
+  const own = Object.values(node.props).filter((v): v is string => typeof v === "string");
+  return [...own, ...node.children.map((c) => (typeof c === "string" ? c : strings(c)))].join("\u0000");
+}
+test("every surface of the mounted page shows each holder exactly as the hub gave it and reads only its own module", async (t) => {
+  // Each holder is unique to one surface, carries case and surrounding spaces, and is shaped like something a page might
+  // be tempted to map it to: an agent pane, a project id, a host the identity maps to the signed-in email.
+  const bait = {
+    boardPane: "  Hermes:BaitPM/Pane-7  ",
+    boardProject: "  Bait-Project  ",
+    boardWaiter: "  Mixed.Case@Example.ORG  ",
+    ownMapped: "delorenj@mommymac.local",
+    signalProject: "  Signal-Bait.Project  ",
+    capacityPane: "  Hermes:CapBait/Pane-2  ",
+    capacityProject: "  Cap-Bait.Project  ",
+  };
+  const status = structuredClone(holdsStatus) as typeof holdsStatus & { signals: unknown };
+  status.hosts.linux.locks[1].holder = bait.boardPane;
+  status.hosts.linux.locks[4].holder = bait.boardProject;
+  status.hosts.linux.waiters[1].holder = bait.boardWaiter;
+  const signals = structuredClone(signalled.signals);
+  signals.starving[0].claimant!.holder = bait.ownMapped;
+  signals.pending[0].holds![1].holder = bait.signalProject;
+  status.signals = signals;
+  const capacity = structuredClone(capacityAnswer);
+  const target = capacity.capacity.targets[0] as { starved: { claimant: { holder: string } }[]; pending: { holds: { holder: string }[] }[] };
+  target.starved[0].claimant.holder = bait.capacityPane;
+  target.pending[0].holds[0].holder = bait.capacityProject;
+
+  const { requests, mount } = rig(t, (url) =>
+    url.endsWith("/identity")
+      ? json({ holder: "jaradd@gmail.com", own: ["jaradd@gmail.com", own, bait.ownMapped] })
+      : json(url.includes("/capacity?") ? capacity : url.includes("/utilisation?") ? utilisationAnswer : url.endsWith("/status") ? { ...snapshot, status } : holdPools),
+  );
+  const page = await mount();
+  await act(async () => FakeSource.all[0].emit("open"));
+  await act(async () => control(page, "History and capacity")[0].props.onClick());
+  await settle();
+
+  const seen = (where: string, node: ReactTestInstance, holder: string) => assert.ok(strings(node).includes(holder), `${where}: ${JSON.stringify(holder)} is shown as given`);
+  seen("the S26 row", row(page, "S26"), bait.boardPane);
+  seen("the emulator row", row(page, "emulator"), bait.boardProject);
+
+  seen("the phone Pool's request", row(page, "phone"), bait.boardWaiter);
+  const strip = page.root.findByType(SignalsStrip);
+  seen("the signals strip", strip, bait.ownMapped);
+  seen("the signals strip", strip, bait.signalProject);
+  const panel = page.root.findByType(CapacityPanel);
+  seen("the capacity panel", panel, bait.capacityPane);
+  seen("the capacity panel", panel, bait.capacityProject);
+  // The confirm a Lease held by someone else asks for names its holder as given.
+  await act(async () => row(page, "S26").find((n) => n.type === "button" && n.children.join("") === "Force-release…").props.onClick());
+  seen("the S26 force-release confirm", row(page, "S26").findByType(ConfirmDialog), bait.boardPane);
+
+  const markup = text(page);
+  assert.ok(!markup.includes("jaradd@gmail.com"), "an own-mapped holder is never shown as the signed-in person's email");
+  for (const holder of Object.values(bait)) assert.ok(!markup.includes(JSON.stringify(holder.trim().toLowerCase()).slice(1, -1)) || holder.trim() === holder.trim().toLowerCase(), `${holder} is not case-folded`);
+
+  // The page's own content, not the shell around it (its skip link and nav are the shell's).
+  const content = page.root.find((n) => n.props.id === "hub-content" && typeof n.type === "string");
+  const hrefs = content.findAll((n) => typeof n.props.href === "string").map((n) => String(n.props.href));
+  assert.ok(hrefs.length > 0);
+  for (const href of hrefs) assert.match(href, /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/, `${href}: the only link is a deploy run's`);
+  for (const url of [...requests, ...FakeSource.all.map((s) => s.url)]) assert.ok(url.startsWith("/api/modules/mobile-deploy-hub/"), `${url}: no project, agent or pane lookup`);
 });
