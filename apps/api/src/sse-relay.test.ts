@@ -78,6 +78,14 @@ test("upstream refusals are read before abort and rendered as problem JSON", asy
   await app.close();
 });
 
+test("upstream refusal reasons are limited to 120 characters", async () => {
+  const app = setup(async () => new Response("x".repeat(121), { status: 503 }));
+  const res = await app.inject("/stream");
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.json().reason, `HTTP 503: ${"x".repeat(120)}`);
+  await app.close();
+});
+
 test("connection failures identify their cause", async () => {
   const app = setup(async () => { throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNREFUSED" } }); });
   const res = await app.inject("/stream");
