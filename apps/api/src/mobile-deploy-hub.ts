@@ -180,7 +180,7 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       try {
         const suffix = query?.toString();
         const result = await read(`${path}${suffix ? `?${suffix}` : ""}`, READ_TIMEOUT_MS[row.timeout]);
-        if (result.status === 404 && result.body.code === "HUB_NO_ROUTE") { cache.delete(cacheKey); return answer(null, ["route"], source("live", 0, `hub predates ${path}`)); }
+        if (result.status === 404 && result.body.code === "HUB_NO_ROUTE" && result.body.reason === "no-route") { cache.delete(cacheKey); return answer(null, ["route"], source("live", 0, `hub predates ${path}`)); }
         if (result.status >= 400 && result.status < 500) { cache.delete(cacheKey); return sendProblem(result.body, result.status); }
         if (result.status < 200 || result.status >= 300) return failure(result.body, result.status, `hub returned ${result.status}${result.body.code ? ` ${result.body.code}` : ""}`);
         const error = checkDocument(result.body, row.key);

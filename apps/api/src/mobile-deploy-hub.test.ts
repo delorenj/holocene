@@ -117,7 +117,7 @@ test("registration resolves environment once and defaults without network", asyn
 test("projection, required rows and optional reachability", async () => {
   const docs: Record<string, unknown> = {
     health: { contract: 1, ok: true, ports: { hub_api: 8794, other: 1 }, extra: 1 },
-    discovery: { devices: [{ id: "d", model: 5, extra: 1 }, { state: "device" }] },
+    discovery: { devices: [{ id: "d", serial: "serial", state: "device", model: 5, extra: 1 }, { state: "device" }] },
     resources: { resources: [{ id: "r", junk: 1, identity: { serial: "x", nested: {}, count: 3 }, capabilities: { ok: true, nested: [] }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }, {}] },
     pools: { pools: [{ name: "p", members: ["r", 4], extra: 1 }, {}] },
     capacity: { targets: [{ target: { kind: "pool", id: "p", extra: 1 }, measured: { wait_mean_ms: "bad", extra: 1 }, replay: { c: { wait_mean_ms: { lo: 1, hi: 2, extra: 1 }, extra: 1 }, extra: 1 }, savings_hours_per_week: { lo: 3, hi: 4, extra: 1 }, model: { name: "erlang", stable: true, extra: 1 }, series: [{ start: "2026-12-01T00:00:00Z", arrivals: 2, extra: 1 }], starved: [{ host: "linux", claimant: { kind: "person", extra: 1 }, extra: 1 }], pending: [{ lock: "adb", holds: [{ role: "holder", holder: "a", extra: 1 }], extra: 1 }], extra: 1 }, { target: { id: "missing" } }] },
@@ -129,7 +129,7 @@ test("projection, required rows and optional reachability", async () => {
   try {
     const get = async (path: string) => (await app.inject(prefix + path)).json();
     assert.deepEqual((await get("health")).health, { contract: 1, ok: true, ports: { hub_api: 8794 } });
-    assert.deepEqual((await get("discovery")).discovery.devices, [{ id: "d", model: null }]);
+    assert.deepEqual((await get("discovery")).discovery.devices, [{ id: "d", serial: "serial", model: null, state: "device" }]);
     const resources = await get("resources");
     assert.deepEqual(resources.predates, ["reachability.since"]);
     assert.deepEqual(resources.resources.resources, [{ id: "r", identity: { serial: "x", count: 3 }, capabilities: { ok: true }, reachability: { state: "unknown", checked_at: null } }, { id: "s", reachability: { since: null } }]);
@@ -150,7 +150,7 @@ test("last good ages, isolates inputs, and handles hub failures", async () => {
     if (mode === "bad") return json({ targets: 3 });
     if (mode === "server") return json({ code: "HUB_API_RESTARTING", status: 503 }, 503);
     if (mode === "missing") return json({ code: "HUB_LEASE_NOT_FOUND", status: 404 }, 404);
-    if (mode === "no-route") return json({ code: "HUB_NO_ROUTE" }, 404);
+    if (mode === "no-route") return json({ code: "HUB_NO_ROUTE", reason: "no-route" }, 404);
     return json(path === "/capacity" ? { targets: [] } : path === "/history" ? { events: [] } : path === "/resources" ? { resources: [{ id: "r", reachability: { state: "unknown" }, extra: true }] } : path === "/utilisation" ? { resources: [] } : path === "/leases/l-1" ? { lease_id: "l-1" } : path === "/status" ? { contract: 1, format: 1, checked_at: "2026-12-09T00:00:00Z", hosts: {}, registry: {}, stale: { mac: null } } : { contract: 1 });
   }));
   try {
@@ -222,9 +222,15 @@ test("contract, absent routes, write gate, and Mac status", async () => {
     body = {}; assert.equal((await writeGate())?.reason, "bad-document");
     status = 0; assert.equal((await writeGate())?.code, "MDH_HUB_DOWN");
     assert.equal((await app.inject(prefix + "health")).statusCode, 502);
-    status = 404; body = { code: "HUB_NO_ROUTE" };
+    status = 404; body = { code: "HUB_NO_ROUTE", reason: "no-route" };
     const absent = (await app.inject(prefix + "capacity?window=7")).json();
     assert.deepEqual(absent.predates, ["route"]); assert.equal(absent.capacity, null); assert.equal(absent.source.detail, "hub predates /capacity");
+    status = 405; body = { code: "HUB_NO_ROUTE", reason: "method" };
+    const method = await app.inject(prefix + "capacity?window=7");
+    assert.equal(method.statusCode, 405); assert.deepEqual(method.json(), body);
+    status = 404; body = { code: "HUB_NO_ROUTE", reason: "other" };
+    const other = await app.inject(prefix + "capacity?window=7");
+    assert.equal(other.statusCode, 404); assert.deepEqual(other.json(), body);
     status = 200; body = { contract: 1, format: 1, checked_at: "now", hosts: {}, registry: {}, stale: { mac: { since: "old", unreachable: { reason: "timeout" } } } };
     const mac = (await app.inject(prefix + "status")).json();
     assert.deepEqual(mac.status, body); assert.equal(mac.source.down, false); assert.equal(mac.source.value, "live");
