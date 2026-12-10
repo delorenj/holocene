@@ -348,7 +348,8 @@ function toRel(file: string): string {
 
 // Pure: is this apps/api/src file (path relative to apps/api/src) DeloHQ code?
 export function isGuardedApiFile(relPath: string, content: string): boolean {
-  return HQ_MENTION.test(relPath) || HQ_MENTION.test(lex(content, { jsx: JSX_FILE.test(relPath) }).code) || IMPORTS_CONTRACTS.test(content);
+  const { code } = lex(content, { jsx: JSX_FILE.test(relPath) });
+  return HQ_MENTION.test(relPath) || HQ_MENTION.test(code) || IMPORTS_CONTRACTS.test(code);
 }
 
 const JSX_FILE = /\.(tsx|jsx)$/;
@@ -449,6 +450,7 @@ test("a local snake_case envelope type is flagged even when the package is impor
 test("isGuardedApiFile selects DeloHQ api code only", () => {
   assert.equal(isGuardedApiFile("hq/company.ts", "export const x = 1;"), true);
   assert.equal(isGuardedApiFile("company.ts", `import { okProjection } from "@holocene/delohq-contracts";`), true);
+  assert.equal(isGuardedApiFile("company.ts", `// import { okProjection } from "@holocene/delohq-contracts";`), false);
   assert.equal(isGuardedApiFile("company.ts", "export function deloHqProjection() {}"), true);
   assert.equal(isGuardedApiFile("company.ts", "const hqClient = make();"), true);
   assert.equal(isGuardedApiFile("company.ts", '// /hq polls this\nconst x = 1;'), false);
