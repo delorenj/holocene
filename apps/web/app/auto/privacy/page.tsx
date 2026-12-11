@@ -165,6 +165,10 @@ export default function PrivacyPage() {
             Contact person: Jarad DeLorenzo<br />
             Email: <a href="mailto:jarad@automaticai.io">jarad@automaticai.io</a>
           </p>
+          <p>
+            Use of the app is governed by the{" "}
+            <a href="/auto/terms">Holocene Auto terms of service</a>.
+          </p>
         </footer>
       </article>
     </main>
