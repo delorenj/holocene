@@ -57,14 +57,16 @@ def candystore_base(env=None) -> str:
 CANDYSTORE_URL = candystore_base()
 NATS_MONITOR_URL = os.environ.get("MEMO_NATS_MONITOR_URL", "http://127.0.0.1:8222")
 VOX_URL = os.environ.get("MEMO_VOX_URL", "https://vox.delo.sh")
-_VOX_KEY: list = []  # [value or None] once read; the key is never written anywhere
+_VOX_KEY: list = []  # [value] once read; the key is never written anywhere
 
 
 def vox_headers(env=None) -> dict:
-    """Auth headers for vox: $VOX_API_KEY, else the op:// ref in $VOX_API_KEY_REF (read once).
+    """Auth headers for vox: $VOX_API_KEY, else the op:// ref in $VOX_API_KEY_REF.
 
     The same convention as the voxxy CLI and the Hermes vox plugin. No key, no headers:
-    vox then answers 401 and the caller's error says so.
+    vox then answers 401 and the caller's error says so. Only a key that resolved is
+    kept: a failed read (the vault not up yet at boot, 2026-12-12) is tried again on the
+    next call, rather than leaving every reply unspoken until the watcher restarts.
     """
     if env is None and _VOX_KEY:
         key = _VOX_KEY[0]
@@ -80,7 +82,7 @@ def vox_headers(env=None) -> dict:
             except (OSError, subprocess.TimeoutExpired):
                 key = None
             key = key or None
-        if env is os.environ:
+        if env is os.environ and key:
             _VOX_KEY[:] = [key]
     return {"Authorization": f"Bearer {key}", "X-API-Key": key} if key else {}
 # Two gateway lanes, one durable consumer each (bloodbank/docs/interactive-command-lane.md).
