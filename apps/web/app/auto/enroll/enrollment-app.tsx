@@ -1,0 +1,95 @@
+"use client";
+
+import Script from "next/script";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Brand, ThemeToggle, useTheme } from "../../hub/hub-app";
+import { HubShell } from "../../hub/hub-shell";
+import { approveCode, type ApprovalResult } from "./approval";
+
+type GoogleIdentity = {
+  initialize: (options: { client_id: string; callback: (response: { credential?: string }) => void }) => void;
+  renderButton: (element: HTMLElement, options: { theme: string; size: string; text: string; width: number }) => void;
+};
+declare global { interface Window { google?: { accounts: { id: GoogleIdentity } } } }
+
+const messages: Record<Exclude<ApprovalResult, "approved">, string> = {
+  invalid: "That code is invalid, expired or already used. Get a new code from the installation and try again.",
+  "sign-in": "Sign-in was rejected or expired. Use the operator’s Google account and try again.",
+  "rate-limit": "Too many attempts. Wait a moment, then try again.",
+  unavailable: "Approval is unavailable or its result could not be confirmed. Check the installation before trying a new code."
+};
+
+export function EnrollmentApp({ clientId }: { clientId: string }) {
+  const [theme, toggleTheme] = useTheme();
+  const [code, setCode] = useState("");
+  const [state, setState] = useState<"enter" | "identity" | "sending" | "approved">("enter");
+  const [message, setMessage] = useState("");
+  const [scriptReady, setScriptReady] = useState(false);
+  const [scriptFailed, setScriptFailed] = useState(false);
+  const button = useRef<HTMLDivElement>(null);
+  const pending = useRef("");
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (state !== "identity" || !scriptReady || !clientId || !button.current || !window.google) return;
+    let active = true;
+    const google = window.google.accounts.id;
+    google.initialize({ client_id: clientId, callback: async ({ credential }) => {
+      if (!active || !pending.current || submitting.current) return;
+      if (!credential) { setMessage(messages["sign-in"]); return; }
+      submitting.current = true;
+      const currentCode = pending.current;
+      pending.current = "";
+      setState("sending");
+      const result = await approveCode(currentCode, credential);
+      submitting.current = false;
+      if (result === "approved") { setCode(""); setState("approved"); setMessage(""); }
+      else { setState("enter"); setMessage(messages[result]); }
+    } });
+    button.current.replaceChildren();
+    google.renderButton(button.current, { theme: "outline", size: "large", text: "continue_with", width: 280 });
+    return () => { active = false; };
+  }, [state, scriptReady, clientId]);
+
+  function begin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!/^\d{8}$/.test(code)) { setMessage("Enter the eight-digit code shown by the installation."); return; }
+    pending.current = code;
+    setMessage("");
+    setState("identity");
+  }
+  function back() { pending.current = ""; setMessage(""); setState("enter"); }
+
+  return <div className="hub-root" data-theme={theme}>
+    <HubShell current="auto-enroll"><Brand /><ThemeToggle theme={theme} onToggle={toggleTheme} /></HubShell>
+    <main id="hub-content" className="enrollment">
+      <a className="enrollment-back" href="/">← Holocene</a>
+      <h1>Approve an installation</h1>
+      <p>Enter the eight-digit code from Holocene Auto. Only approve an installation you started.</p>
+      {state === "approved" ? <section className="enrollment-status" role="status">
+        <h2>Approval sent</h2><p>The installation can now continue. Approval does not mean setup has finished.</p>
+        <button type="button" onClick={() => { setCode(""); setState("enter"); }}>Approve another installation</button>
+      </section> : <>
+        {state === "enter" && <form onSubmit={begin} noValidate>
+          <label htmlFor="enrollment-code">Installation code</label>
+          <p id="code-hint">Eight digits, shown by the installation.</p>
+          <input id="enrollment-code" type="text" inputMode="numeric" autoComplete="off" pattern="[0-9]*" maxLength={8}
+            aria-describedby="code-hint" value={code} onChange={e => { setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8)); setMessage(""); }} />
+          <button className="enrollment-primary" type="submit">Continue</button>
+        </form>}
+        {state === "identity" && <section className="enrollment-status">
+          <h2>Confirm it’s you</h2><p>Continue with the operator’s Google account to approve this code. Google sign-in is separate from your Holocene session.</p>
+          {!clientId ? <p role="alert">Approval sign-in is not configured. Contact the Holocene operator.</p> : <>
+            <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onReady={() => setScriptReady(true)} onError={() => setScriptFailed(true)} />
+            {scriptFailed && <p role="alert">Google sign-in could not load. Check your connection and reload this page.</p>}
+            {!scriptReady && !scriptFailed && <p role="status">Loading Google sign-in…</p>}
+            <div ref={button} />
+          </>}
+          <button type="button" onClick={back}>Change code</button>
+        </section>}
+        {state === "sending" && <p className="enrollment-status" role="status">Checking and sending approval…</p>}
+        {message && <p className="enrollment-error" role="alert">{message}</p>}
+      </>}
+    </main>
+  </div>;
+}

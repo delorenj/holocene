@@ -23,6 +23,7 @@ export const NAV_GROUPS: Array<{ id: string; label: string; items: NavItem[] }> 
   ] },
   { id: "system", label: "System", items: [
     { id: "mobile", label: "Mobile", href: "/mobile", icon: "mobile" },
+    { id: "auto-enroll", label: "Approve installation", href: "/auto/enroll", icon: "mobile" },
     { id: "mobile-deploy-hub", label: "Deploy hub", href: "/mobile-deploy-hub", icon: "deploy" },
     { id: "candybar", label: "Candybar", href: "/candybar", icon: "candybar" },
     { id: "settings", label: "Settings", href: "/settings", icon: "settings" },
