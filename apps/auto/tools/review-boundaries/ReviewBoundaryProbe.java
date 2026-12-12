@@ -713,5 +713,25 @@ public class ReviewBoundaryProbe {
     check(scripts(p).stream().anyMatch(x->x.contains("revoked:110")&&x.contains("permission_needed")&&!x.contains("announced")),"revoked attempt falsely marked spoken");
     System.out.println("PASS compiled Activity/arbiter: unheard and stale offer, queued reply invalidation, heard activation, Cancel, repeated refusals and revoked native arming");
   }
-  public static void main(String[]args)throws Exception{microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  static void focusRevocationAndOfferFailures()throws Exception {
+    List<Utterance> started=new ArrayList<>(); SpeechHost v=observedVoice(started,new ArrayList<>());
+    android.app.Activity ctx=(android.app.Activity)alloc(android.app.Activity.class); boolean[] grant={true},lost={false}; List<String> states=new ArrayList<>();
+    FocusCapture focus=new FocusCapture(ctx,v,s->{states.add(s);return Unit.INSTANCE;},()->grant[0],()->{check(v.getArbiter().getMic()==SpeechArbiter.Mic.IDLE,"focus loss reported while arming");lost[0]=true;return Unit.INSTANCE;},s->Unit.INSTANCE);
+    check(focus.start(),"focus did not arm"); android.speech.SpeechRecognizer engine=(android.speech.SpeechRecognizer)get(focus,"recognizer");
+    check(v.getArbiter().getMic()==SpeechArbiter.Mic.ARMING,"focus not arming"); grant[0]=false;
+    v.getArbiter().finished(v.getArbiter().getCurrent().getId(),"");
+    List<Runnable> delayed=((android.os.Handler)get(v,"main")).delayed; delayed.get(delayed.size()-1).run();
+    check(lost[0] && engine.cancelled && engine.destroyed && !engine.listening && !focus.getActive(),"revoked focus captured or failed cleanup");
+    for(String failure:List.of("error:focus_denied","focus_lost")) {
+      SpeechHost sv=voice();DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);android.speech.tts.TextToSpeech tts=new android.speech.tts.TextToSpeech();feedbackWith(feedback,sv,tts,new android.os.Handler());
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("play"))sv.play((Utterance)args[0]);if(m.getName().equals("halt"))sv.halt((Utterance)args[0],(String)args[1]);if(m.getName().equals("decision"))sv.decision((SpeechDecision)args[0]);return null;});
+      put(sv,"arbiter",new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now));AgentPadHost p=readyPad(sv); MainActivity a=activity(sv,p);put(p,"activity",a);put(a,"resumed",true);
+      invoke(a,"refreshMicrophoneReadiness",new Class[]{});String id=(String)get(a,"microphoneOfferId");
+      if(failure.equals("error:focus_denied")){Map<?,?> callbacks=(Map<?,?>)get(feedback,"callbacks");check(!callbacks.isEmpty(),"offer did not reach feedback");((kotlin.jvm.functions.Function1<Boolean,Unit>)callbacks.values().iterator().next()).invoke(false);}
+      else sv.getArbiter().focusLost(id,"focus_lost",false);
+      check(!((Map<?,?>)get(sv,"heardCallbacks")).containsKey(id) && !((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && a.requests==0,"failed offer authorized consent: "+failure);
+    }
+    System.out.println("PASS compiled FocusCapture revocation releases arming before refusal; failed and interrupted offers have no heard callback");
+  }
+  public static void main(String[]args)throws Exception{focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }
