@@ -1,5 +1,13 @@
 # HOLOC-108 implementation and evidence
 
+## R2-F1 speech-reset repair candidate
+
+The appended independent re-review blocks `7783aba9e9b948ba6a386a815484fcb7b38bc3b9`; its verdict remains unchanged. `MainActivity` now uses `EnrollmentWheelCoordinator.completeAfterRefresh`, which performs any visible Wingman refresh before completion guidance or the success readback. Thus the synchronous teardown/reset caused by refresh precedes, rather than destroys, the newly offered cue. The existing menu ownership and heard-callback admission checks remain in place.
+
+`EnrollmentWheelCoordinatorTest.activityCompletionRefreshPrecedesResultSpeechAcrossOutcomesAndDelayedReadiness` exercises the Activity-wired operation method and real `SpeechArbiter`, simulating the reset in a refresh and delayed TTS heard callback for pending, retry, denied, reset-to-idle and available outcomes. It asserts refresh occurs first, the result utterance is not reset, and the enrollment menu appears only after the callback; success stays closed. It is not an Android Activity/TTS or device test.
+
+Fresh sanitized offline native gate with `--rerun-tasks`: exit 0, 51 tasks executed, 35 suites / 312 tests / 0 failures, errors or skips. API and web typechecks exit 0; npm emits the existing unset `${NPM_TOKEN?}` warning. No live enrollment, device, release, push, merge or deploy. Independent re-review and Play-trusted driving/audio proof remain required.
+
 ## Independent-review repair candidate
 
 The independent review in `HOLOC-108-independent-review.md` blocks `daf71250798c7a8300ab0f21c1927477846d825e`; its verdict is preserved unchanged. This containing commit adds repairs for re-review, not an independent acceptance verdict.

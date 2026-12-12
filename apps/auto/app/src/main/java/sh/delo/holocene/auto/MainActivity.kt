@@ -246,13 +246,10 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed) return@post
                 val snapshot = nativeAccess.coordinator.snapshot()
                 val eligible = showingPad && tab == initiatedTab && resumed && mode() == PadMode.DRIVING
-                enrollmentWheel.complete(snapshot, eligible) {
+                enrollmentWheel.completeAfterRefresh(snapshot, showingPad && tab == initiatedTab && tab == PadTab.WINGMAN,
+                    eligible, { refreshPad() }, { sayReadback(it) }) {
                     resumed && showingPad && tab == initiatedTab && mode() == PadMode.DRIVING &&
                         nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
-                }
-                if (showingPad && tab == initiatedTab) {
-                    if (tab == PadTab.WINGMAN) refreshPad()
-                    if (eligible && snapshot.access == NativeAccessState.AVAILABLE) sayReadback(snapshot.message)
                 }
             }
         }

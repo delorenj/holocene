@@ -39,6 +39,14 @@ internal class EnrollmentWheelCoordinator(
         owned = null
     }
 
+    /** Activity completion: the page refresh may reset speech, so it must finish before any result cue. */
+    fun completeAfterRefresh(snapshot: EnrollmentSnapshot, refreshVisible: Boolean, eligible: Boolean,
+        refresh: () -> Unit, ready: (String) -> Unit, stillCurrent: () -> Boolean) {
+        if (refreshVisible) refresh()
+        complete(snapshot, eligible, stillCurrent)
+        if (eligible && snapshot.access == NativeAccessState.AVAILABLE) ready(snapshot.message)
+    }
+
     fun complete(snapshot: EnrollmentSnapshot, eligible: Boolean, stillCurrent: () -> Boolean) {
         if (snapshot.access == NativeAccessState.AVAILABLE) closeOwned()
         else if (eligible) replaceOwnedGuidance(snapshot, stillCurrent)

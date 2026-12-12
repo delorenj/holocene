@@ -82,6 +82,55 @@ class EnrollmentWheelCoordinatorTest {
         assertFalse(menu.open)
     }
 
+    @Test fun activityCompletionRefreshPrecedesResultSpeechAcrossOutcomesAndDelayedReadiness() {
+        val outcomes = listOf(
+            pending,
+            EnrollmentSnapshot(NativeAccessState.ENROLLMENT_NEEDED, EnrollmentView(EnrollmentPhase.RETRY, "00123456"), CustodyStage.PENDING),
+            EnrollmentSnapshot(NativeAccessState.RECOVERY_NEEDED, EnrollmentView(EnrollmentPhase.DENIED), CustodyStage.ABANDONED),
+            EnrollmentSnapshot(NativeAccessState.ENROLLMENT_NEEDED, EnrollmentView(EnrollmentPhase.IDLE), CustodyStage.READY),
+            ready,
+        )
+        for (result in outcomes) {
+            val events = mutableListOf<String>()
+            val menu = SpokenActions()
+            var callback: (() -> Unit)? = null
+            val arbiter = SpeechArbiter({ 0L }, object : SpeechArbiter.Output {
+                override fun play(u: Utterance) { events += "play:${u.id}" }
+                override fun halt(u: Utterance, reason: String) { events += "halt:${u.id}:$reason" }
+                override fun decision(d: SpeechDecision) = Unit
+            })
+            val wheel = EnrollmentWheelCoordinator(menu, { text, heard ->
+                callback = heard
+                events += "offer:guidance"
+                arbiter.offer(Utterance("guidance", SpeechKind.CUE, UiReadback.parts(text), readback = true))
+            }, {})
+            wheel.guidance(pending) { true }
+            arbiter.finished("guidance"); callback!!.invoke()
+            assertTrue(wheel.isOwned())
+            events.clear(); callback = null
+            wheel.completeAfterRefresh(result, true, true, {
+                events += "refresh"
+                arbiter.reset() // AgentPadHost.teardown during Activity refresh
+            }, { text ->
+                events += "offer:ready"
+                arbiter.offer(Utterance("ready", SpeechKind.CUE, UiReadback.parts(text), readback = true))
+            }) { true }
+            assertEquals("refresh", events.first())
+            val expected = if (result.access == NativeAccessState.AVAILABLE) "ready" else "guidance"
+            assertEquals(expected, arbiter.current?.id)
+            assertFalse(events.contains("halt:$expected:reset"))
+            assertFalse(menu.open) // Android output has not reached its heard callback yet
+            if (expected == "guidance") {
+                assertNotNull(callback)
+                arbiter.finished(expected); callback!!.invoke()
+                assertEquals(EnrollmentPresentation.spokenItem(result.action), menu.selected)
+            } else {
+                arbiter.finished(expected)
+                assertFalse(menu.open)
+            }
+        }
+    }
+
     @Test fun resumeAndDrivingTransitionsReofferOnlyWhenEligible() {
         val r = Rig()
         r.wheel.resume(pending, false) { true }; assertNull(r.heard)
