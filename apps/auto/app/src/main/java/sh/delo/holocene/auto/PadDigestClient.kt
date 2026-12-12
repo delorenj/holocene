@@ -8,17 +8,19 @@ import java.net.URL
  * Native-only transport. Production gets its endpoint and bearer from [production] (HOLOC-73): the one
  * Agent Pad origin plus this device's [DeviceCredential]; with no credential it is the inert null client.
  */
-class PadDigestClient(private val endpoint: String?, private val secret: String?) {
+class PadDigestClient internal constructor(private val endpoint: String?, private val credentials: CredentialResolver) {
+    internal constructor(endpoint: String?, secret: String?) :
+        this(endpoint, CredentialResolver { DeviceCredential.orNull(DeviceCredential.AUTO_DEVICE_ID, secret) })
     /** True when a read could leave the device: an endpoint and a secret of the minimum length are both present. */
-    internal val configured: Boolean get() = !endpoint.isNullOrBlank() && (secret?.length ?: 0) >= DeviceCredential.MIN_SECRET_LENGTH
+    internal val configured: Boolean get() = !endpoint.isNullOrBlank() && credentials.resolve() != null
     internal val origin: String? get() = if (configured) endpoint else null
 
     companion object {
-        /**
-         * The host default. A credential present gives a client for [origin] (the existing Agent Pad origin);
-         * absent or short gives the null client, so reads stay off and nothing throws.
-         */
-        fun production(credentials: DeviceCredentials = DeviceCredentials.fromBuild(), origin: String = AgentPadPolicy.URL): PadDigestClient {
+        /** The only production factory: the shared, dynamic application-context resolver. */
+        internal fun production(context: android.content.Context) =
+            PadDigestClient(AgentPadPolicy.URL, AutoNativeAccess.from(context).credentials)
+        /** Explicit fixture factory, never an implicit build-only production credential selection. */
+        internal fun fixture(credentials: DeviceCredentials, origin: String = AgentPadPolicy.URL): PadDigestClient {
             val credential = credentials[DeviceCredential.AUTO_DEVICE_ID] ?: return PadDigestClient(null, null)
             return PadDigestClient(origin, credential.secret)
         }
@@ -36,6 +38,7 @@ class PadDigestClient(private val endpoint: String?, private val secret: String?
 
     /** Byte transport is shared with the real loopback fixture; JSON decoding stays native. */
     internal fun read(path: String): ByteArray? {
+        val secret = credentials.resolve()?.secret ?: return null
         if (endpoint.isNullOrBlank() || secret.isNullOrBlank() || secret.length < 32) return null
         val root = URL(endpoint)
         if (root.protocol != "https" && !(root.protocol == "http" && root.host == "127.0.0.1")) return null

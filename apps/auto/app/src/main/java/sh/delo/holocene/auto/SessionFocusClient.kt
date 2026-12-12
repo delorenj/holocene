@@ -8,11 +8,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import java.util.concurrent.TimeUnit
 
 /** Device bearer stays native. No redirects, query strings, arbitrary URLs or action endpoints. */
-class SessionFocusClient internal constructor(private val endpoint: String?, private val credential: DeviceCredential?,
+class SessionFocusClient internal constructor(private val endpoint: String?, private val credentials: CredentialResolver,
     private val fixtureLoopback: Boolean = false) {
+    internal constructor(endpoint: String?, credential: DeviceCredential?, fixtureLoopback: Boolean = false) :
+        this(endpoint, CredentialResolver { credential }, fixtureLoopback)
     companion object {
-        fun production(credentials: DeviceCredentials = DeviceCredentials.fromBuild()) =
-            SessionFocusClient(AgentPadPolicy.URL, credentials[DeviceCredential.AUTO_DEVICE_ID])
+        internal fun production(context: android.content.Context) =
+            SessionFocusClient(AgentPadPolicy.URL, AutoNativeAccess.from(context).credentials)
         private val ITEM = Regex("/api/session-focus/sessions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         fun allowed(method: String, path: String): Boolean = when {
             path == "/api/session-focus/projects" -> method == "GET"
@@ -32,7 +34,8 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
         synchronized(active) { if (current()) { active.add(call); true } else false }
     private fun release(call: Call) { synchronized(active) { active.remove(call) } }
     fun request(method: String, path: String, body: String?, etag: String?, current: () -> Boolean = { true }): FocusAnswer? {
-        if (!allowed(method, path) || credential == null || (body?.toByteArray()?.size ?: 0) > 65536) return null
+        val credential = credentials.resolve() ?: return null
+        if (!allowed(method, path) || (body?.toByteArray()?.size ?: 0) > 65536) return null
         if (method in setOf("PATCH", "PUT", "DELETE") && (etag == null || !Regex("\"[1-9][0-9]*\"").matches(etag))) return null
         val root = try { java.net.URI(endpoint ?: return null) } catch (_: Exception) { return null }
         if ((root.scheme != "https" && !(fixtureLoopback && root.scheme == "http" && root.host == "127.0.0.1")) ||

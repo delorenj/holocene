@@ -40,7 +40,7 @@ class DeviceCredentialTest {
     }
 
     @Test fun hostDefaultWithACredentialIsAConfiguredClientForTheHttpsPadOrigin() {
-        val client = PadDigestClient.production(DeviceCredentials(mapOf("holocene-auto" to secret)))
+        val client = PadDigestClient.fixture(DeviceCredentials(mapOf("holocene-auto" to secret)))
         assertTrue(client.configured)
         assertEquals("https://agent-pad.delo.sh/", client.origin)
         assertEquals(AgentPadPolicy.URL, client.origin)
@@ -50,7 +50,7 @@ class DeviceCredentialTest {
     @Test fun hostDefaultWithoutAUsableCredentialIsTheNullClient() {
         for (map in listOf(emptyMap(), mapOf("holocene-auto" to ""), mapOf("holocene-auto" to "x".repeat(31)),
             mapOf("other-device" to secret))) {
-            val client = PadDigestClient.production(DeviceCredentials(map))
+            val client = PadDigestClient.fixture(DeviceCredentials(map))
             assertFalse(client.configured)
             assertNull(client.origin)
             assertNull(client.read("/v1/pad-digest?agentId=a"))
@@ -77,7 +77,7 @@ class DeviceCredentialTest {
         worker.isDaemon = true
         worker.start()
         try {
-            val client = PadDigestClient.production(DeviceCredentials(mapOf("holocene-auto" to secret)), "http://127.0.0.1:${server.localPort}/")
+            val client = PadDigestClient.fixture(DeviceCredentials(mapOf("holocene-auto" to secret)), "http://127.0.0.1:${server.localPort}/")
             // read() is the byte transport; JSON decoding is android.jar's stub in plain unit tests.
             assertEquals("""{"status":"missing"}""", String(client.read("/v1/pad-digest?agentId=a")!!))
             worker.join(2000)

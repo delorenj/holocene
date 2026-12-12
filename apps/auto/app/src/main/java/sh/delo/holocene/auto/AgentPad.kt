@@ -180,10 +180,10 @@ class AgentPadHost(
     private var driving = false
     private var restrictions = HostUx.UNKNOWN
     /**
-     * Live reads use the build-injected device credential (HOLOC-73) against the Agent Pad origin; without one this is the
-     * inert null client. Only a debuggable test host may swap in fixture credentials.
+     * All private native reads resolve the application-owned credential on each request (HOLOC-107).
+     * Enrolled wins; only an absent enrollment permits the sideload build fallback.
      */
-    var digestClient = PadDigestClient.production()
+    var digestClient = PadDigestClient.production(activity.applicationContext)
         set(value) {
             check(activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
             field = value
@@ -193,7 +193,7 @@ class AgentPadHost(
     private var digestFocused = false
     private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
-    private val focusClient = SessionFocusClient.production()
+    private val focusClient = SessionFocusClient.production(activity.applicationContext)
     private val focusWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val focusBridge = SessionFocusBridge(
         fetch = focusClient::request, cancel = focusClient::cancel,

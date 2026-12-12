@@ -317,19 +317,31 @@ and 150 ms on hardware (`SpeechTail`).
   Mutter's Xauthority cookie itself when launched from a shell without it.
 - Do not change `versionCode`/`versionName` for dev work. Holocene Auto versions ship only through mobile-deploy-hub: `mise run deploy` (dry run), then `mise run deploy --dry-run false` (real), or `mise run ship` for the coordinated front door. Never bump, tag, publish or install a release by hand. `mise run auto:hub-apk` exports a signed APK only; the former `auto:release-bundle`/AAB entry point is retired. Web/API deployment is separate: `mise run deploy:web-api`, `deploy:api`, or `deploy:web`.
 
-## Native device credential (HOLOC-73)
+## Native device credential (HOLOC-73/107)
 
-The native host carries one per-device credential (`DeviceCredential`, device id `holocene-auto`) for any native-host
-consumer of a private Holocene endpoint. The agent-session digest read (`PadDigestClient.production()`, against the Agent
-Pad origin) is the first consumer; the Wingman session-focus routes of HOLOC-36 are next. It is injected at build time and
-is never committed or handed to the WebView/JS:
+All native private consumers (Wingman session-focus and the private agent-session digest) now use
+`AutoNativeAccess.from(applicationContext).credentials` through their context-taking production factories.
+They resolve on every request, including clients created before enrollment. An enrolled per-install
+credential takes precedence. A genuinely absent enrollment permits the existing build-injected sideload
+fallback (`holocene-auto`); damaged ciphertext, storage errors, an orphaned encryption key or an
+unavailable/invalidated key fail closed, with **no** fallback. No credential enters WebView/JS.
+
+The existing sideload build path is unchanged:
 
 - `mise run auto:hub-apk` reads `op://DeLoSecrets/Holocene Auto digest device/secret` through op-router and passes
   `HOLOCENE_AUTO_DEVICE_ID=holocene-auto` and `HOLOCENE_AUTO_DEVICE_SECRET` to Gradle by environment, redacting the value
   from Gradle output like the signing password. `build.gradle.kts` turns them into `BuildConfig.DEVICE_ID/DEVICE_SECRET`.
-- Unset (CI, a plain `auto:dev`), both fields are empty and live reads stay off. To carry it in a debug install, export
+- Unset (Play, CI, a plain `auto:dev`), live private reads stay off until enrollment succeeds. To carry the fallback in a debug install, export
   `HOLOCENE_AUTO_DEVICE_SECRET="$(op read 'op://DeLoSecrets/Holocene Auto digest device/secret')"` in that shell first.
 - The server side is `JEV_DIGEST_DEVICES` on `jev-rollup serve` (loopback 8768), keyed by the same device id.
+
+Native enrollment is a source-only controller seam, not a startup action or a JS API:
+`AutoNativeAccess.from(applicationContext).enrollment`. Call `start()` and then deliberate `check()`
+operations on a worker; read `state()` for safe native status/code. Operator approval happens separately
+in the protected operator UI, never through a native operator token. There is no parked-mode gate.
+HOLOC-108 owns the visible/driving entry point. The production transport pins the existing Agent Pad HTTPS
+origin; ingress and server issuance are **not** enabled or proven here. See
+`HOLOC-107-native-enrollment.md` for the exact protocol, retry/recovery rules and verification boundary.
 
 ### Parent Honda findings S4–S7: source repairs, not acceptance
 

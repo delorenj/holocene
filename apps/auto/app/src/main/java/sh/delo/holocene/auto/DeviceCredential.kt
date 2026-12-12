@@ -1,9 +1,9 @@
 package sh.delo.holocene.auto
 
 /**
- * The per-device credential of this native host (HOLOC-73): a device id and its bearer secret, for ANY
- * native-host consumer of a private Holocene endpoint. The agent-session digest read is the first
- * consumer; the Wingman session-focus routes of HOLOC-36 are the next. Native-only: nothing here is
+ * The per-install credential of this native host (HOLOC-73/107): an id and its bearer secret, for ANY
+ * native-host consumer of a private Holocene endpoint. Enrolled credentials take precedence over the
+ * build-injected sideload fallback through AutoNativeAccess. Native-only: nothing here is
  * ever handed to the WebView, the JS bridge, a log or a toString.
  */
 class DeviceCredential private constructor(val deviceId: String, internal val secret: String) {
@@ -18,8 +18,8 @@ class DeviceCredential private constructor(val deviceId: String, internal val se
 
         fun orNull(deviceId: String?, secret: String?): DeviceCredential? {
             val id = deviceId?.trim().orEmpty()
-            val value = secret?.trim().orEmpty()
-            if (!ID.matches(id) || value.length < MIN_SECRET_LENGTH) return null
+            val value = secret.orEmpty()
+            if (!ID.matches(id) || !Regex("[\\x21-\\x7e]{32,256}").matches(value) || value.startsWith("op://")) return null
             return DeviceCredential(id, value)
         }
     }
