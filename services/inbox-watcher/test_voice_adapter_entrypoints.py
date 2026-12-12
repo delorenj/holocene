@@ -2,7 +2,7 @@
 
 No import of the Hermes runtime or Vox plugin; the two functions below are compiled directly from
 read-only source at their current paths. No real TTS, upload, subprocess, network or profile is used.
-The Telegram probe intentionally documents the external VOX_VOICE override blocker.
+Vox f55d12f makes the explicitly requested voice beat the legacy process default.
 """
 import ast
 import asyncio
@@ -98,11 +98,28 @@ class Entrypoints(unittest.TestCase):
         resolve = unchanged_method(provider, 'VoxTTSProvider', '_resolve_voice', kwargs)
         instance = SimpleNamespace(_env_voice=env_voice, _resolve_default_voice=lambda: 'rick')
         with patch.dict(os.environ, {'VOX_VOICE': 'legacy-pin'}):
-            self.assertEqual(resolve(instance, 'carlin'), 'legacy-pin')
+            self.assertEqual(resolve(instance, 'carlin'), 'carlin')
+            for blank in (None, '', '   '):
+                self.assertEqual(resolve(instance, blank), 'rick')
         with patch.dict(os.environ, {'VOX_VOICE': ''}):
             self.assertEqual(resolve(instance, 'carlin'), 'carlin')
+        kwargs['DEFAULT_VOICE'] = 'builtin'
+        default = unchanged_method(provider, 'VoxTTSProvider', '_resolve_default_voice', kwargs)
+        configured = SimpleNamespace(_default_voice='constructor', _service_config=lambda: {'voice': 'service'},
+                                     _env_voice=env_voice)
+        with patch.dict(os.environ, {'VOX_VOICE': 'legacy-pin'}):
+            self.assertEqual(default(configured), 'constructor')
+            configured._default_voice = None
+            self.assertEqual(default(configured), 'service')
+            configured._service_config = lambda: {}
+            self.assertEqual(default(configured), 'legacy-pin')
+        with patch.dict(os.environ, {'VOX_VOICE': ''}):
+            self.assertEqual(default(configured), 'builtin')
     def test_actual_hermes_plugin_dispatch_transfers_two_profile_voices_to_vox(self):
-        plugin_path = HERMES / 'tools/tts_tool_plugins.py'
+        # Hermes moved plugin dispatch from tools/tts_tool_plugins.py to speech/synthesis/plugins.py.
+        plugin_path = HERMES / 'speech/synthesis/plugins.py'
+        if not plugin_path.is_file():
+            plugin_path = HERMES / 'tools/tts_tool_plugins.py'
         if not plugin_path.is_file() or not VOX_PLUGIN.is_file():
             self.skipTest('read-only installed Hermes/Vox sources unavailable on this host')
         namespace = {'Any': typing.Any, 'Optional': typing.Optional, 'logger': SimpleNamespace(info=Mock()),
@@ -127,7 +144,7 @@ class Entrypoints(unittest.TestCase):
         self.assertEqual(observed, ['carlin', 'brule'])
         with patch.dict(os.environ, {'VOX_VOICE': 'legacy-pin'}):
             dispatch('fixture', 'mock.ogg', 'vox', {'voice': 'carlin'})
-        self.assertEqual(observed[-1], 'legacy-pin')
+        self.assertEqual(observed[-1], 'carlin')
 
 
 if __name__ == '__main__':

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from test_converse import decision
 from test_converse_pipeline import DEVICE, ConverseHarness
-from test_inbox_watcher import BUCKET_DIR, VOX_TEXTS, VOX_VOICES, facts, iw, mc_, progress_fact  # noqa: F401
+from test_inbox_watcher import BUCKET_DIR, HERMES, VOX_TEXTS, VOX_VOICES, facts, iw, mc_, progress_fact  # noqa: F401
 
 import converse as cv  # noqa: E402
 
@@ -170,7 +170,11 @@ class DeskWait(HoldHarness, unittest.TestCase):
         self.assertEqual(len(VOX_TEXTS), 1)
 
     def test_the_cue_speaks_in_the_tiles_voice_and_falls_back_to_the_default_when_vox_lacks_it(self):
-        self.flag(mode="on", agents="holocene-pm", routes=self.routes, tiles={"holocene-pm": {"voice": "walken"}})
+        # ef5a6e6 retired tile overrides in favor of the registered profile.
+        config = HERMES / "holocene-pm" / "config.yaml"
+        self.addCleanup(config.unlink, missing_ok=True)
+        config.write_text("tts: {voice: walken}\n")
+        self.flag(mode="on", agents="holocene-pm", routes=self.routes, tiles={"holocene-pm": {"voice": "carlin"}})
         self.slow(1.0)
         with unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0):
             key, m = self.say("What's Holocene working on?")
@@ -178,15 +182,18 @@ class DeskWait(HoldHarness, unittest.TestCase):
         (c1,) = self.holds(key)
         self.assertEqual(c1["voice"], "walken")
         self.assertEqual(VOX_VOICES[VOX_TEXTS.index(c1["spoken_text"])], "walken")
-        # a tile voice vox does not know: the default voice, at once
+        # A registered voice vox does not know falls back to the emergency voice.
         VOX_TEXTS.clear(); VOX_VOICES.clear()
-        self.flag(mode="on", agents="holocene-pm", routes=self.routes, tiles={"holocene-pm": {"voice": "nosuchvoice"}})
+        config.write_text("tts: {voice: nosuchvoice}\n")
         with unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0):
             key, m = self.say("What is the board doing?")
             self.wait_for(lambda: len(self.holds(key)) == 1, "the fallback cue")
         (c1,) = self.holds(key)
         self.assertEqual(c1["voice"], iw.VOICE)
-        self.assertIn(c1["spoken_text"], VOX_TEXTS)
+        choice = m["voice_lock"]
+        self.assertEqual(choice["source"], "emergency_fallback")
+        self.assertEqual(choice["fallback"], "voice_not_found")
+        self.assertEqual(VOX_VOICES[VOX_TEXTS.index(c1["spoken_text"])], iw.VOICE)
 
     def test_the_phrasebank_serves_the_cue_from_disk_after_its_first_render(self):
         self.w.phrases = iw.PhraseBank(Path(tempfile.mkdtemp(prefix="pb-hold-")), enabled=True)
@@ -239,7 +246,8 @@ class DeskWait(HoldHarness, unittest.TestCase):
         self.w._hold_run(m, 77, "One sec.", "hold_cue", lambda mm: next(answers), since=time.time(), cid=None)
         d = [kw for ev, kw in self.logs if ev == "hold_cue_dropped" and kw.get("stage") == "uploaded"]
         self.assertEqual(len(d), 1)
-        self.assertTrue(d[0]["removed"])
+        # cc3761f moved retraction to the shared audio-attempt cleanup.
+        self.assertIn(d[0]["progress_key"], [kw.get("object") for ev, kw in self.logs if ev == "stale_audio_retracted"])
         self.assertFalse((BUCKET_DIR / d[0]["progress_key"]).exists())
         self.assertEqual(self.holds(key), [])
         self.assertNotEqual(m.get("narr_count"), 77)
@@ -313,7 +321,8 @@ class OperatorOnCall(HoldHarness, unittest.TestCase):
             self.w._hold_run(m, 77, "One sec.", "hold_cue", lambda mm: None, since=time.time(), cid=None)
         d = [kw for ev, kw in self.logs if ev == "hold_cue_dropped"]
         self.assertEqual([(x["reason"], x["stage"]) for x in d], [("operator_on_call", "uploaded")])
-        self.assertTrue(d[0]["removed"])
+        # cc3761f moved retraction to the shared audio-attempt cleanup.
+        self.assertIn(d[0]["progress_key"], [kw.get("object") for ev, kw in self.logs if ev == "stale_audio_retracted"])
         self.assertFalse((BUCKET_DIR / d[0]["progress_key"]).exists())
         with unittest.mock.patch.object(iw, "call_state", return_value={"on_call": True}):
             with self.w.mu:
