@@ -170,7 +170,7 @@ class PublicationRaces(unittest.TestCase):
                                      [] if kind == "cancel" else ["voice_round_changed"])
                     self.assertEqual(m, before)
                     self.w.fact_fast.assert_not_called()
-                    self.w.status.assert_not_called()
+                    self.assertNotIn("audio_withdrawals", m, "stale cleanup must finish its confirmed absence barrier")
                     uploads = [a for a in calls if a[0] == "cp"]
                     removes = [a for a in calls if a[0] == "rm"]
                     self.assertEqual(len(uploads), int(boundary != "before_upload"))
@@ -382,7 +382,7 @@ class PublicationRaces(unittest.TestCase):
             with self.w._audio_attempt(m, {"chunk_prefix": prefix}) as pending:
                 pending.extend(sorted(announced))
                 self.cancel_idle(m)
-                self.assertEqual(self.w._withdrawn_audio, {}, "an in-flight attempt owns the withdrawal")
+                self.assertTrue(self.w._withdrawn_audio, "in-flight cancel must persist withdrawal immediately")
             self.w._drain_withdrawn_audio()
         self.assertEqual(self.rm_counts(store), {iw.mc_.s3_url(k): 1 for k in announced})
         self.assertEqual(store.live, set())
@@ -549,7 +549,7 @@ class PublicationRaces(unittest.TestCase):
                 self.w.process_control()
                 seen["file_kept"] = retry_file.exists()
                 seen["status"] = m["status"]
-            real_discard(keys)
+            return real_discard(keys)
         with patch.object(iw, "STATE_DIR", control.parent):
             with self.w.mu:
                 self.w.process_control()
@@ -644,8 +644,8 @@ class PublicationRaces(unittest.TestCase):
                 with self.w._audio_attempt(m, {}) as inner:   # a publisher attempt whose token names no prefix
                     inner.extend([c01, unannounced])
                     self.cancel_idle(m)
-                self.assertEqual(self.rm_counts(store), {iw.mc_.s3_url(unannounced): 1}, "inner removed only the unannounced key")
-                self.assertIn(c01, m["voiced_keys"].values(), "c01 is still advertised: it is the outer owner's to withdraw")
+                self.assertEqual(self.rm_counts(store), {}, "no deletes until the outer upload owner exits")
+                self.assertNotIn("voiced_keys", m, "cancel clears/persists cursors immediately, not at attempt exit")
             self.w._drain_withdrawn_audio()
         counts = self.rm_counts(store)
         self.assertEqual(counts[iw.mc_.s3_url(unannounced)], 1)
@@ -987,7 +987,7 @@ class PublicationRaces(unittest.TestCase):
                         self.assertEqual(m, before)
                         self.w.fact.assert_not_called()
                         self.w.fact_fast.assert_not_called()
-                        self.w.status.assert_not_called()
+                        self.assertNotIn("audio_withdrawals", m, "stale cleanup must complete its absence barrier")
                         uploads = [a for a in calls if a[0] == "cp"]
                         removes = [a for a in calls if a[0] == "rm"]
                         self.assertEqual(len(uploads), int(boundary != "after_render"))

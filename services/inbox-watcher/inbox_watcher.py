@@ -722,7 +722,7 @@ class LaneProbe:
 def put_status_object(key: str, body: bytes) -> tuple[bool, str]:
     """Upload one status document (mc pipe, JSON, no-store). (ok, error)."""
     try:
-        r = mc_.mc_pipe(mc_.s3_url(key), body, STATUS_ATTR)
+        r = mc_.mc_pipe(key if key.startswith(f"{mc_.S3_ALIAS}/") else mc_.s3_url(key), body, STATUS_ATTR)
     except Exception as e:  # noqa: BLE001
         return False, f"{type(e).__name__}: {e}"[:200]
     if r.returncode != 0:
@@ -783,33 +783,65 @@ class StatusWriter:
 
     def __init__(self, upload=put_status_object):
         self._upload = upload
-        self._pending: dict[str, bytes] = {}
+        self._pending: dict[str, tuple[int, bytes]] = {}
         self._cv = threading.Condition()
+        # Taking AND uploading are serialized, including drain() racing the background writer.
+        self._io = threading.Lock()
+        self._versions: dict[str, int] = {}
+        self._confirmed: dict[str, int] = {}
+        self._forbidden: dict[str, set[str]] = {}
         self._last_err: str | None = None
         self.written = 0
 
-    def put(self, key: str, doc: dict) -> None:
-        body = json.dumps(doc, separators=(",", ":"), default=str).encode()
+    def put(self, key: str, doc: dict) -> int:
         with self._cv:
-            self._pending[key] = body
+            version = self._versions.get(key, 0) + 1
+            self._versions[key] = version
+            body = json.dumps(self._scrub(doc, self._forbidden.get(key, set())),
+                              separators=(",", ":"), default=str).encode()
+            self._pending[key] = (version, body)
             self._cv.notify()
+            return version
+
+    @staticmethod
+    def _scrub(value, forbidden):
+        if isinstance(value, dict):
+            return {k: StatusWriter._scrub(v, forbidden) for k, v in value.items()}
+        if isinstance(value, list):
+            return [StatusWriter._scrub(v, forbidden) for v in value]
+        return None if isinstance(value, str) and value in forbidden else value
+
+    def forbid(self, key: str, objects) -> None:
+        """Fence subsequent stale snapshots too, not just the currently pending document."""
+        with self._cv:
+            self._forbidden.setdefault(key, set()).update(objects)
+
+    def confirmed(self, receipts: dict[str, int]) -> bool:
+        with self._cv:
+            return bool(receipts) and all(self._confirmed.get(k, 0) >= v for k, v in receipts.items())
 
     def pending(self) -> int:
         with self._cv:
             return len(self._pending)
 
-    def _take(self, wait: float | None) -> tuple[str, bytes] | None:
+    def _take(self, wait: float | None) -> tuple[str, int, bytes] | None:
         with self._cv:
             if not self._pending and wait:
                 self._cv.wait(wait)
             if not self._pending:
                 return None
             key = next(iter(self._pending))
-            return key, self._pending.pop(key)
+            version, body = self._pending.pop(key)
+            return key, version, body
 
-    def _write(self, key: str, body: bytes) -> bool:
-        ok, err = self._upload(key, body)
+    def _write(self, key: str, version: int, body: bytes) -> bool:
+        try:
+            ok, err = self._upload(key, body)
+        except Exception as exc:  # a transport exception retains exactly the same work as a failed response
+            ok, err = False, f"{type(exc).__name__}: {exc}"[:200]
         if ok:
+            with self._cv:
+                self._confirmed[key] = version
             self.written += 1
             self._last_err = None
             return True
@@ -817,17 +849,19 @@ class StatusWriter:
             log("status_write_failed", "warn", key=key, error=err)
         self._last_err = err
         with self._cv:
-            self._pending.setdefault(key, body)  # retried unless something newer replaced it meanwhile
+            self._pending.setdefault(key, (version, body))
         return False
+
+    def _once(self, wait=None) -> bool | None:
+        with self._io:
+            item = self._take(wait)
+            return self._write(*item) if item else None
 
     def drain(self) -> int:
         """Write everything pending now, on the caller's thread (tests, shutdown). Returns how many went up."""
         n = 0
         for _ in range(1000):
-            item = self._take(None)
-            if item is None:
-                break
-            if not self._write(*item):
+            if not self._once():
                 break
             n += 1
         return n
@@ -835,8 +869,7 @@ class StatusWriter:
     def start(self) -> None:
         def loop():
             while not STOP:
-                item = self._take(1.0)
-                if item and not self._write(*item):
+                if self._once(1.0) is False:
                     time.sleep(2.0)
         threading.Thread(target=loop, name="status-writer", daemon=True).start()
 
@@ -903,6 +936,7 @@ def status_doc(m: dict) -> dict:
         "command_id": m.get("command_id"), "lane": m.get("lane"),
         "late": bool(m.get("late")), "escalated": bool(m.get("escalated")),
         "reply_key": m.get("reply_key"),
+        "earshot_key": m.get("earshot_key"), "earshot_text_key": m.get("earshot_text_key"),
         # the interactive turn passed the gateway's wall clock and kept running (the reply comes late, no re-run)
         "detached": detached_now(m),
     }
@@ -951,7 +985,7 @@ def memo_lane(m: dict) -> str:
 
 
 class Watcher:
-    def __init__(self, state: State):
+    def __init__(self, state: State, *, status_writer: StatusWriter | None = None):
         self.s = state
         self.last_list_err = None
         self.last_list_s = 0.0          # how long the last inbox listing took (paces the next one)
@@ -965,6 +999,7 @@ class Watcher:
         # (_drain_withdrawn_audio); a memo with keys here is draining (_audio_draining): retry/late-rescue wait. Mirrored in the
         # memo's state.json field `withdrawn_audio` and reloaded at start-up (_load_withdrawn_audio).
         self._withdrawn_audio: dict[str, set[str]] = {}
+        self._withdrawal_barriers: dict[str, dict[str, int]] = {}
         self._audio_attempts: dict[str, int] = {}       # memo key -> _audio_attempt()s in flight: they own a cancel's withdrawal
         # memo key -> objects an attempt of the CURRENT attempt-group already took for removal (unannounced pending keys and
         # withdrawn announced ones): sibling attempts of one round never remove the same object twice. Dropped when the
@@ -982,7 +1017,7 @@ class Watcher:
                       "converse": concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="converse")}
         self.last_rescue = 0.0
         self.lane_probe: LaneProbe | None = None  # started by main(); tests leave it off
-        self.status_writer = StatusWriter()       # its thread is started by main(); tests drain() it
+        self.status_writer = status_writer or StatusWriter()  # started by main(); tests inject inert transport
         self.narrating: set[str] = set()          # memo keys with a progress render in flight
         self.hold_last: dict[str, str] = {}       # per tile: the hold-cue line its car heard last (never twice in a row)
         self.hold_long: set[str] = set()          # hold-cue lines whose render was longer than HOLD_MAX_CLIP_S: not used again
@@ -1003,12 +1038,12 @@ class Watcher:
         self._load_withdrawn_audio()
 
     def _load_withdrawn_audio(self) -> None:
-        """Startup: objects a previous process stopped advertising (state.json `withdrawn_audio`, saved with the cursor clear)
-        but never finished removing are queued again; the first tick's drain removes them."""
-        for m in self.s.memos.values():
-            keys = m.get("withdrawn_audio")
-            if isinstance(keys, list) and keys:
-                self._withdrawn_audio.setdefault(m["key"], set()).update(k for k in keys if isinstance(k, str))
+        """Recover intents, including the old list-only format. Never trust an earlier process's publication receipt."""
+        with self.mu:
+            for m in self.s.memos.values():
+                keys = m.get("withdrawn_audio")
+                if isinstance(keys, list) and keys:
+                    self._queue_audio_withdrawal(m, keys)
 
     def choose_lane(self) -> tuple[str, str | None]:
         """(lane, reason). The configured lane, unless it is interactive and the BATCH lane is the better bet.
@@ -1156,14 +1191,22 @@ class Watcher:
                 error=None if ok else err)
         return dict(self.contract_ok)
 
-    def status(self, m: dict) -> None:
+    def status(self, m: dict) -> dict[str, int]:
         """Queue the memo's status object for the car (never blocks; the writer thread uploads it)."""
         if not m.get("agent"):
-            return  # a key with no agent was never going anywhere: nothing for a tile to show
+            return {}
         try:
-            self.status_writer.put(mc_.status_key_for(m["key"], m["memo_id"]), status_doc(m))
+            key = mc_.status_key_for(m["key"], m["memo_id"])
+            doc = status_doc(m)
+            destinations = [key, f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{key}"]
+            retired = set(m.get("withdrawn_audio") or [])
+            retired |= {k.split("/", 2)[2] for k in retired if k.startswith(f"{mc_.S3_ALIAS}/")}
+            for destination in destinations:
+                self.status_writer.forbid(destination, retired)
+            return {destination: self.status_writer.put(destination, doc) for destination in destinations}
         except Exception as e:  # noqa: BLE001 - the car's view never stops the pipeline
             log("status_failed", "warn", memo_id=m["memo_id"], key=m["key"], error=f"{type(e).__name__}: {e}"[:200])
+            return {}
 
     def flush_outbox(self) -> None:
         box = self.s.data["outbox"]
@@ -1431,15 +1474,8 @@ class Watcher:
         log("memo_cancelled", "warn", memo_id=m["memo_id"], key=m["key"], agent=m["agent"], stage=stage,
             after_dispatch=after, command_id=m.get("command_id") if after else None,
             retry_with=f"mise run memo:retry {m['memo_id']}")
-        # Single owner of the announced chunks: an audio attempt in flight withdraws them itself when it ends (_audio_attempt,
-        # which sees the memo cancelled), so cancel queues nothing then. Idle cancel (no attempt) withdraws here, under the
-        # caller's mu, and the tick removes the objects outside it; the memo is busy until that has finished.
-        # The keys are also recorded in the memo (m["withdrawn_audio"]) before the save below, so state.json never forgets
-        # objects it stopped advertising: a crash before the rm finishes re-queues them at start-up.
-        if not self._audio_attempts.get(m["key"]):
-            gone = self._withdraw_announced(m, self._round_chunk_prefix(m), refresh=False)
-            if gone:
-                self._withdrawn_audio.setdefault(m["key"], set()).update(gone)
+        # Clear/persist now even with an upload in flight; deletion waits for the last attempt to finish.
+        self._withdraw_round(m, self._round_chunk_prefix(m))
         self.status(m)
         self.s.save()
 
@@ -2960,34 +2996,11 @@ class Watcher:
     # -- speak (worker thread) --
 
     def retract_reply(self, m: dict, rkey: str, ekey: str | None) -> None:
-        """A memo:cancel landed while the reply was uploading: take back what just went up (the car's replies/ object, the
-        Earshot audio and its text), best effort and logged, so the pad and the phone do not speak a cancelled reply. A
-        removed Earshot object is forgotten, so a later `memo:retry` drops a fresh one; one that could not be removed stays
-        recorded and is not dropped again."""
-        targets = [("reply", mc_.s3_url(rkey), None)] if rkey else []
-        # the chunks the car may already be speaking from (replies/...-cNNofMM.opus)
-        for ckey in (m.get("voiced_keys") or {}).values():
-            targets.append(("reply_chunk", mc_.s3_url(ckey), None))
-        if ekey:
-            targets.append(("earshot_audio", f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{ekey}", "earshot_key"))
-        tkey = m.get("earshot_text_key")
-        if tkey:
-            targets.append(("earshot_text", f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{tkey}", "earshot_text_key"))
-        for what, url, field in targets:
-            try:
-                r = mc_.mc("rm", "--quiet", url, timeout=30)
-                ok, err = r.returncode == 0, r.stderr.strip()[-200:]
-            except Exception as e:  # noqa: BLE001 - best effort
-                ok, err = False, str(e)[:200]
-            log("reply_retracted" if ok else "reply_retract_failed", "info" if ok else "warn", memo_id=m["memo_id"], key=m["key"],
-                agent=m["agent"], what=what, object=url, **({} if ok else {"error": err}))
-            if ok and field:
-                m.pop(field, None)
-                if field == "earshot_key":
-                    m.pop("earshot_attempted", None)
-        m.pop("voiced_keys", None)
-        m.pop("reply_up", None)
-        self.s.save()
+        """Withdraw exactly the supplied reply round, then drain without holding the state lock."""
+        with self.mu:
+            prefix = rkey[:-4] + "-c" if rkey and rkey.endswith(".ogg") else None
+            self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey)
+        self._drain_withdrawn_audio()
 
     def _tile_voice(self, agent: str | None, key: str | None, default: str, m: dict | None = None) -> str:
         """Compatibility for callers without a memo; assignment inheritance is not car-only."""
@@ -3256,11 +3269,14 @@ class Watcher:
                     claimed |= doomed
                 if last:
                     self._audio_claimed.pop(mkey, None)
-            self._discard_audio(doomed)
-            if withdrawn:
-                with self.mu:                  # removed (or tried): state.json may forget them now
-                    self._forget_withdrawn(m, withdrawn)
-                    self.s.save()
+                if doomed and m is not None:
+                    self._queue_audio_withdrawal(m, doomed)
+            if m is None:
+                # Legacy callers without a memo own only never-announced scratch objects.
+                # All production reply/cue callers supply their memo below.
+                self._discard_audio(doomed)
+            else:
+                self._drain_withdrawn_audio()
 
     def _round_chunk_prefix(self, m: dict) -> str | None:
         """Under mu: the deterministic chunk prefix of the memo's current reply round (None before any round started)."""
@@ -3278,69 +3294,141 @@ class Watcher:
         then deletes. A merely running memo is NOT draining: retry is refused for it, and a cancel applies, as ever."""
         return bool(self._withdrawn_audio.get(m["key"]))
 
-    def _forget_withdrawn(self, m: dict | None, keys) -> None:
-        """Under mu: these objects have been removed (or the removal was attempted): drop them from the persisted queue."""
-        if m is None:
+    @staticmethod
+    def _audio_url(key: str) -> str:
+        return key if key.startswith(f"{mc_.S3_ALIAS}/") else mc_.s3_url(key)
+
+    def _queue_audio_withdrawal(self, m: dict, keys) -> None:
+        """Under mu: clear exact cursors and durably retain per-object intent BEFORE queuing publication.
+
+        Disk state is the authority; writer receipts are process-local and must be re-established after restart.
+        Objects remain busy through publication, rm and its successful persisted acknowledgement.
+        """
+        keys = {k for k in keys if isinstance(k, str) and k}
+        if not keys:
             return
-        left = [k for k in (m.get("withdrawn_audio") or []) if k not in keys]
-        if left:
-            m["withdrawn_audio"] = left
-        else:
-            m.pop("withdrawn_audio", None)
+        retired = keys | {k.split("/", 2)[2] for k in keys if k.startswith(f"{mc_.S3_ALIAS}/")}
+        done = m.get("voiced_keys") or {}
+        changed = bool(set(done.values()) & retired)
+        for i, key in list(done.items()):
+            if key in retired:
+                done.pop(i)
+        if done and changed:
+            m["voiced_n"] = len(done)
+        elif not done:
+            for field in ("voiced_keys", "voiced_n", "voiced_first_s", "voiced_first_ts", "voiced_last_s"):
+                m.pop(field, None)
+        for field in ("reply_key", "voiced_one", "earshot_key", "earshot_text_key", "earshot_attempted", "narr_key"):
+            if m.get(field) in retired:
+                m.pop(field, None)
+        if (m.get("reply_up") or {}).get("rkey") in retired:
+            m.pop("reply_up", None)
+        for ref in [m.get("conv"), *(m.get("followups") or []), m.get("phone_retry")]:
+            if isinstance(ref, dict):
+                for field in ("reply_key", "rkey", "earshot_key", "earshot_text_key"):
+                    if ref.get(field) in retired:
+                        ref.pop(field, None)
+        intents = m.setdefault("audio_withdrawals", {})
+        added = keys - intents.keys()
+        for key in keys:
+            intents.setdefault(key, {"attempts": 0, "next_at": 0.0, "round": m.get("reply_stamp")})
+        m["withdrawn_audio"] = sorted(intents)
+        self._withdrawn_audio.setdefault(m["key"], set()).update(keys)
+        self.s.save()
+        if added or not self._withdrawal_barriers.get(m["key"]):
+            self._withdrawal_barriers[m["key"]] = self.status(m)
+
+    def _withdraw_round(self, m: dict, prefix: str | None, *, rkey=None, ekey=None) -> set:
+        """Under mu: one path for idle/in-flight cancel, retract and abandoned attempts. No broad-prefix deletes."""
+        keys = {k for k in (m.get("voiced_keys") or {}).values()
+                if prefix and isinstance(k, str) and k.startswith(prefix)}
+        expected = prefix[:-2] + ".ogg" if prefix else None
+        if rkey:
+            keys.add(rkey)
+        for key in (m.get("reply_key"), (m.get("reply_up") or {}).get("rkey"), m.get("voiced_one")):
+            if key and key == expected:
+                keys.add(key)
+        same = bool(expected and (expected == m.get("reply_key") or
+                    expected == (m.get("reply_up") or {}).get("rkey") or prefix == self._round_chunk_prefix(m)))
+        if ekey:
+            keys.add(f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{ekey}")
+            keys.add(f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{ekey.rsplit('.', 1)[0]}.txt")
+        if same:
+            stamp = mc_.parse_iso(m.get("reply_stamp"))
+            if stamp and m.get("agent"):
+                for field, ext in (("earshot_key", "ogg"), ("earshot_text_key", "txt"), ("earshot_attempted", "ogg")):
+                    key = m.get(field)
+                    if key and key == earshot_key_for(stamp, m["agent"], m["memo_id"], ext=ext):
+                        keys.add(f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{key}")
+        self._queue_audio_withdrawal(m, keys)
+        return keys
 
     def _drain_withdrawn_audio(self) -> None:
-        """Outside mu: remove the objects of chunks that an idle memo:cancel withdrew from their cursors (see cancel_memo).
-        A key leaves _withdrawn_audio (and state.json) only after its rm has finished, so the memo stays draining for the
-        whole removal."""
-        if not self._withdrawn_audio:
-            return  # the common case at every tick end: no lock operation at all
-        if not self._drain_mu.acquire(blocking=False):
+        """Outside mu: confirmed serialized absence at BOTH destinations, then per-key rm and success-only ack.
+
+        An active attempt may still finish an upload, so no object of that memo is removed until it exits. A failed
+        publication or removal keeps the intent and bounded exponential backoff, including across process restarts.
+        """
+        if not self._withdrawn_audio or not self._drain_mu.acquire(blocking=False):
             return
         try:
             with self.mu:
-                batch = {mk: set(keys) for mk, keys in self._withdrawn_audio.items() if keys}
+                batch = {}
+                for mk, keys in self._withdrawn_audio.items():
+                    if self._audio_attempts.get(mk):
+                        continue
+                    m = self.s.memos.get(mk)
+                    if m is None:
+                        continue
+                    due = {key for key in keys if m["audio_withdrawals"][key].get("next_at", 0) <= time.time()}
+                    if due:
+                        if not self._withdrawal_barriers.get(mk):
+                            self._withdrawal_barriers[mk] = self.status(m)
+                        batch[mk] = (m, due, dict(self._withdrawal_barriers[mk]))
+                # Also makes a prior failed intent save fail closed before any external I/O.
+                self.s.save()
             if not batch:
                 return
-            try:
-                self._discard_audio(set().union(*batch.values()))
-            finally:
+            self.status_writer.drain()
+            for mk, (m, keys, barrier) in batch.items():
+                confirmed = self.status_writer.confirmed(barrier)
+                results = self._discard_audio(keys) if confirmed else {}
                 with self.mu:
-                    for mk, keys in batch.items():
-                        left = self._withdrawn_audio.get(mk, set()) - keys
-                        if left:
-                            self._withdrawn_audio[mk] = left
+                    before = copy.deepcopy(m["audio_withdrawals"])
+                    for key in keys:
+                        entry = m["audio_withdrawals"][key]
+                        if results.get(key):
+                            del m["audio_withdrawals"][key]
+                            self._withdrawn_audio[mk].discard(key)
                         else:
-                            self._withdrawn_audio.pop(mk, None)
-                        self._forget_withdrawn(self.s.memos.get(mk), keys)
+                            entry["attempts"] += 1
+                            entry["next_at"] = time.time() + min(300.0, 2.0 ** min(entry["attempts"], 8))
+                            entry["error"] = "remove_failed" if confirmed else "absence_unconfirmed"
+                    left = m["audio_withdrawals"]
+                    if left:
+                        m["withdrawn_audio"] = sorted(left)
+                    else:
+                        m.pop("audio_withdrawals", None)
+                        m.pop("withdrawn_audio", None)
+                        self._withdrawn_audio.pop(mk, None)
+                        self._withdrawal_barriers.pop(mk, None)
+                    # If this save fails, durable intents remain on disk: restart repeats a harmless exact delete.
                     try:
                         self.s.save()
-                    except Exception as e:  # noqa: BLE001 - the next save carries it
-                        log("withdrawn_audio_save_failed", "warn", error=f"{type(e).__name__}: {e}"[:200])
-            WAKE.set()  # a retry deferred behind this drain can go now
+                    except Exception:
+                        # A failed durable acknowledgement must not unblock retry in the still-running process.
+                        m["audio_withdrawals"] = before
+                        m["withdrawn_audio"] = sorted(before)
+                        self._withdrawn_audio[mk] = set(before)
+                        self._withdrawal_barriers[mk] = barrier
+                        raise
+            WAKE.set()
         finally:
             self._drain_mu.release()
 
     def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True) -> set:
-        """Under mu: forget this cancelled round's announced chunks (cursor and timing fields) and name their objects.
-        Each key leaves voiced_keys exactly once, so whichever caller (cancel_memo or a still-running attempt) takes it
-        owns its removal and a later caller finds nothing to delete."""
-        done = m.get("voiced_keys") or {}
-        mine = {i: k for i, k in done.items() if prefix and isinstance(k, str) and k.startswith(prefix)}
-        if not mine:
-            return set()
-        # recorded in the memo before the caller saves: state.json never forgets an object it stopped advertising
-        m["withdrawn_audio"] = sorted(set(m.get("withdrawn_audio") or []) | set(mine.values()))
-        for i in mine:
-            done.pop(i)
-        if done:
-            m["voiced_n"] = len(done)
-        else:
-            for k in ("voiced_keys", "voiced_n", "voiced_first_s", "voiced_first_ts", "voiced_last_s"):
-                m.pop(k, None)
-        if refresh:
-            self.status(m)
-            self.s.save()
-        return set(mine.values())
+        # Compatibility for attempt ownership: same durable path, same round restriction.
+        return self._withdraw_round(m, prefix)
 
     def _reply_owner(self, m: dict, *, selected: bool = True) -> dict:
         """Under mu: immutable publication token; never recover it from a mutable memo after rendering."""
@@ -3376,14 +3464,21 @@ class Watcher:
                 return None, None, owner
         return audio, engine, rendered
 
-    def _discard_audio(self, keys) -> None:
-        """Best effort exact-object retraction, outside mu; never erase a newer round's memo cursors."""
+    def _discard_audio(self, keys) -> dict[str, bool]:
+        """Exact-object removal outside mu. An authoritative missing-object response is idempotent success."""
+        results = {}
         for key in set(keys):
             try:
-                ok = mc_.mc("rm", "--quiet", mc_.s3_url(key), timeout=15).returncode == 0
-            except Exception:  # noqa: BLE001 - stale uploads are never announced even if removal fails
+                result = mc_.mc("rm", "--quiet", self._audio_url(key), timeout=15)
+                error = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else result.stderr
+                absent = any(message in (error or "").lower() for message in
+                             ("object does not exist", "nosuchkey", "specified key does not exist"))
+                ok = result.returncode == 0 or absent
+            except Exception:  # ambiguous errors are retained, never acknowledged
                 ok = False
+            results[key] = ok
             log("stale_audio_retracted" if ok else "stale_audio_retract_failed", "info" if ok else "warn", object=key)
+        return results
 
     def _voice_rendered(self, m: dict, choice: dict, publication: dict | None = None) -> None:
         with self.mu:
@@ -3580,6 +3675,12 @@ class Watcher:
             self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1))
 
     def step_mirror(self, m: dict) -> None:
+        with self.mu:
+            owner = self._reply_owner(m, selected=False)
+        with self._audio_attempt(m, owner):
+            self._step_mirror(m)
+
+    def _step_mirror(self, m: dict) -> None:
         """Who speaks the reply, the car or the phone (the Earshot copy), then the replied fact. Resumable: a restart
         mid-decision re-enters here with the same `reply_up`, and the decision picks up where the clock says it is."""
         with self.mu:
@@ -3609,12 +3710,16 @@ class Watcher:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         with self.mu:
+            cancelled = self._cancelled(m)
+        if cancelled:
+            log("speak_cancelled", "warn", memo_id=mid, key=key, agent=agent, reply_key=rkey, earshot_key=ekey,
+                note="cancelled while the reply was uploading; no replied fact")
+            self.retract_reply(m, rkey, ekey)
+            return
+        with self.mu:
             if self._cancelled(m):
-                # The cancel landed while the uploads were running: the memo stays cancelled and says nothing more.
-                log("speak_cancelled", "warn", memo_id=mid, key=key, agent=agent, reply_key=rkey, earshot_key=ekey,
-                    note="cancelled while the reply was uploading; no replied fact")
-                self.retract_reply(m, rkey, ekey)
-                return
+                self._withdraw_round(m, rkey[:-4] + "-c", rkey=rkey, ekey=ekey)
+                return  # tick/shutdown drains this late race, outside mu
             parts_n = up["chunks"]
             self.fact("replied", m, {
                 "reply_s3_key": rkey, "reply_text": m["reply_text"], "reply_chars": len(m["reply_text"]),
@@ -4562,7 +4667,7 @@ class Watcher:
         return None
 
     def _narrate(self, job: dict) -> None:
-        with self._audio_attempt() as pending:
+        with self._audio_attempt(self.s.memos.get(job["key"])) as pending:
             self._narrate_audio(job, pending)
 
     def _narrate_audio(self, job: dict, pending: list) -> None:
@@ -4723,7 +4828,7 @@ class Watcher:
 
     def _hold_run(self, m: dict, n: int, text: str, tag: str, still, since: float, cid: str | None) -> None:
         try:
-            with self._audio_attempt() as pending:
+            with self._audio_attempt(m) as pending:
                 self._hold_audio(m, n, text, tag, still, since, cid, pending)
         finally:
             with self.mu:

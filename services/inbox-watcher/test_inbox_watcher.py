@@ -2685,7 +2685,7 @@ class RecordingWriter(iw.StatusWriter):
 
     def put(self, key, doc):
         self.docs.append((key, json.loads(json.dumps(doc, default=str))))
-        super().put(key, doc)
+        return super().put(key, doc)
 
     def stages(self, key=None):
         out = []

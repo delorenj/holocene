@@ -47,11 +47,13 @@ class AssignedVoices(unittest.TestCase):
         self.w.hold_long = set()
         self.w.narrating = set()
         self.w._withdrawn_audio = {}
+        self.w._withdrawal_barriers = {}
         self.w._audio_attempts = {}
         self.w._audio_claimed = {}
         self.w._drain_mu = threading.Lock()
         self.w.fact = Mock()
-        self.w.status = Mock()
+        self.w.status_writer = iw.StatusWriter(upload=lambda key, body: (True, ""))
+        self.w.status = Mock(wraps=lambda m: iw.Watcher.status(self.w, m))
         self.renders = []
         self.logs = []
         for p in (
@@ -79,8 +81,10 @@ class AssignedVoices(unittest.TestCase):
         return path, "voxcpm"
 
     def memo(self, agent="tile-a", **kw):
-        return {"agent": agent, "key": agent + ".ogg", "memo_id": "test", "command_id": "cmd",
+        memo = {"agent": agent, "key": agent + ".ogg", "memo_id": "test", "command_id": "cmd",
                 "sender": {"ok": True, "host": "car"}, **kw}
+        self.w.s.memos[memo["key"]] = memo
+        return memo
 
     def choice(self, agent="tile-a", **kw):
         return self.desk.voice_choice(agent, "rick", **kw)
