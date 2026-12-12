@@ -161,6 +161,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
 
     override fun decision(d: SpeechDecision) {
+        if (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty())) heardCallbacks.remove(d.id)
         val wall = System.currentTimeMillis()
         Log.i(TAG, "${d.action} ${d.kind} id=${d.id} memo=${d.memoId ?: "-"} seq=${d.seq} mic=${d.mic} reason=${d.reason} at=$wall")
         val o = JSONObject()

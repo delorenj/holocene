@@ -195,7 +195,11 @@ previous grant. When setup is allowed and access is missing, the host offers Con
 wheel; Confirm opens the permission dialog only after checking the current grant and NO_SETUP again. Cancel
 only dismisses the offer. A moving no-grant attempt is refused without recording or queueing and the offer is
 made when NO_SETUP clears. Granting consent never starts any capture; retry Record explicitly. A dismissed
-or answered offer is not repeated for the same condition. Menu → Microphone access remains an explicit retry.
+or answered offer is not repeated for the same condition. It becomes actionable only after confirmed completion
+of its own speech, and is cancelled on input, pause, grant or restriction changes. Active capture retains its
+Stop/Cancel path. Menu → Microphone access remains an explicit retry when the offer could not be heard.
+“Wheel and speech alone” means wheel controls with spoken feedback, not speech-input recognition: a missing
+microphone grant cannot be bypassed with a new app recognizer. Platform dialog accessibility depends on the car host.
 
 A granted mic works in DRIVING, even with NO_SETUP. An explicit microphone-access action can request the
 system consent dialog only when NO_SETUP is absent (also true for a permitted restricted host). Permission

@@ -1,5 +1,17 @@
 # HOLOC-110 implementation handoff — candidate, not acceptance
 
+## Independent-review repair — 2026-12-12
+
+Repair on the same branch and worktree after independent BLOCK. The parked notice has a unique generation and arbiter ID, becomes actionable only after strict confirmed speech completion, and is cancelled by condition changes, pause or input. Capture and diagnostic Stop/Cancel take precedence. Repeated explicit moving refusals are not passively deduplicated. Native note revoked during arming releases the mic before reporting `permission_needed` (not `announced`); Wingman releases before its page-owned refusal. SpeechHost removes completion callbacks for dropped/failed/halted cues. F4 interpretation: wheel controls with spoken output, not a new speech-input recognizer or a missing-grant bypass.
+
+Checks after the source repair: targeted Gradle assemble and ReviewRepairsTest, AgentPadPolicyTest, MicrophoneReadinessTest passed; compiled `check_review_boundaries.py` passed including Activity/arbiter queued-reply invalidation, stale callback, heard activation, Cancel, repeated refusals and revoked native arming. API and web typechecks passed. These are framework stubs, not a Honda test of every callback; focus permission loss and denied focus/interrupted speech require more compiled integration coverage. The final source change after the Honda run was a semantics-preserving local variable rename, rebuilt and tested but not reinstalled on the simulator.
+
+Honda repair probe lease `l-8ce19caf03d2` released, simulator parked, QA app force-stopped. On `HOLOC_9_Honda_API33` with host microphone off, isolated debug `io.automaticai.holocene.qa110`, a synthetic localhost fixture and simulated installer metadata (NOT Play trust): moving `UxR=511` refused a no-grant record; speech queue logged failed cue start/end. Park `UxR=0` logged offer queue/start/confirmed end, then wheel play/pause opened Android permission dialog. CarInputService down/center granted via Android UI, no touch; package grant read back true. No QA recording start occurred between that grant and the next explicit record. Next driving wheel Record produced `rec start riid:719 session:713` for QA package at 16:33:21; fixture explicitly called `cancelCapture` via DevTools, and `rec stop` for the same riid/session at 16:33:42. Fixture never sends audio. This discard was not wheel input. An attempted long HAL play/pause did not produce a verifiable Cancel receipt; the back key instead switched apps. Thus wheel Cancel/no-dialog/no-capture remains unproven. Speech queue confirmed completion, but no audio tap/acoustic verification was obtained. The remaining full acceptance sequence is not proven and this candidate needs another independent review and a repeat with instrumented wheel Cancel, synthetic audio tap and final APK.
+
+Native screenshot (debug emulator; banner says simulated installer, not Play trust): https://s3.delo.sh/projects/holocene/2026-12-12/holoc-110-simulated-trust-consent/simulated-trust-consent.png . Artifact-service receipt `e3ee61ad-eb10-445f-8288-0ee10e97b2ae`: published, verified=1. OCR showed only system consent, fixture/app labels and Honda shell. A separate pre-existing unrelated rejected artifact command warning was printed; this publish succeeded.
+
+## Prior candidate record
+
 Base `0d180659e088e537bca53355bfab79b99eba232e`; branch `holoc-110-microphone-readiness`. No push, merge, release, or board mutation. This is an incomplete candidate for independent review; the simulator acceptance sequence has NOT passed.
 
 ## Changes

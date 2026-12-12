@@ -295,10 +295,17 @@ class AgentPadHost(
         onPadEvent?.invoke(PadEvent(if (capture.active) "focus_recording" else "focus_idle"))
         if (hostSpeaks && !alreadySpoken) speakUi(message)
     }
+    private fun focusPermissionRefused() {
+        // The visible page owns this message; never claim native has already spoken a queued cue.
+        js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(MicrophoneAccess.BLOCKED)},false)")
+        onPadEvent?.invoke(PadEvent("focus_idle"))
+        if (!visible) onMicrophoneRefused?.invoke()
+    }
+
     private val capture = FocusCapture(activity.applicationContext, speech, { focusCaptureState(it) }, permissionReady = {
-        val granted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!granted) onMicrophoneRefused?.invoke()
-        granted
+        activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }, permissionLost = {
+        focusPermissionRefused()
     }) { text ->
         onPadEvent?.invoke(PadEvent("focus_idle"))
         js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
@@ -611,9 +618,8 @@ class AgentPadHost(
         val attempt = captureAttempt ?: return
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             microphoneConsent.request(REQUEST_NATIVE_MIC, attempt, false, restrictions.noSetup, explicit = false)
-            onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED)
             speech.recordingEnded()
-            startResult(false, MicrophoneAccess.BLOCKED_ANNOUNCED)
+            startResult(false, "permission_needed")
             return
         }
         val err = recorder.start(attempt)
@@ -646,8 +652,7 @@ class AgentPadHost(
             announcing = true
             if (beforeRecord?.invoke(name, go) != true) speech.arm(null, go)
         } else if (consent == MicrophoneConsent.Step.BLOCKED) {
-            if (onMicrophoneRefused != null) onMicrophoneRefused?.invoke() else speakUi(MicrophoneAccess.BLOCKED)
-            startResult(false, MicrophoneAccess.BLOCKED_ANNOUNCED)
+            startResult(false, "permission_needed")
         } else {
             state.requestNative()
             nativePermissionAttempt = attempt
@@ -703,10 +708,7 @@ class AgentPadHost(
                         activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOCUS_MIC)
                     }
                     MicrophoneConsent.Step.PENDING -> focusCaptureState("Microphone permission is awaiting an answer. Retry explicitly after it closes.")
-                    MicrophoneConsent.Step.BLOCKED -> {
-                        onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED)
-                        focusCaptureState(MicrophoneAccess.BLOCKED, alreadySpoken = true)
-                    }
+                    MicrophoneConsent.Step.BLOCKED -> focusPermissionRefused()
                 }
             }
         }

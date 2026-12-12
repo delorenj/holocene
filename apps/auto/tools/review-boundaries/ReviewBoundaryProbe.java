@@ -299,8 +299,8 @@ public class ReviewBoundaryProbe {
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;put(p,"restrictions",HostUx.Companion.getUNKNOWN());((android.app.Activity)get(p,"activity")).permission=-1;
     DriveControls controls=(DriveControls)get(a,"controls");controls.setActive(true);controls.setNavigating(false);controls.onCommand(Keys.ENTER,30000);check(controls.locked(30010),"probe did not enter pending native lock");
     Object b=bridge(p);invoke(b,"beginCapture",new Class[]{String.class,String.class},"blocked:one","Agent");
-    check(scripts(p).stream().anyMatch(x->x.contains(MicrophoneAccess.BLOCKED_ANNOUNCED)),"page failed state not correlated/annotated");
-    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","",MicrophoneAccess.BLOCKED_ANNOUNCED));
+    check(scripts(p).stream().anyMatch(x->x.contains("permission_needed")&&!x.contains("permission_needed_announced")),"page falsely marked refusal heard");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
     check(starts.size()==1&&text(starts.get(0)).equals(MicrophoneAccess.BLOCKED),"blocked press emitted duplicate or no native cue");check(!controls.locked(30010)&&!p.recordingLive(),"blocked failure left native/page input lock");
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_denied"));check(starts.size()==1,"other permission denial suppressed");
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("sound","","","native_ready"));check(starts.size()==1&&text(starts.get(0)).contains("Browser audio unlock is not required"),"native sound status never reached arbiter");
@@ -683,5 +683,35 @@ public class ReviewBoundaryProbe {
     check(get(a,"mappingRepairNotice")==null,"a notice heard to its end was kept for ever");
     System.out.println("PASS actual MainActivity/SpeechHost: the SR-3 repair notice survives a dropped cue and is consumed only when heard to its end");
   }
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  static void microphoneReadinessBoundaries()throws Exception {
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> decisions=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,decisions);AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+    android.os.SystemClock.now=50000;
+    v.getArbiter().offer(new Utterance("reply:110",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+    invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    MicrophoneReadiness r=(MicrophoneReadiness)get(a,"microphoneReadiness");
+    check(!r.getOfferOpen() && v.getArbiter().getQueued().size()==1,"unheard offer intercepted input");
+    String id=(String)get(a,"microphoneOfferId");
+    put(a,"hostUx",HostUx.Companion.getUNKNOWN());invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    check(!r.getOfferOpen() && v.getArbiter().getQueued().isEmpty(),"stale cue survived restriction");
+    v.getArbiter().finished("reply:110","");check(v.getArbiter().getCurrent()==null,"stale cue played after reply");
+    ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();
+    check(!r.getOfferOpen() && a.requests==0,"stale callback opened offer");
+    put(a,"hostUx",HostUx.Companion.getPARKED());invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    id=(String)get(a,"microphoneOfferId");
+    check(!r.getOfferOpen(),"playing offer was prematurely active");
+    ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();
+    check(r.getOfferOpen(),"heard offer did not activate");
+    invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));
+    check(!r.getOfferOpen() && a.requests==0,"Cancel prompted");
+    put(a,"hostUx",HostUx.Companion.getUNKNOWN());invoke(a,"microphoneRefused",new Class[]{});invoke(a,"microphoneRefused",new Class[]{});
+    check(decisions.stream().filter(d->d.getAction().equals("queued")&&d.getId().startsWith("action:")).count()>=2,"repeated attempts suppressed");
+    put(p,"captureAttempt","revoked:110");put(p,"correlatedCapture",true);put(p,"announcing",true);
+    v.getArbiter().reset();v.getArbiter().arm(null,()->Unit.INSTANCE);
+    invoke(p,"startNative",new Class[]{});
+    check(v.getArbiter().getMic()==SpeechArbiter.Mic.IDLE && !p.recordingLive(),"revoked arming did not release mic");
+    check(scripts(p).stream().anyMatch(x->x.contains("revoked:110")&&x.contains("permission_needed")&&!x.contains("announced")),"revoked attempt falsely marked spoken");
+    System.out.println("PASS compiled Activity/arbiter: unheard and stale offer, queued reply invalidation, heard activation, Cancel, repeated refusals and revoked native arming");
+  }
+  public static void main(String[]args)throws Exception{microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }

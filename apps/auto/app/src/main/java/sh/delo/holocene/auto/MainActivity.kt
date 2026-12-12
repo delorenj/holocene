@@ -69,6 +69,8 @@ class MainActivity : Activity() {
     private val learnSwallowed = HashSet<Int>()
     private val microphoneConsent = MicrophoneConsent()
     private val microphoneReadiness = MicrophoneReadiness()
+    private var microphoneOfferId: String? = null
+    private var microphoneOfferGeneration = 0
     private var permissionResultBeforeResume = false
     private val spokenActions = SpokenActions()
     private var learnHold = false
@@ -356,21 +358,40 @@ class MainActivity : Activity() {
 
     private fun microphoneGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    private fun cancelMicrophoneOffer() {
+        microphoneOfferGeneration++
+        val id = microphoneOfferId
+        microphoneOfferId = null
+        microphoneReadiness.cancel()
+        if (id != null) voice.arbiter.cancel(id, "offer_invalidated")
+        recomputeNavigation()
+    }
+
     private fun showMicrophoneNotice(notice: MicrophoneReadiness.Notice) {
         when (notice) {
             MicrophoneReadiness.Notice.PARKED_OFFER -> {
-                spokenActions.close()
-                recomputeNavigation()
-                sayAction("Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.")
+                val generation = ++microphoneOfferGeneration
+                val id = "microphone-offer:$generation"
+                microphoneOfferId = id
+                voice.cue(id, SpeechKind.CUE, UiReadback.parts("Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."),
+                    SpeechArbiter.CUE_WAIT_MS, group = "microphone-offer", deferrable = false, readback = true) {
+                    if (generation == microphoneOfferGeneration && resumed && voice.arbiter.mic == SpeechArbiter.Mic.IDLE &&
+                        !pad.recordingLive() && microphoneReadiness.heard(microphoneGranted(), hostUxForPermission().noSetup)) {
+                        microphoneOfferId = null
+                        recomputeNavigation()
+                    }
+                }
             }
             MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(MicrophoneAccess.BLOCKED)
             MicrophoneReadiness.Notice.NONE -> Unit
         }
-        recomputeNavigation()
     }
 
     private fun refreshMicrophoneReadiness() {
-        showMicrophoneNotice(microphoneReadiness.observe(microphoneGranted(), hostUxForPermission().noSetup))
+        val granted = microphoneGranted()
+        val noSetup = hostUxForPermission().noSetup
+        if (granted || noSetup) cancelMicrophoneOffer()
+        showMicrophoneNotice(microphoneReadiness.observe(granted, noSetup))
     }
 
     private fun microphoneRefused() {
@@ -746,21 +767,22 @@ class MainActivity : Activity() {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
-            if (microphoneReadiness.offerOpen) {
+            if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
+                cancelMicrophoneOffer()
+                cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
+            }
+            if (microphoneReadiness.offerOpen && !pad.recordingLive() && voice.arbiter.mic == SpeechArbiter.Mic.IDLE) {
                 when (action) {
-                    DriveAction.CANCEL -> { microphoneReadiness.cancel(); recomputeNavigation(); sayAction("Microphone offer dismissed. Nothing recorded."); return }
+                    DriveAction.CANCEL -> { cancelMicrophoneOffer(); sayAction("Microphone offer dismissed. Nothing recorded."); return }
                     DriveAction.TOGGLE_RECORD -> {
                         val allowed = microphoneReadiness.confirm(microphoneGranted(), hostUxForPermission().noSetup)
-                        recomputeNavigation()
+                        cancelMicrophoneOffer()
                         if (allowed) hasMicPermission() else sayAction("Microphone offer no longer available. Nothing recorded.")
                         return
                     }
-                    else -> { microphoneReadiness.cancel() }
+                    else -> cancelMicrophoneOffer()
                 }
-            }
-            if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
-                cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
-            }
+            } else if (microphoneOfferId != null || microphoneReadiness.offerOpen) cancelMicrophoneOffer()
             if (action == DriveAction.MENU) {
                 if (pad.recordingLive()) { sayAction("Microphone busy. Stop or cancel first."); return }
                 openActions(); return
@@ -785,6 +807,7 @@ class MainActivity : Activity() {
             pad.control(action, "wheel")
             return
         }
+        if (microphoneOfferId != null || microphoneReadiness.offerOpen) cancelMicrophoneOffer()
         if (r.refusal == Refusal.NOT_RECORDING && speaking()) {
             // A held Cancel with no note, menu or capture open used to vanish; the driver hears that nothing was cancelled.
             voice.cue("cue:idle-cancel:${SystemClock.elapsedRealtime()}", SpeechKind.CUE, listOf(SpeechPart.Say("Nothing to cancel.")),
@@ -1159,6 +1182,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        cancelMicrophoneOffer()
         syncWheel() // hands the media keys back to the radio
         voice.dropFeedback()
         // Leaving the screen (a wheel "Source" key opening the car's own UI, say) must not strand the lines just

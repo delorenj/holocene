@@ -7,6 +7,8 @@ class MicrophoneReadinessTest {
     @Test fun parkedOfferIsOnceAndNeverPromptsByObservation() {
         val r = MicrophoneReadiness()
         assertEquals(MicrophoneReadiness.Notice.PARKED_OFFER, r.observe(false, false))
+        assertFalse(r.offerOpen)
+        assertTrue(r.heard(false, false))
         assertTrue(r.offerOpen)
         repeat(4) { assertEquals(MicrophoneReadiness.Notice.NONE, r.observe(false, false)) }
         r.cancel()
@@ -18,9 +20,10 @@ class MicrophoneReadinessTest {
         val r = MicrophoneReadiness()
         assertEquals(MicrophoneReadiness.Notice.NONE, r.observe(false, true))
         assertEquals(MicrophoneReadiness.Notice.MOVING_REFUSAL, r.refusedMoving(false, true))
-        assertEquals(MicrophoneReadiness.Notice.NONE, r.refusedMoving(false, true))
+        assertEquals(MicrophoneReadiness.Notice.MOVING_REFUSAL, r.refusedMoving(false, true))
         assertFalse(r.offerOpen)
         assertEquals(MicrophoneReadiness.Notice.PARKED_OFFER, r.observe(false, false))
+        assertTrue(r.heard(false, false))
         assertTrue(r.confirm(false, false))
         assertFalse(r.confirm(false, false))
         assertFalse(r.offerOpen)

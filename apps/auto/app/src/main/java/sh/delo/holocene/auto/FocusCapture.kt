@@ -38,6 +38,7 @@ class FocusCapture(
     private val speech: SpeechHost,
     private val onState: (String) -> Unit = {},
     private val permissionReady: () -> Boolean = { true },
+    private val permissionLost: () -> Unit = {},
     private val onText: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -69,7 +70,7 @@ class FocusCapture(
         // Opening cue and tone finish before the mic opens. The same arbiter holds replies until release.
         speech.arm(listOf(SpeechPart.Say("Opening spoken capture. Speak after the tone. Stop to finish, Cancel to discard."), SpeechPart.Tone(DriveSpeech.Tone.START))) {
             if (recognizer !== engine || token != mine) return@arm
-            if (!permissionReady()) { cancel("permission revoked"); return@arm }
+            if (!permissionReady()) { cancel("permission revoked"); permissionLost(); return@arm }
             speech.recordingStarted()
             listen(engine, mine)
         }
