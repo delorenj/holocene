@@ -1,12 +1,19 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { newEnrollmentNonce, parseEnrollmentPublicKey, verifyEnrollmentProof } from "./auto-enrollment-proof.js";
+import { EnrollmentFenceBusy, withEnrollmentFence, type EnrollmentFence } from "./auto-enrollment-fence.js";
 
 type Row = { id: string; key: string; challenge: string; code: string; state: string; expires: number };
-export type EnrollmentIssuer = { issue: (installId: string) => Promise<{ secret: string; reference: string }> };
-export type EnrollmentRegistry = { ready?: () => Promise<void>; enroll: (installId: string, reference: string, expectedDigest: string) => Promise<void>; revokeMatching?: (installId: string, reference: string) => Promise<void> };
+export type EnrollmentIssuer = { issue: (installId: string, fence: EnrollmentFence) => Promise<{ secret: string; reference: string }> };
+export type RegistryDisposition = "revoked" | "absent";
+export type EnrollmentRegistry = {
+  ready?: () => Promise<void>;
+  enroll: (installId: string, reference: string, expectedDigest: string, fence: EnrollmentFence) => Promise<void>;
+  revokeMatching?: (installId: string, reference: string, fence: EnrollmentFence) => Promise<RegistryDisposition>;
+};
 export class EnrollmentError extends Error { constructor(public readonly status: number, public readonly code: string) { super(code); } }
 const invalid = () => new EnrollmentError(400, "invalid_request");
 const conflict = () => new EnrollmentError(409, "unavailable");
@@ -18,15 +25,26 @@ export function enrollmentReference(id: string): string { return `op://DeLoSecre
 
 export class EnrollmentStore {
   private db: DatabaseSync;
+  private fenceDirectory: string;
+  private memory: boolean;
   constructor(path: string, private clock = Date.now) {
+    this.memory = path === ":memory:";
+    this.fenceDirectory = this.memory ? mkdtempSync(`${tmpdir()}/enrollment-fence-`) : `${path}.effects`;
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path); if (path !== ":memory:") chmodSync(path, 0o600);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+    if (!this.memory) this.fenceDirectory = `${realpathSync(path)}.effects`;
+    // Install the busy handler BEFORE concurrent first-open WAL/schema work.
+    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS enrollment (id TEXT PRIMARY KEY, key TEXT NOT NULL, challenge TEXT NOT NULL, code TEXT NOT NULL UNIQUE, state TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS enrollment_limits (bucket TEXT PRIMARY KEY, start INTEGER NOT NULL, count INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS enrollment_effects (id TEXT PRIMARY KEY, reference TEXT NOT NULL, progress TEXT NOT NULL);`);
+    this.tx(() => {
+      const columns = this.db.prepare("PRAGMA table_info(enrollment_effects)").all() as { name: string }[];
+      if (!columns.some(c => c.name === "fence_version"))
+        this.db.exec("ALTER TABLE enrollment_effects ADD COLUMN fence_version INTEGER NOT NULL DEFAULT 0");
+    });
   }
-  close() { this.db.close(); }
+  close() { this.db.close(); if (this.memory) rmSync(this.fenceDirectory, { recursive: true, force: true }); }
   private tx<T>(fn: () => T): T { this.db.exec("BEGIN IMMEDIATE"); try { const result = fn(); this.db.exec("COMMIT"); return result; } catch (e) { this.db.exec("ROLLBACK"); throw e; } }
   /** Global, fixed-size buckets: no attacker-controlled key cardinality, shared across processes and restarts. */
   limit(action: "create" | "approve" | "approve_anonymous" | "redeem" | "status" | "recover") {
@@ -45,7 +63,9 @@ export class EnrollmentStore {
     return this.tx(() => {
       const now = this.clock();
       this.db.prepare("DELETE FROM enrollment WHERE expires < ? AND state IN ('challenged','pending','approved')").run(now - 86400000);
-      const count = this.db.prepare("SELECT count(*) AS n FROM enrollment").get() as { n: number };
+      // Recovered requests no longer consume the pending-work budget. Keep their
+      // nonsecret effect identities as permanent fences; never reuse a reference.
+      const count = this.db.prepare("SELECT count(*) AS n FROM enrollment WHERE state != 'recovered'").get() as { n: number };
       if (count.n >= 2048) throw new EnrollmentError(503, "capacity");
       const id = randomBytes(16).toString("hex"), challenge = newEnrollmentNonce();
       let code = "";
@@ -83,58 +103,89 @@ export class EnrollmentStore {
   status(id: unknown) {
     if (typeof id !== "string" || !ID.test(id)) throw invalid();
     const row = this.row(id); if (!row) throw new EnrollmentError(404, "not_found");
-    return { status: row.expires <= this.clock() && !["redeemed", "failed", "issuing"].includes(row.state) ? "expired" : row.state, expires_at: row.expires };
+    return { status: row.expires <= this.clock() && ["challenged", "pending", "approved"].includes(row.state) ? "expired" : row.state, expires_at: row.expires };
   }
   private row(id: string): Row | undefined { return this.db.prepare("SELECT * FROM enrollment WHERE id=?").get(id) as Row | undefined; }
   async redeem(id: unknown, proof: unknown, issuer: EnrollmentIssuer, registry: EnrollmentRegistry) {
     if (typeof id !== "string" || !ID.test(id)) throw invalid();
+    // Verify before any subprocess work, and recheck under the cross-process fence.
+    const initial = this.row(id);
+    if (!initial || initial.state !== "approved" || initial.expires <= this.clock()) throw conflict();
+    const key = parseEnrollmentPublicKey(initial.key);
+    if (!key || !verifyEnrollmentProof(key, "redeem", id, initial.challenge, proof)) throw invalid();
     // Refuse before any external effect unless the owner exposes atomic digest binding.
     if (!registry.ready) throw new EnrollmentError(503, "registry_contract_unavailable");
     try { await registry.ready(); } catch { throw new EnrollmentError(503, "registry_contract_unavailable"); }
-    this.tx(() => {
-      const row = this.row(id); if (!row || row.state !== "approved" || row.expires <= this.clock()) throw conflict();
-      const key = parseEnrollmentPublicKey(row.key);
-      if (!key || !verifyEnrollmentProof(key, "redeem", id, row.challenge, proof)) throw invalid();
-      this.db.prepare("UPDATE enrollment SET state='issuing' WHERE id=?").run(id);
-      this.db.prepare("INSERT INTO enrollment_effects(id,reference,progress) VALUES(?,?,?)").run(id, enrollmentReference(id), "intent");
+    return this.fenced(id, async fence => {
+      this.tx(() => {
+        const row = this.row(id); if (!row || row.state !== "approved" || row.expires <= this.clock()) throw conflict();
+        const key = parseEnrollmentPublicKey(row.key);
+        if (!key || !verifyEnrollmentProof(key, "redeem", id, row.challenge, proof)) throw invalid();
+        this.db.prepare("UPDATE enrollment SET state='issuing' WHERE id=?").run(id);
+        this.db.prepare("INSERT INTO enrollment_effects(id,reference,progress,fence_version) VALUES(?,?,?,1)").run(id, enrollmentReference(id), "intent");
+      });
+      // No retry after this durable intent: all ambiguous outcomes require operator recovery.
+      try {
+        const installId = `auto-${id}`;
+        const credential = await issuer.issue(installId, fence);
+        if (!/^[\x21-\x7e]{32,256}$/.test(credential.secret) || credential.secret.startsWith("op://") || credential.reference !== enrollmentReference(id)) throw new Error("invalid issuer result");
+        this.tx(() => {
+          const row = this.row(id); if (!row || row.state !== "issuing" || row.expires <= this.clock()) throw conflict();
+          this.db.prepare("UPDATE enrollment_effects SET progress='issued' WHERE id=?").run(id);
+        });
+        await registry.enroll(installId, credential.reference, createHash("sha256").update(credential.secret, "ascii").digest("hex"), fence);
+        this.tx(() => {
+          const row = this.row(id); if (!row || row.state !== "issuing" || row.expires <= this.clock()) throw conflict();
+          this.db.prepare("UPDATE enrollment_effects SET progress='published' WHERE id=?").run(id);
+          this.db.prepare("UPDATE enrollment SET state='redeemed' WHERE id=?").run(id);
+        });
+        return { status: "redeemed", install_id: installId, credential: credential.secret };
+      } catch {
+        try { this.tx(() => { this.db.prepare("UPDATE enrollment SET state='failed' WHERE id=? AND state='issuing'").run(id); }); } catch { /* persistent issuing also requires recovery */ }
+        throw new EnrollmentError(503, "issuance_failed");
+      }
     });
-    // No retry after this durable intent: all ambiguous outcomes require operator recovery.
-    try {
-      const installId = `auto-${id}`;
-      const credential = await issuer.issue(installId);
-      if (!/^[\x21-\x7e]{32,256}$/.test(credential.secret) || credential.secret.startsWith("op://") || credential.reference !== enrollmentReference(id)) throw new Error("invalid issuer result");
-      this.tx(() => {
-        const row = this.row(id); if (!row || row.state !== "issuing" || row.expires <= this.clock()) throw conflict();
-        this.db.prepare("UPDATE enrollment_effects SET progress='issued' WHERE id=?").run(id);
-      });
-      await registry.enroll(installId, credential.reference, createHash("sha256").update(credential.secret, "ascii").digest("hex"));
-      this.tx(() => {
-        const row = this.row(id); if (!row || row.state !== "issuing" || row.expires <= this.clock()) throw conflict();
-        this.db.prepare("UPDATE enrollment_effects SET progress='published' WHERE id=?").run(id);
-        this.db.prepare("UPDATE enrollment SET state='redeemed' WHERE id=?").run(id);
-      });
-      return { status: "redeemed", install_id: installId, credential: credential.secret };
-    } catch {
-      try { this.tx(() => { this.db.prepare("UPDATE enrollment SET state='failed' WHERE id=? AND state='issuing'").run(id); }); } catch { /* persistent issuing is also terminal */ }
-      throw new EnrollmentError(503, "issuance_failed");
-    }
   }
   async recover(id: unknown, registry: EnrollmentRegistry) {
     if (typeof id !== "string" || !ID.test(id)) throw invalid();
     const reference = this.tx(() => {
-      const row = this.row(id); if (!row || !["redeemed", "recovering", "recovered"].includes(row.state)) throw conflict();
-      const effect = this.db.prepare("SELECT reference FROM enrollment_effects WHERE id=?").get(id) as { reference: string } | undefined;
+      const row = this.row(id); if (!row || !["issuing", "failed", "redeemed", "recovering", "recovered"].includes(row.state)) throw conflict();
+      const effect = this.db.prepare("SELECT reference,fence_version FROM enrollment_effects WHERE id=?").get(id) as { reference: string; fence_version: number } | undefined;
       if (!effect || effect.reference !== enrollmentReference(id)) throw conflict();
+      // A lock added today cannot fence a child started by the old unfenced
+      // candidate. Do not silently certify those historical effects as recovered.
+      if (effect.fence_version !== 1) throw new EnrollmentError(409, "legacy_effects_unfenced");
       if (row.state !== "recovered") this.db.prepare("UPDATE enrollment SET state='recovering' WHERE id=?").run(id);
       return effect.reference;
     });
-    if (!registry.revokeMatching) throw new EnrollmentError(503, "registry_contract_unavailable");
-    try { await registry.revokeMatching(`auto-${id}`, reference); }
-    catch { throw new EnrollmentError(503, "recovery_failed"); }
-    this.tx(() => {
-      this.db.prepare("UPDATE enrollment SET state='recovered' WHERE id=? AND state='recovering'").run(id);
-      this.db.prepare("UPDATE enrollment_effects SET progress='recovered' WHERE id=?").run(id);
+    // Intent first: an issuer that still holds the fence may finish, but cannot
+    // return a credential or proceed to publication after observing this state.
+    return this.fenced(id, async fence => {
+      if (!registry.revokeMatching || !registry.ready) throw new EnrollmentError(503, "registry_contract_unavailable");
+      let disposition: RegistryDisposition;
+      try {
+        await registry.ready();
+        disposition = await registry.revokeMatching(`auto-${id}`, reference, fence);
+        if (disposition !== "revoked" && disposition !== "absent") throw new Error("unconfirmed recovery");
+      } catch (e) {
+        if (e instanceof EnrollmentError && e.code === "recovery_conflict") throw e;
+        throw new EnrollmentError(503, "recovery_failed");
+      }
+      this.tx(() => {
+        this.db.prepare("UPDATE enrollment SET state='recovered' WHERE id=? AND state='recovering'").run(id);
+        this.db.prepare("UPDATE enrollment_effects SET progress='recovered' WHERE id=?").run(id);
+      });
+      // Remote HTTP may have committed even after its client was killed. Do not
+      // pretend DELETE establishes quiescence: quarantine this never-reused ref.
+      return { status: "recovered", install_id: `auto-${id}`, reference,
+        registry_disposition: disposition, vault_disposition: "quarantined_unregistered" };
     });
-    return { status: "recovered", install_id: `auto-${id}`, reference, vault_disposition: "inspect_orphan" };
+  }
+  private async fenced<T>(id: string, fn: (fence: EnrollmentFence) => Promise<T>): Promise<T> {
+    try { return await withEnrollmentFence(this.fenceDirectory, id, fn); }
+    catch (e) {
+      if (e instanceof EnrollmentFenceBusy) throw new EnrollmentError(503, "effects_busy");
+      throw e;
+    }
   }
 }

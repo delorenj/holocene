@@ -7,7 +7,6 @@ const obj = (body: unknown): Record<string, unknown> => body && typeof body === 
 
 /** Mount only when all production dependencies are explicitly configured. */
 export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options: Options) {
-  let verifying = 0;
   await app.register(async scope => {
     scope.setErrorHandler((_error, _req, reply) => reply.code(400).send({ error: "invalid_request" }));
     // Count before body parsing so malformed JSON and oversized attempts cannot evade limits.
@@ -18,10 +17,10 @@ export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options
           try { options.store.limit("approve_anonymous"); } catch { return reply.code(429).send({ error: "rate_limited" }); }
           return reply.code(403).send({ error: "forbidden" });
         }
-        if (verifying >= 8) return reply.code(503).send({ error: "unavailable" });
-        verifying++;
-        let authorized = false;
-        try { authorized = await googleOperator(req.headers.authorization.slice(7), options.auth); } finally { verifying--; }
+        // There is no attacker-reservable pool of asynchronous verifier slots.
+        // The only I/O is one coalesced, bounded JWKS lookup; RSA verification is
+        // local. Invalid tokens never debit the persistent operator budget.
+        const authorized = await googleOperator(req.headers.authorization.slice(7), options.auth);
         try { options.store.limit(authorized ? (path.endsWith("/recover") ? "recover" : "approve") : "approve_anonymous"); }
         catch { return reply.code(429).send({ error: "rate_limited" }); }
         if (!authorized) return reply.code(403).send({ error: "forbidden" });
@@ -40,7 +39,10 @@ export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options
         if (action !== "approve" && action !== "recover" && req.headers.origin !== undefined) throw new EnrollmentError(403, "origin_forbidden");
         return await fn(req);
       } catch (e) {
-        if (e instanceof EnrollmentError) return reply.code(e.status).send({ error: e.code });
+        if (e instanceof EnrollmentError) {
+          if (e.code === "effects_busy") reply.header("Retry-After", "2");
+          return reply.code(e.status).send({ error: e.code });
+        }
         return reply.code(503).send({ error: "unavailable" });
       }
     };
