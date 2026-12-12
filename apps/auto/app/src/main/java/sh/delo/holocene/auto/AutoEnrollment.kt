@@ -10,7 +10,7 @@ internal interface EnrollmentIdentity {
 
 internal object EnrollmentProof {
     fun transcript(purpose: String, requestId: String, challenge: String): ByteArray {
-        require(purpose == "create" || purpose == "redeem")
+        require(purpose == "create" || purpose == "redeem" || purpose == "status")
         require(Regex("[a-f0-9]{32}").matches(requestId))
         require(Regex("[A-Za-z0-9_-]{43}").matches(challenge))
         val decoded = Base64.getUrlDecoder().decode(challenge)
@@ -107,7 +107,9 @@ internal class AutoEnrollmentController(
         if (row.stage in setOf(CustodyStage.READY, CustodyStage.RESETTING, CustodyStage.ENROLLED)) return restored().also { view = it }
         val uncertain = row.stage in setOf(CustodyStage.UNCERTAIN, CustodyStage.RECOVERY)
         return try {
-            val status = transport.post("status", mapOf("request_id" to row.requestId))
+            val challenge = durable.pending(row.requestId).challenge
+            val proof = identity.sign(EnrollmentProof.transcript("status", row.requestId, challenge))
+            val status = transport.post("status", mapOf("request_id" to row.requestId, "proof" to proof))
             if (status.status != 200) return if (uncertain) show(EnrollmentPhase.RECOVERY_REQUIRED) else failed(status.status)
             require(status.fields["expires_at"]?.toLong() == row.expiresAt)
             when (status.fields["status"]) {
@@ -116,7 +118,7 @@ internal class AutoEnrollmentController(
                 "pending", "challenged" -> show(if (uncertain) EnrollmentPhase.RECOVERY_REQUIRED
                     else if (row.stage == CustodyStage.PENDING) EnrollmentPhase.PENDING else EnrollmentPhase.RESET_REQUIRED)
                 "expired", "denied" -> {
-                    // HOLOC-105 masks recovering/recovered as expired past TTL. Expiry CANNOT erase uncertainty.
+                    // Expiry is not authoritative recovery and cannot erase uncertainty.
                     if (uncertain) show(EnrollmentPhase.RECOVERY_REQUIRED) else {
                         durable.abandoned(row.requestId)
                         show(if (status.fields["status"] == "expired") EnrollmentPhase.EXPIRED else EnrollmentPhase.DENIED)
@@ -126,6 +128,8 @@ internal class AutoEnrollmentController(
                 "issuing", "failed", "redeemed", "recovering" -> { durable.recovery(row.requestId); show(EnrollmentPhase.RECOVERY_REQUIRED) }
                 else -> show(if (uncertain) EnrollmentPhase.RECOVERY_REQUIRED else EnrollmentPhase.INVALID_RESPONSE)
             }
+        } catch (e: EnrollmentIdentityUnavailable) {
+            show(if (uncertain) EnrollmentPhase.RECOVERY_REQUIRED else if (e.permanent) EnrollmentPhase.IDENTITY_UNUSABLE else EnrollmentPhase.RETRY)
         } catch (_: Exception) { show(if (uncertain) EnrollmentPhase.RECOVERY_REQUIRED else EnrollmentPhase.RETRY) }
     }
 

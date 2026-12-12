@@ -165,7 +165,12 @@ class AutoEnrollmentTest {
                     return json("""{"status":"redeemed","install_id":"auto-$id","credential":"${if (malformedRedeem) "short" else secret}"}""")
                 }
                 "status" -> {
-                    check(body.keys == setOf("request_id") && body["request_id"] == id)
+                    check(body.keys == setOf("request_id", "proof") && body["request_id"] == id)
+                    val sig = Base64.getUrlDecoder().decode(body.getValue("proof"))
+                    check(sig[0] == 0x30.toByte() && b64(sig) == body["proof"])
+                    val challenge = if (state == "challenged") first else second
+                    val transcript = "holocene-auto-enrollment-v1\nstatus\n$id\n$challenge".toByteArray(Charsets.US_ASCII)
+                    check(Signature.getInstance("SHA256withECDSA").run { initVerify(publicKey); update(transcript); verify(sig) })
                     if (failStatus) { failStatus = false; return MockResponse().setResponseCode(503).setBody(secret) }
                     return json("""{"status":"$state","expires_at":$expiry}""")
                 }
@@ -364,6 +369,10 @@ class AutoEnrollmentTest {
             assertEquals(0, p.issues); assertSame(EnrolledCredential.Absent, store.read())
             identity.lost = false; p.malformedRedeem = true
             assertEquals(EnrollmentPhase.RETRY, c.check().phase)
+            identity.lost = true
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.check().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.resetDamagedIdentity().phase)
+            identity.lost = false
             assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.check().phase)
             assertSame(EnrolledCredential.Absent, store.read())
         }
@@ -374,15 +383,15 @@ class AutoEnrollmentTest {
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val t = AutoEnrollmentTransport.loopback(server.url("/").newBuilder().host("127.0.0.1").build().toString(), 200)
             server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", "/operator-login"))
-            assertEquals(307, t.post("status", mapOf("request_id" to "a".repeat(32))).status)
+            assertEquals(307, t.post("status", mapOf("request_id" to "a".repeat(32), "proof" to "synthetic")).status)
             assertEquals(1, server.requestCount)
             for (action in listOf("approve", "recover", "../approve", "status?query=1", "//other.invalid")) {
                 try { t.post(action, emptyMap()); fail("Rejected action expected") } catch (_: IllegalArgumentException) {}
             }
             server.enqueue(MockResponse().setBody("x".repeat(5000)))
-            try { t.post("status", mapOf("request_id" to "a".repeat(32))); fail() } catch (_: EnrollmentNetworkFailure) {}
+            try { t.post("status", mapOf("request_id" to "a".repeat(32), "proof" to "synthetic")); fail() } catch (_: EnrollmentNetworkFailure) {}
             server.enqueue(MockResponse().setBody("{}").setBodyDelay(1, java.util.concurrent.TimeUnit.SECONDS))
-            try { t.post("status", mapOf("request_id" to "a".repeat(32))); fail() } catch (_: EnrollmentNetworkFailure) {}
+            try { t.post("status", mapOf("request_id" to "a".repeat(32), "proof" to "synthetic")); fail() } catch (_: EnrollmentNetworkFailure) {}
             assertEquals(3, server.requestCount)
         }
     }

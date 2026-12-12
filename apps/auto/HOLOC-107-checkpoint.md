@@ -1,4 +1,21 @@
-# HOLOC-107 durable checkpoint — final protocol integration pending
+# HOLOC-107 durable checkpoint — status-proof delta awaiting independent review
+
+## Current superseding checkpoint
+
+The HOLOC-105 status contract is now accepted at immutable
+[49341b28d47b4e01bfe79851aec4f82d00956314](https://github.com/delorenj/holocene/blob/49341b28d47b4e01bfe79851aec4f82d00956314/apps/api/auto-enrollment-proof.md#identity-bound-read-only-status-polling).
+The previous pending-contract blocker below is historical. A replacement supervised
+Hermes worker implemented the status proof on the preserved branch; the previous Codex
+carrier remained failed and did not implement this delta. Final source review remains
+open, not accepted by the old R2 reviews. See the top of
+`HOLOC-107-native-enrollment.md` for exact gates, absolute receipts, failures and limits.
+`origin/main` at 29d6b0fc41592234e271963f0537b35d72d337a7 was merged in this worktree;
+no main landing, board mutation, live credential or deployment was performed. Parent
+must independently review the exact branch candidate and complete its own landing.
+
+---
+
+# Historical checkpoint — final protocol integration pending
 
 [Ticket](https://plane.delo.sh/33god/browse/HOLOC-107/) · [Native candidate](https://github.com/delorenj/holocene/commit/91f51965342465f7faeb0390dc3d85f7117aebe4)
 

@@ -32,7 +32,6 @@ internal class AutoEnrollmentTransport private constructor(
         // Outgoing protocol fields are all base64url or lowercase hex. No arbitrary JSON is accepted.
         val expected = when (action) {
             "begin" -> setOf("public_key")
-            "status" -> setOf("request_id")
             else -> setOf("request_id", "proof")
         }
         require(fields.keys == expected && fields.values.all { Regex("[A-Za-z0-9_-]{1,256}").matches(it) })

@@ -1,3 +1,43 @@
+# HOLOC-107 status-proof delta — independent review pending
+
+2026-12-12. The native status-PoP delta now targets the accepted immutable
+[HOLOC-105 protocol](https://github.com/delorenj/holocene/blob/49341b28d47b4e01bfe79851aec4f82d00956314/apps/api/auto-enrollment-proof.md#identity-bound-read-only-status-polling).
+The earlier blocker below is historical. The native controller signs with its persisted
+request identity and current encrypted challenge; status requires the proof in transport.
+Uncertain issuance remains closed on expiry, 404, signing failure and invalid status;
+only a signed same-request recovered response permits deliberate reset. Repeated status
+proofs authenticate reads, not response freshness. The previous Codex carrier failed;
+this is an explicitly authorized replacement Hermes worker, not a successful Codex turn.
+
+- Merged `origin/main` (`29d6b0fc41592234e271963f0537b35d72d337a7`), including
+  immutable server `49341b28d47b4e01bfe79851aec4f82d00956314`, in the existing branch.
+- Post-merge full native `--rerun-tasks`: synthetic sideload unit exit 0, **297 tests**;
+  empty-build unit/lint/debug app and test APK exit 0, **297 tests**, 0 failed/errors/skipped
+  in each (33 suites each). Lint 0 errors/20 warnings. Final empty BuildConfig fields
+  checked empty. Separate XML, logs and exit files retained at
+  `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc107-status-pop-20261212/`;
+  exact sanitized commands are `gates.sh`. First attempt failed one lost-key phase
+  assertion (297 tests, 1 failed) and is retained in `attempt1/`; classified permanent
+  signing failure without clearing uncertain custody, then reran both variants.
+- Actual native controller/loopback transport joined to store, proof and fence blobs
+  byte-matched to 49341b2, with synthetic issuer/registry/cipher: exit 0, lost reply,
+  native and SQLite-store reconstruction, post-TTL operator recovery, signed status,
+  reset, reconstructed native controller and fresh enrollment (2 begins, 2 redemptions,
+  1 revoke). `joined.py`, `joined.log`, `joined.exit`, `server.log` and fixtures retained
+  at the same scratch root. Store reconstruction is not a separate server OS process.
+- Actual immutable store rejects old-challenge, create/redeem-purpose, wrong-key,
+  wrong-request and missing status proofs with 400; valid challenged and replayed pending
+  proofs accepted. `negative.mts`, `negative-loader.log`/`.exit` retained. Initial plain
+  Node strip-only and tsx CLI attempts failed; `node --import` tsx loader succeeded.
+- Prior API-36 actual AndroidKeyStore persist/reopen evidence remains unchanged; storage
+  was not modified or re-exercised. Synthetic fixture is not live ingress, owner registry,
+  vault, Google approval, Android network, hardware, Play or Honda evidence. HOLOC-108 UI
+  and HOLOC-103 release integration remain separate. Independent source/spec and quality
+  reviewers must review this exact candidate before parent landing; no deployment or live
+  enrollment was done. The seven runtime reports remain untouched and untracked.
+
+---
+
 # HOLOC-107 repair R2 — supervised review checkpoint
 
 2026-12-12. Hermes performed this bounded repair directly in the same worktree after the
