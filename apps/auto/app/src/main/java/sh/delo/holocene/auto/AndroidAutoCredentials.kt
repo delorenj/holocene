@@ -26,6 +26,8 @@ internal class AutoNativeAccess private constructor(context: Context) {
     }
     val enrollment = AutoEnrollmentController(AndroidEnrollmentIdentity(), AutoEnrollmentTransport.production(), store)
 
+    val coordinator = EnrollmentCoordinator(credentials, store, enrollment)
+
     companion object {
         @Volatile private var instance: AutoNativeAccess? = null
         @Synchronized fun from(context: Context): AutoNativeAccess =

@@ -50,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var pad: AgentPadHost
     private var tab = PadTab.PAD
     private var showingPad = true
+    private val nativeAccess by lazy { AutoNativeAccess.from(applicationContext) }
+    private val enrollmentWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var enrollmentBusy = false
     private var carHost: CarHost? = null
     private var unrestricted = false
     private var hostUx = HostUx.UNKNOWN // fail closed until the car host reports
@@ -75,6 +78,9 @@ class MainActivity : Activity() {
     private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
     private val spokenActions = SpokenActions()
+    private val enrollmentWheel by lazy {
+        EnrollmentWheelCoordinator(spokenActions, { text, heard -> sayReadback(text, heard) }, { recomputeNavigation() })
+    }
     private var learnHold = false
     private var pendingLearn: Pair<Int, DriveAction>? = null
     private var inspectingKeys = false
@@ -128,6 +134,16 @@ class MainActivity : Activity() {
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
         pad.onMicrophoneRefused = { microphoneRefused() }
+        pad.onEnrollmentNeeded = {
+            val snapshot = nativeAccess.coordinator.snapshot()
+            if (snapshot.access != NativeAccessState.AVAILABLE && resumed && tab == PadTab.PAD) {
+                if (mode() == PadMode.DRIVING) {
+                    enrollmentWheel.notice(snapshot)
+                } else android.app.AlertDialog.Builder(this).setMessage(snapshot.message)
+                    .setPositiveButton("Enrollment") { _, _ -> showView(PadTab.WINGMAN) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }
         bindPadMenuReport()
         pad.beforeRecord = { name, go -> announceRecording(name, go) }
         pad.echoAllowed = { speaking() }
@@ -187,6 +203,7 @@ class MainActivity : Activity() {
             sayAction("Recording. Stop or cancel before changing surface."); return
         }
         if (!PadTabs.allowed(destination, mode())) return
+        enrollmentWheel.closeOwned()
         spokenActions.close()
         recomputeNavigation()
         // Only a real surface change clears the page menu: re-selecting the tab on screen does not reload its page, so a
@@ -211,7 +228,58 @@ class MainActivity : Activity() {
         if (!showingPad) return
         // Never torn down for driving: the page switches to its driving layout instead.
         pad.setHost(mode(), hostUx)
-        pad.show()
+        if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+            showEnrollment()
+        } else pad.show()
+    }
+
+    private fun showEnrollment() {
+        val snapshot = nativeAccess.coordinator.snapshot()
+        if (mode() == PadMode.DRIVING) pad.message("", retry = false)
+        else pad.enrollmentMessage(snapshot.message, EnrollmentPresentation.label(snapshot.action), snapshot.action != EnrollmentAction.NONE) { runEnrollment(snapshot.action) }
+    }
+
+    private fun runEnrollment(action: EnrollmentAction) {
+        if (enrollmentBusy) { sayAction("Enrollment is already in progress."); return }
+        val current = nativeAccess.coordinator.snapshot()
+        if (current.access == NativeAccessState.AVAILABLE) { enrollmentWheel.closeOwned(); refreshPad(); sayAction("Private features are ready."); return }
+        if (action == EnrollmentAction.NONE || current.action != action) { refreshPad(); sayReadback(current.message); return }
+        val initiatedTab = tab
+        enrollmentBusy = true
+        sayAction("${EnrollmentPresentation.label(action)} in progress.")
+        enrollmentWorker.execute {
+            nativeAccess.coordinator.perform(action)
+            main.post {
+                enrollmentBusy = false
+                if (isFinishing || isDestroyed) return@post
+                val snapshot = nativeAccess.coordinator.snapshot()
+                val eligible = showingPad && tab == initiatedTab && resumed && mode() == PadMode.DRIVING
+                enrollmentWheel.completeAfterRefresh(snapshot, showingPad && tab == initiatedTab && tab == PadTab.WINGMAN,
+                    eligible, { refreshPad() }, { sayReadback(it) }) {
+                    resumed && showingPad && tab == initiatedTab && mode() == PadMode.DRIVING &&
+                        nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+                }
+            }
+        }
+    }
+
+    private fun openEnrollmentActions(snapshot: EnrollmentSnapshot = nativeAccess.coordinator.snapshot()) {
+        enrollmentWheel.closeOwned()
+        spokenActions.close()
+        recomputeNavigation()
+        enrollmentWheel.guidance(snapshot) {
+            resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+        }
+    }
+
+    private fun resumeEnrollmentGuidance() {
+        if (!resumed || !showingPad || tab != PadTab.WINGMAN || mode() != PadMode.DRIVING) return
+        val snapshot = nativeAccess.coordinator.snapshot()
+        enrollmentWheel.resume(snapshot, !pad.recordingLive()) {
+            resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+        }
     }
 
     /** Parked shows the tabs; driving shows only the pad. */
@@ -345,7 +413,9 @@ class MainActivity : Activity() {
                 // A UX transition changes modality, not consent, identity, or an active capture.
                 render()
                 applyMode()
+                enrollmentWheel.closeOwned()
                 refreshPad()
+                resumeEnrollmentGuidance()
             },
             onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
             onUx = { ux ->
@@ -797,6 +867,7 @@ class MainActivity : Activity() {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
+            enrollmentWheel.interrupt()
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
                 cancelMicrophoneOffer()
                 cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
@@ -869,11 +940,11 @@ class MainActivity : Activity() {
     }
 
     /** Content the driver relies on hearing whole (host text, bindings, results): a lost end is "Readback incomplete" (HOLOC-95 F1). */
-    private fun sayReadback(text: String) = say(text, readback = true)
+    private fun sayReadback(text: String, heard: (() -> Unit)? = null) = say(text, readback = true, heard = heard)
 
-    private fun say(text: String, readback: Boolean) {
+    private fun say(text: String, readback: Boolean, heard: (() -> Unit)? = null) {
         voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
-            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback)
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback, heard = heard)
     }
 
     private fun readPrivacyPolicy() {
@@ -944,7 +1015,12 @@ class MainActivity : Activity() {
             SpokenRoute.TAB -> {
                 val destination = PadTab.valueOf(id.substringAfter(':'))
                 showView(destination)
-                if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
+                if (tab != destination) return
+                if (destination == PadTab.DIAGNOSTICS) openDiagnostics()
+                else if (destination == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot()
+                    openEnrollmentActions(snapshot)
+                } else sayAction(PadTabs.title(destination))
             }
             SpokenRoute.UNBIND_CONFIRM -> {
                 val parts = id.split(':')
@@ -964,9 +1040,20 @@ class MainActivity : Activity() {
             }
             SpokenRoute.LEARN_CONFIRM -> confirmLearn()
             SpokenRoute.LEARN_CANCEL -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
-            SpokenRoute.PAGE -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            SpokenRoute.PAGE -> {
+                if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot()
+                    openEnrollmentActions(snapshot)
+                } else { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            }
             SpokenRoute.MICROPHONE -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
-            SpokenRoute.RELOAD -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
+            SpokenRoute.RELOAD -> {
+                spokenActions.close(); pageMenu = false; recomputeNavigation()
+                if (!showingPad) sayAction("Choose Agent Pad or Wingman first.")
+                else if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot(); openEnrollmentActions(snapshot)
+                } else pad.retry()
+            }
             SpokenRoute.INSPECT -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
             SpokenRoute.RECENT_KEYS -> sayReadback(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
             SpokenRoute.CAPABILITIES -> {
@@ -1008,6 +1095,10 @@ class MainActivity : Activity() {
             SpokenRoute.CANCEL_PROBE -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
             SpokenRoute.PRIVACY -> readPrivacyPolicy()
             SpokenRoute.DIAGNOSTICS -> openDiagnostics()
+            SpokenRoute.ENROLLMENT_START -> runEnrollment(EnrollmentAction.START)
+            SpokenRoute.ENROLLMENT_CHECK -> runEnrollment(EnrollmentAction.CHECK)
+            SpokenRoute.ENROLLMENT_RESET -> runEnrollment(EnrollmentAction.RESET)
+            SpokenRoute.ENROLLMENT_HELP -> sayReadback(nativeAccess.coordinator.snapshot().message)
         }
     }
 
@@ -1208,9 +1299,11 @@ class MainActivity : Activity() {
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
+        resumeEnrollmentGuidance()
     }
 
     override fun onPause() {
+        enrollmentWheel.closeOwned()
         resumed = false
         cancelMicrophoneOffer()
         syncWheel() // hands the media keys back to the radio
@@ -1245,6 +1338,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        enrollmentWorker.shutdown()
         wheelSession?.release()
         voice.shutdown()
         inspector.shutdown()
