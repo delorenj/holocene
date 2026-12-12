@@ -39,7 +39,7 @@ object MicrophoneAccess {
 enum class SpokenRoute {
     TAB, UNBIND_CONFIRM, UNBIND, LEARN, LEARN_CONFIRM, LEARN_CANCEL, PAGE, MICROPHONE, RELOAD, INSPECT, RECENT_KEYS,
     CAPABILITIES, MAPPING, RESET, RESET_CONFIRM, FEEDBACK, MEDIA, UPLOAD, HOST, FIXTURES, PREVIEW, PROBE, CANCEL_PROBE,
-    PRIVACY, DIAGNOSTICS, ENROLLMENT_START, ENROLLMENT_CHECK
+    PRIVACY, DIAGNOSTICS, ENROLLMENT_START, ENROLLMENT_CHECK, ENROLLMENT_RESET, ENROLLMENT_HELP
 }
 
 object SpokenRouting {
@@ -72,6 +72,8 @@ object SpokenRouting {
             "diagnostics" -> SpokenRoute.DIAGNOSTICS
             "enrollment-start" -> SpokenRoute.ENROLLMENT_START
             "enrollment-check" -> SpokenRoute.ENROLLMENT_CHECK
+            "enrollment-reset" -> SpokenRoute.ENROLLMENT_RESET
+            "enrollment-help" -> SpokenRoute.ENROLLMENT_HELP
             else -> null
         }
     }

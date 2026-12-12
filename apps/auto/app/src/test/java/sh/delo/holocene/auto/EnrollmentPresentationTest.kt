@@ -5,29 +5,30 @@ import org.junit.Test
 
 class EnrollmentPresentationTest {
     @Test fun missingCredentialExplainsStartWithoutReconnect() {
-        val text = EnrollmentPresentation.message(NativeAccessState.ENROLLMENT_NEEDED, EnrollmentView(EnrollmentPhase.IDLE))
-        assertTrue(text.contains("This install is not enrolled yet"))
-        assertTrue(text.contains("Start enrollment"))
-        assertFalse(text.contains("reconnect", ignoreCase = true))
+        val state = EnrollmentSnapshot(NativeAccessState.ENROLLMENT_NEEDED, EnrollmentView(EnrollmentPhase.IDLE), null)
+        assertTrue(state.message.contains("This install is not enrolled yet"))
+        assertEquals(EnrollmentAction.START, state.action)
+        assertFalse(state.message.contains("reconnect", ignoreCase = true))
     }
     @Test fun codeIsSpokenDigitByDigitAndCheckIsExplicit() {
-        val view = EnrollmentView(EnrollmentPhase.PENDING, "00123456")
-        val text = EnrollmentPresentation.message(NativeAccessState.ENROLLMENT_NEEDED, view)
-        assertTrue(text.contains("0 0 1 2 3 4 5 6"))
-        assertTrue(text.contains("phone"))
-        assertTrue(EnrollmentPresentation.checkAction(view))
+        val state = EnrollmentSnapshot(NativeAccessState.ENROLLMENT_NEEDED, EnrollmentView(EnrollmentPhase.PENDING, "00123456"), CustodyStage.PENDING)
+        assertTrue(state.message.contains("0 0 1 2 3 4 5 6"))
+        assertTrue(state.message.contains("phone"))
+        assertEquals(EnrollmentAction.CHECK, state.action)
         assertEquals(SpokenRoute.ENROLLMENT_START, SpokenRouting.route("enrollment-start"))
         assertEquals(SpokenRoute.ENROLLMENT_CHECK, SpokenRouting.route("enrollment-check"))
         assertTrue(PadTabs.allowed(PadTab.WINGMAN, PadMode.DRIVING))
     }
-    @Test fun serviceFailureDoesNotChangeAvailableIdentity() {
+    @Test fun availableIdentityAlwaysWinsOverEnrollmentPhase() {
         for (phase in EnrollmentPhase.entries) {
-            val text = EnrollmentPresentation.message(NativeAccessState.AVAILABLE, EnrollmentView(phase))
-            assertFalse(text.contains(EnrollmentPresentation.NEEDED))
+            val state = EnrollmentSnapshot(NativeAccessState.AVAILABLE, EnrollmentView(phase), null)
+            assertFalse(state.message.contains(EnrollmentPresentation.NEEDED))
+            assertEquals(EnrollmentAction.NONE, state.action)
         }
     }
-    @Test fun completionClearsMissingAndRecoveryDoesNotPromiseAccess() {
-        assertTrue(EnrollmentPresentation.message(NativeAccessState.AVAILABLE, EnrollmentView(EnrollmentPhase.COMPLETE)).contains("ready"))
-        assertTrue(EnrollmentPresentation.message(NativeAccessState.RECOVERY_NEEDED, EnrollmentView(EnrollmentPhase.RECOVERY_REQUIRED)).contains("unavailable"))
+    @Test fun recoveryRespectsUncertainAndExplicitReset() {
+        assertEquals(EnrollmentAction.CHECK, EnrollmentPresentation.action(NativeAccessState.RECOVERY_NEEDED, EnrollmentPhase.RETRY, CustodyStage.UNCERTAIN))
+        assertEquals(EnrollmentAction.RESET, EnrollmentPresentation.action(NativeAccessState.RECOVERY_NEEDED, EnrollmentPhase.RESET_REQUIRED, CustodyStage.ABANDONED))
+        assertEquals(EnrollmentAction.NONE, EnrollmentPresentation.action(NativeAccessState.RECOVERY_NEEDED, EnrollmentPhase.STORAGE_UNUSABLE, null))
     }
 }

@@ -224,6 +224,7 @@ class AgentPadHost(
             val result = org.json.JSONObject().put("agentId", agent).put("status", d?.status ?: "unavailable")
                 .put("sourceSessionId", d?.session).put("sourceAt", d?.sourceAt).put("digestId", d?.version).put("text", d?.text)
             js("window.__hnDigest&&window.__hnDigest(${org.json.JSONObject.quote(agent)},$result)")
+            if (d == null && AutoNativeAccess.from(activity.applicationContext).coordinator.snapshot().access != NativeAccessState.AVAILABLE) onEnrollmentNeeded?.invoke()
         }, phase = { agent, phase ->
             summaryAgent = agent
             js("window.__hnSummary&&window.__hnSummary(${org.json.JSONObject.quote(agent)},${org.json.JSONObject.quote(phase)})")
@@ -232,6 +233,7 @@ class AgentPadHost(
 
     /** Selection / recording / send events from the page, for spoken and audible feedback. */
     var onPadEvent: ((PadEvent) -> Unit)? = null
+    internal var onEnrollmentNeeded: (() -> Unit)? = null
 
     /**
      * The live page has reported its menu state ([PadEvent] type `menu_state`; the Wingman page does since HOLOC-95 F-Q5, older
@@ -354,9 +356,10 @@ class AgentPadHost(
         container.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    fun enrollmentMessage(text: String, actionLabel: String, action: () -> Unit) {
+    fun enrollmentMessage(text: String, actionLabel: String, enabled: Boolean, action: () -> Unit) {
         message(text, retry = false)
         val box = container.getChildAt(0) as? LinearLayout ?: return
+        if (!enabled) return
         box.addView(Button(activity).apply {
             this.text = actionLabel
             isAllCaps = false

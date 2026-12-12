@@ -740,6 +740,79 @@ class AutoEnrollmentTest {
         }
     }
 
+    @Test fun presentationCoordinatorAndRealClientsFollowEnrollmentAndServiceFailures() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val resolver = AutoCredentialResolver(store) { null }
+            val controller = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            val flow = EnrollmentCoordinator(resolver, store, controller)
+            val digest = PadDigestClient(p.origin, resolver)
+            val focus = SessionFocusClient(p.origin, resolver, true)
+            assertEquals(EnrollmentAction.START, flow.snapshot().action)
+            assertTrue(flow.snapshot().message.contains(EnrollmentPresentation.NEEDED))
+            assertNull(digest.read("/v1/pad-digest")); assertNull(focus.request("GET", "/api/session-focus/projects", null, null))
+            assertTrue(p.requests.isEmpty())
+            val controls = DriveControls().also { it.active = true; it.navigating = true }
+            assertEquals(DriveAction.MENU, controls.onCommand(Keys.F2, 1000).action)
+            val navigator = SpokenActions()
+            navigator.enter(DrivingDiagnostics.mainMenu)
+            val wingman = DrivingDiagnostics.mainMenu.indexOfFirst { it.id == "tab:${PadTab.WINGMAN.name}" }
+            repeat(wingman) {
+                assertEquals(DriveAction.SELECT_NEXT, controls.onCommand(Keys.MEDIA_NEXT, 1100L + it * 100).action)
+                navigator.move(1)
+            }
+            assertEquals(DriveAction.TOGGLE_RECORD, controls.onCommand(Keys.ENTER, 2000).action)
+            assertEquals(SpokenRoute.TAB, SpokenRouting.route(navigator.selected!!.id))
+            assertTrue(PadTabs.allowed(PadTab.WINGMAN, PadMode.DRIVING))
+            assertEquals("Start enrollment", navigator.enter(listOf(EnrollmentPresentation.spokenItem(flow.snapshot().action))))
+            assertEquals(DriveAction.TOGGLE_RECORD, controls.onCommand(Keys.ENTER, 3000).action)
+            assertEquals(SpokenRoute.ENROLLMENT_START, SpokenRouting.route(navigator.selected!!.id))
+            flow.perform(flow.snapshot().action)
+            assertEquals(EnrollmentAction.CHECK, flow.snapshot().action)
+            assertEquals("Check enrollment", navigator.enter(listOf(EnrollmentPresentation.spokenItem(flow.snapshot().action))))
+            assertEquals(SpokenRoute.ENROLLMENT_CHECK, SpokenRouting.route(navigator.selected!!.id))
+            assertTrue(flow.snapshot().message.contains("0 0 1 2 3 4 5 6"))
+            p.failStatus = true; flow.perform(EnrollmentAction.CHECK)
+            assertEquals(EnrollmentAction.CHECK, flow.snapshot().action)
+            p.approve(); flow.perform(EnrollmentAction.CHECK)
+            assertEquals(NativeAccessState.AVAILABLE, flow.snapshot().access)
+            assertNotNull(digest.read("/v1/pad-digest")); assertNotNull(focus.request("GET", "/api/session-focus/projects", null, null))
+            p.server.shutdown()
+            assertNull(digest.read("/v1/pad-digest")); assertNull(focus.request("GET", "/api/session-focus/projects", null, null))
+            assertEquals(NativeAccessState.AVAILABLE, flow.snapshot().access)
+        }
+    }
+
+    @Test fun coordinatorPerformsOnlyCurrentAction() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val flow = EnrollmentCoordinator(AutoCredentialResolver(store) { null }, store,
+                AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store))
+            flow.perform(EnrollmentAction.RESET)
+            assertEquals(0, p.begins)
+            flow.perform(EnrollmentAction.START)
+            val count = p.requests.size
+            flow.perform(EnrollmentAction.START)
+            assertEquals(count, p.requests.size)
+            assertEquals(CustodyStage.PENDING, store.custody()!!.stage)
+        }
+    }
+
+    @Test fun coordinatorRecoveryNeverResetsUncertainIssuance() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val controller = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            val flow = EnrollmentCoordinator(AutoCredentialResolver(store) { null }, store, controller)
+            flow.perform(EnrollmentAction.START); p.approve(); p.loseRedeem = true
+            flow.perform(EnrollmentAction.CHECK)
+            assertEquals(CustodyStage.UNCERTAIN, store.custody()!!.stage)
+            assertEquals(EnrollmentAction.CHECK, flow.snapshot().action)
+            flow.perform(EnrollmentAction.CHECK)
+            assertEquals(EnrollmentAction.CHECK, flow.snapshot().action)
+            assertEquals(1, p.issues)
+        }
+    }
+
     companion object {
         private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     }

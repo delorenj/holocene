@@ -26,20 +26,7 @@ internal class AutoNativeAccess private constructor(context: Context) {
     }
     val enrollment = AutoEnrollmentController(AndroidEnrollmentIdentity(), AutoEnrollmentTransport.production(), store)
 
-    /** A missing credential is not the same as a damaged store or an HTTP failure. */
-    fun accessState(): NativeAccessState {
-        if (credentials.resolve() != null) return NativeAccessState.AVAILABLE
-        return try {
-            val phase = enrollment.state().phase
-            when {
-                phase in setOf(EnrollmentPhase.RECOVERY_REQUIRED, EnrollmentPhase.RESET_REQUIRED, EnrollmentPhase.STORAGE_UNUSABLE, EnrollmentPhase.IDENTITY_UNUSABLE) -> NativeAccessState.RECOVERY_NEEDED
-                store.read() is EnrolledCredential.Absent -> NativeAccessState.ENROLLMENT_NEEDED
-                phase == EnrollmentPhase.IDLE && store.ready() -> NativeAccessState.ENROLLMENT_NEEDED
-                phase in setOf(EnrollmentPhase.PENDING, EnrollmentPhase.RETRY) && enrollment.state().code != null -> NativeAccessState.ENROLLMENT_NEEDED
-                else -> NativeAccessState.RECOVERY_NEEDED
-            }
-        } catch (_: Exception) { NativeAccessState.RECOVERY_NEEDED }
-    }
+    val coordinator = EnrollmentCoordinator(credentials, store, enrollment)
 
     companion object {
         @Volatile private var instance: AutoNativeAccess? = null
