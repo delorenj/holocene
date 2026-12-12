@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import threading
 import unittest
 from datetime import datetime, timezone
@@ -26,8 +27,8 @@ class SourceFixture:
     def __init__(self, root):
         self.values = {RA: A, RB: B, RU: UP}
         self.registry = root / 'devices.json'
-        registry.put_device(self.registry, 'install-a', RA)
-        registry.put_device(self.registry, 'install-b', RB)
+        registry.put_device(self.registry, 'install-a', RA, self.read)
+        registry.put_device(self.registry, 'install-b', RB, self.read)
 
     def read(self, ref):
         return self.values[ref]
@@ -43,13 +44,18 @@ class RegistryTests(unittest.TestCase):
             self.assertNotIn(B, f.registry.read_text())
             self.assertIsNone(registry.authorize(f.registry, 'unknown-' + 'x' * 40, f.read))
             f.values[RB] = A
-            self.assertIsNone(registry.authorize(f.registry, A, f.read))
+            self.assertEqual(registry.authorize(f.registry, A, f.read), 'install-a')
+            self.assertIsNone(registry.authorize(f.registry, B, f.read))
             f.values[RB] = B
             registry.revoke_device(f.registry, 'install-a')
             self.assertIsNone(registry.authorize(f.registry, A, f.read))
             self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
             del f.values[RA]
-            self.assertIsNone(registry.authorize(f.registry, B, f.read))
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+            reuse = 'op://DeLoSecrets/reused/credential'
+            f.values[reuse] = A
+            with self.assertRaises(ValueError):
+                registry.put_device(f.registry, 'reused', reuse, f.read)
             f.registry.unlink()
             self.assertIsNone(registry.authorize(f.registry, B, f.read))
 
@@ -106,6 +112,94 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(consumer.read(summary, auth), (401, {'error': 'unauthorized'}))
             self.assertEqual(consumer.read(path, 'Bearer ' + B)[0], 200)
 
+    def test_delayed_real_router_digest_succeeds_within_native_deadline(self):
+        class Bao(BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(1.05)
+                item = self.path.rsplit('/', 1)[-1]
+                value = {'a' * 26: A, 'b' * 26: B, 'u' * 26: UP}.get(item)
+                if not value:
+                    self.send_response(404); self.end_headers(); return
+                body = json.dumps({'data': {'data': {'origin': 'native', 'item': {'id': item, 'fields': [{'id': 'credential', 'label': 'credential', 'value': value}]}}, 'metadata': {'version': 1}}}).encode()
+                try:
+                    self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError): pass
+            def log_message(self, format, *args): pass
+        class Jev(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get('Authorization') != 'Bearer ' + UP:
+                    self.send_response(401); self.end_headers(); return
+                now = datetime.now(timezone.utc).isoformat()
+                body = json.dumps(dict(agentId='alpha-pm', sourceSessionId='session-1', sourceThreadId='thread-1', sourceEventIds=['event-1'], sourceAt=now, generatedAt=now, asOf=now, status='available', text='Fixture.')).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+            def log_message(self, format, *args): pass
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); f = SourceFixture(root)
+            for i in range(8):
+                ref = f'op://DeLoSecrets/extra{i}/credential'; value = f'extra-{i}-' + 'q' * 40
+                registry.put_device(f.registry, f'extra-{i}', ref, lambda _: value)
+            bao = ThreadingHTTPServer(('127.0.0.1', 0), Bao); jev = ThreadingHTTPServer(('127.0.0.1', 0), Jev)
+            for srv in (bao, jev): threading.Thread(target=srv.serve_forever, daemon=True).start()
+            token = root / 'token'; token.write_text('synthetic')
+            cfg = root / 'router.json'; cfg.write_text(json.dumps({'mode': 'primary', 'bao_addr': f'http://127.0.0.1:{bao.server_port}', 'token_file': str(token)}))
+            with patch.dict(os.environ, {'OP_ROUTER_CONFIG': str(cfg), 'XDG_STATE_HOME': str(root / 'state')}):
+                consumer = pad_digest.Consumer({}, None, lambda *a: b'', jev_url=f'http://127.0.0.1:{jev.server_port}', route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU)
+                relay = pad_digest.server(consumer, 0); threading.Thread(target=relay.serve_forever, daemon=True).start()
+                try:
+                    start = time.monotonic()
+                    url = f'http://127.0.0.1:{relay.server_port}/v1/pad-digest?agentId=alpha-pm'
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + B}), timeout=5) as response:
+                        self.assertEqual(response.status, 200); self.assertEqual(json.load(response)['status'], 'available')
+                    self.assertLess(time.monotonic() - start, 4.2)
+                finally:
+                    for srv in (relay, bao, jev): srv.shutdown(); srv.server_close()
+
+    def test_many_revoked_identities_do_not_exhaust_active_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'devices.json'
+            for i in range(40):
+                ref = f'op://DeLoSecrets/item{i}/credential'
+                secret = f'fixture-{i}-' + 's' * 40
+                registry.put_device(path, f'install-{i}', ref, lambda _: secret)
+                registry.revoke_device(path, f'install-{i}')
+            registry.put_device(path, 'new', 'op://DeLoSecrets/new/credential', lambda _: B)
+            self.assertEqual(registry.authorize(path, B, lambda _: B), 'new')
+            self.assertEqual(len(registry.read_registry(path)['devices']), 41)
+
+    def test_history_capacity_reserves_revocation_and_preserves_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(registry, 'MAX_HISTORY', 2):
+            path = Path(tmp) / 'devices.json'
+            registry.put_device(path, 'a', RA, lambda _: A)
+            registry.put_device(path, 'b', RB, lambda _: B)
+            with self.assertRaises(ValueError):
+                registry.put_device(path, 'c', RU, lambda _: UP)
+            registry.revoke_device(path, 'a')
+            registry.revoke_device(path, 'b')
+            self.assertEqual([item['status'] for item in registry.read_registry(path)['devices'].values()], ['revoked', 'revoked'])
+            with self.assertRaises(ValueError):
+                registry.put_device(path, 'c', RU, lambda _: UP)
+
+    def test_final_auth_rechecks_expiry_on_digest_and_summary(self):
+        class Desk:
+            def voice_choice(self, *args, **kwargs): return {'effective_voice': 'fixture', 'source': 'profile'}
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp)); now = time.time(); clock = [now]; calls = [0]; jump_at = [0]
+            stamp = datetime.fromtimestamp(now - 7199, timezone.utc).isoformat()
+            source = dict(agentId='alpha-pm', sourceSessionId='session-1', sourceThreadId='thread-1', sourceEventIds=['event-1'], sourceAt=stamp, generatedAt=stamp, asOf=stamp, status='available', text='Fixture.')
+            def read(ref):
+                if ref == RA:
+                    calls[0] += 1
+                    if calls[0] == jump_at[0]: clock[0] += 2
+                return f.read(ref)
+            consumer = pad_digest.Consumer({}, Desk(), lambda *args: b'audio', fetch=lambda *args: source, clock=lambda: clock[0], route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU, reference_reader=read)
+            path = '/v1/pad-digest?agentId=alpha-pm'; auth = 'Bearer ' + A
+            digest_id = consumer.read(path, auth)[1]['digestId']
+            summary = '/v1/pad-summary?agentId=alpha-pm&sourceSessionId=session-1&digestId=' + digest_id
+            calls[0] = 0; jump_at[0] = 4
+            self.assertEqual(consumer.read(summary, auth), (409, {'error': 'digest_changed'}))
+            clock[0] = now; calls[0] = 0; jump_at[0] = 2
+            self.assertEqual(consumer.read(path, auth)[1]['status'], 'stale')
+
     def test_real_jev_delegation_and_revocation(self):
         source = Path.home() / '.agents/tools/jev-clairic/bin/jev_session_digest.py'
         spec = importlib.util.spec_from_file_location('jev_fixture_104', source)
@@ -140,6 +234,9 @@ class RegistryTests(unittest.TestCase):
                         self.assertEqual(response.status, 200)
                         self.assertNotIn(B, response.read().decode())
                     registry.revoke_device(f.registry, 'install-a')
+                    del f.values[RA]
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': auth(B)})) as response:
+                        self.assertEqual(response.status, 200)
                     with self.assertRaises(urllib.error.HTTPError) as denied:
                         urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': auth(A)}))
                     self.assertEqual(denied.exception.code, 401)

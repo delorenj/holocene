@@ -17,35 +17,51 @@ credential. This change does not perform that migration.
 The registry schema is exactly:
 
 ```json
-{"version":1,"devices":{"install-a":{"status":"enrolled","credential_ref":"op://DeLoSecrets/aaaaaaaaaaaaaaaaaaaaaaaaaa/credential"},"install-b":{"status":"revoked","credential_ref":"op://DeLoSecrets/bbbbbbbbbbbbbbbbbbbbbbbbbb/credential"}}}
+{"version":1,"devices":{"install-a":{"status":"enrolled","credential_ref":"op://DeLoSecrets/aaaaaaaaaaaaaaaaaaaaaaaaaa/credential","credential_digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
 ```
 
 Install IDs use lowercase letters, digits and hyphens, 1–64 characters. Each entry
-contains only its unique `op://DeLoSecrets/<item>/<field>` reference and status; no
-plaintext bearer belongs in the file. There are at most 32 entries; duplicate JSON
-keys, duplicate references, malformed entries or unknown statuses deny all requests.
-The Python `device_registry.put_device(path, id, ref)` and `revoke_device(path, id)`
-operations serialize writers with a file lock and atomically fsync/replace the file.
-They do not create, revoke or write secrets. A revoked ID cannot be re-added. Registry
-storage and the lock parent must be durable, writable by the future authorized writer
-and readable by both consumers; protect the directory against unauthorized writers.
+contains a unique `op://DeLoSecrets/<item>/<field>` reference, status, and lowercase
+SHA-256 digest of the originally resolved bearer; no plaintext bearer belongs in the
+file. The digest is an offline bearer verifier: protect registry reads, and issue only
+cryptographically random high-entropy bearers (at least 256 random bits). Length alone
+is not proof of entropy. Never use a password or a low-entropy sideload credential.
+There are at most 32 active entries and 10,000 total active plus durable revoked
+identities; each active entry reserves its eventual tombstone slot, so revocation
+cannot fail due to that limit. At the history limit further enrollment is refused,
+not silently compacted. Duplicate JSON keys, references or digests, malformed entries
+or unknown statuses deny all requests.
+The Python `device_registry.put_device(path, id, ref)` resolves the reference before
+binding its digest, and `revoke_device(path, id)` retains the digest without resolving
+the revoked reference. Operations serialize writers with a file lock and atomically
+fsync/replace the file. They do not create, revoke or write vault secrets. A revoked
+ID or bearer cannot be re-added, even under another reference. Treat each installation
+reference and credential as immutable: a rotated or reused value at a reference does
+not authenticate unless it matches the original digest; provision a fresh ID and
+credential through the future issuance flow. Registry storage and the lock parent
+must be durable, writable by the future authorized writer and readable by both
+consumers; protect the directory against unauthorized access and modification.
 No UI or installation tooling is provided in this ticket.
 
 Both focus and digest call the *same* `device_registry.py` implementation. Focus
 uses a bounded Python subprocess and sends the bearer over stdin, never argv or env.
-Every authentication reloads the registry, resolves each reference, requires exactly
-one matching unique secret, and re-reads the registry after resolution; malformed,
-unknown, revoked, duplicate, inaccessible or unresolvable references fail closed.
-Source lookup is bounded to eight seconds; the API bridge has a 30-second outer
-process deadline. Focus checks at request admission, not after a sidecar call has
-started, so revocation cannot cancel an admitted in-flight operation or response.
-There is no secret or allow cache.
-An unresolvable reference, including one on a revoked entry, denies all devices: this
-prevents ambiguous duplicate bearer identity, at an availability cost. Fix the
-reference rather than falling back. Exact bearer possession proves installation
-identity, not physical-device ownership; copying B's bearer permits impersonating B.
-There is no claimed device ID header. Existing wire clients can send a unique bearer
-unchanged; HOLOC-105/107 must ensure issuance and storage produce distinct secrets.
+Every authentication reloads the registry, selects the matching digest, resolves only
+that active entry, compares its value, and re-reads the registry after resolution.
+Unknown, revoked, malformed, inaccessible or unresolvable matching entries fail closed;
+an unavailable revoked or unrelated active reference does not block a healthy entry.
+A changed active source value fails closed, including a duplicate of another bearer.
+Each router lookup has a 1.35-second budget; focus also has a 2.5-second subprocess
+bound. Registry-mode digest starts a 4.2-second total budget, resolves authentication
+and explicit Jev delegation concurrently, reserves time for final authentication and
+bounds upstream HTTP to 1.2 seconds. Summary mode uses a 28-second budget; synthesis
+and filesystem operations retain their existing separate limits. These are operational
+bounds, not guarantees under hostile filesystem stalls or scheduler overload. Focus
+checks at request admission, not after a sidecar call has started, so revocation cannot
+cancel an admitted in-flight operation or response. There is no secret or allow cache.
+Exact bearer possession proves installation identity, not physical-device ownership;
+copying B's bearer permits impersonating B. There is no claimed device ID header.
+Existing wire clients can send a unique bearer unchanged; HOLOC-105/107 must ensure
+issuance and storage produce distinct high-entropy secrets.
 
 The resolver calls the installed op-router directly in sole mode, with its OpenBao
 settings copied into an anonymous memory-only config and `/bin/false` as the only

@@ -16,8 +16,10 @@ import tempfile
 import time
 from pathlib import Path
 
-MAX_FILE = 131072
-MAX_DEVICES = 32
+MAX_FILE = 4 * 1024 * 1024
+MAX_ACTIVE = 32
+MAX_HISTORY = 10000
+AUTH_TIMEOUT = 1.35
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 REF = re.compile(r"op://DeLoSecrets/[^/?#\r\n]+/[^/?#\r\n]+\Z", re.I)
 
@@ -33,16 +35,32 @@ def _object(pairs):
 
 def _parse(raw):
     data = json.loads(raw, object_pairs_hook=_object)
-    if not isinstance(data, dict) or set(data) != {"version", "devices"} or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["devices"], dict) or len(data["devices"]) > MAX_DEVICES:
+    if not isinstance(data, dict) or set(data) != {"version", "devices"} or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["devices"], dict):
         raise ValueError("invalid registry")
-    refs = set()
+    refs, tombstones = set(), set()
+    active = history = 0
     for device, item in data["devices"].items():
-        if not ID.fullmatch(device) or not isinstance(item, dict) or set(item) != {"status", "credential_ref"}:
+        if not ID.fullmatch(device) or not isinstance(item, dict):
+            raise ValueError("invalid registry entry")
+        status = item.get("status")
+        expected = {"status", "credential_ref", "credential_digest"}
+        if status not in ("enrolled", "revoked") or set(item) != expected:
             raise ValueError("invalid registry entry")
         ref = item["credential_ref"]
-        if item["status"] not in ("enrolled", "revoked") or not isinstance(ref, str) or not REF.fullmatch(ref) or ref.lower() in refs:
+        if not isinstance(ref, str) or not REF.fullmatch(ref) or ref.lower() in refs:
             raise ValueError("invalid registry reference")
         refs.add(ref.lower())
+        digest = item["credential_digest"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or digest in tombstones:
+            raise ValueError("invalid credential digest")
+        tombstones.add(digest)
+        if status == "enrolled":
+            active += 1
+        else:
+            history += 1
+    if active > MAX_ACTIVE or active + history > MAX_HISTORY:
+        # Reserve a tombstone for every accepted enrollment, including at capacity.
+        raise ValueError("registry capacity")
     return data
 
 
@@ -54,17 +72,17 @@ def read_registry(path):
     return _parse(raw)
 
 
-def put_device(path, device, reference):
-    """Add an installation reference; issuance and vault writes are deliberately out of scope."""
-    return _mutate(path, device, reference)
+def put_device(path, device, reference, reader=None):
+    """Resolve and bind the immutable credential digest before publishing enrollment."""
+    return _mutate(path, device, reference, reader or read_reference)
 
 
 def revoke_device(path, device):
-    """Durably revoke exactly one installation; never delete it or its reference."""
-    return _mutate(path, device, None)
+    """Durably revoke exactly one installation without depending on the vault."""
+    return _mutate(path, device, None, None)
 
 
-def _mutate(path, device, reference):
+def _mutate(path, device, reference, reader):
     path = Path(path)
     lockpath = path.with_name(path.name + ".lock")
     with open(lockpath, "a+b") as lock:
@@ -82,7 +100,13 @@ def _mutate(path, device, reference):
         else:
             if device in data["devices"]:
                 raise ValueError("device exists")
-            data["devices"][device] = {"status": "enrolled", "credential_ref": reference}
+            if not isinstance(reference, str) or not REF.fullmatch(reference):
+                raise ValueError("invalid reference")
+            secret = reader(reference)
+            if not valid_secret(secret):
+                raise ValueError("invalid credential")
+            digest = hashlib.sha256(secret.encode("ascii")).hexdigest()
+            data["devices"][device] = {"status": "enrolled", "credential_ref": reference, "credential_digest": digest}
         raw = json.dumps(data, separators=(",", ":"), sort_keys=True).encode()
         if len(raw) > MAX_FILE:
             raise ValueError("registry too large")
@@ -142,31 +166,27 @@ def read_reference(ref, timeout=8):
         os.close(fd)
 
 
-def authorize(path, bearer, reader=read_reference):
+def authorize(path, bearer, reader=read_reference, deadline=None):
     """Return an installation id only for exactly one unique enrolled secret."""
     if not valid_secret(bearer):
         return None
     try:
         data = read_registry(path)
-        seen = set()
-        matched = None
-        deadline = time.monotonic() + 8
-        for device, item in data["devices"].items():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            secret = reader(item["credential_ref"], timeout=remaining) if reader is read_reference else reader(item["credential_ref"])
-            if time.monotonic() >= deadline:
-                return None
-            if not valid_secret(secret):
-                return None
-            digest = hashlib.sha256(secret.encode("ascii")).digest()
-            if digest in seen:
-                return None
-            seen.add(digest)
-            if hmac.compare_digest(secret, bearer) and item["status"] == "enrolled":
-                matched = device
-        return matched if read_registry(path) == data else None
+        digest = hashlib.sha256(bearer.encode("ascii")).hexdigest()
+        match = next(((device, item) for device, item in data["devices"].items()
+                      if hmac.compare_digest(item["credential_digest"], digest)), None)
+        if not match or match[1]["status"] != "enrolled":
+            return None
+        device, item = match
+        remaining = AUTH_TIMEOUT if deadline is None else min(AUTH_TIMEOUT, deadline - time.monotonic())
+        if remaining <= 0:
+            return None
+        secret = reader(item["credential_ref"], timeout=remaining) if reader is read_reference else reader(item["credential_ref"])
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        if not valid_secret(secret) or not hmac.compare_digest(secret, bearer):
+            return None
+        return device if read_registry(path) == data else None
     except Exception:
         return None
 

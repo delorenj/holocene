@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import urllib.parse
 from datetime import datetime
@@ -131,27 +132,43 @@ class Consumer:
         self.reference_reader = reference_reader or read_reference
         self.slots = threading.BoundedSemaphore(2)
 
-    def authorized(self, header):
+    def authorized(self, header, deadline=None):
         if not isinstance(header, str):
             return False
         if self.registry_path is not None:
             from device_registry import authorize
-            return len(header) <= 4096 and header.startswith("Bearer ") and bool(authorize(self.registry_path, header[7:], self.reference_reader))
+            return len(header) <= 4096 and header.startswith("Bearer ") and bool(authorize(self.registry_path, header[7:], self.reference_reader, deadline))
         return any(hmac.compare_digest(header.encode("utf-8"), f"Bearer {v}".encode("utf-8")) for v in self.devices.values())
 
-    def upstream_bearer(self, header):
+    def upstream_bearer(self, header, deadline=None):
         if self.registry_path is None:
             return header[7:]
-        from device_registry import REF, valid_secret
+        from device_registry import AUTH_TIMEOUT, REF, read_reference, valid_secret
         if not isinstance(self.upstream_ref, str) or not REF.fullmatch(self.upstream_ref):
             raise ValueError("upstream unavailable")
-        value = self.reference_reader(self.upstream_ref)
+        remaining = AUTH_TIMEOUT if deadline is None else min(AUTH_TIMEOUT, deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("upstream unavailable")
+        value = self.reference_reader(self.upstream_ref, timeout=remaining) if self.reference_reader is read_reference else self.reference_reader(self.upstream_ref)
         if not valid_secret(value):
             raise ValueError("upstream unavailable")
         return value
 
     def read(self, path, header):
-        if not self.authorized(header):
+        summary_request = urllib.parse.urlsplit(path).path == "/v1/pad-summary"
+        deadline = time.monotonic() + (28 if summary_request else 4.2) if self.registry_path is not None else None
+        upstream = None
+        if self.registry_path is not None and self.upstream_ref:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                auth = pool.submit(self.authorized, header, deadline)
+                delegation = pool.submit(self.upstream_bearer, header, deadline)
+                if not auth.result():
+                    return 401, {"error": "unauthorized"}
+                try:
+                    upstream = delegation.result()
+                except Exception:
+                    return 503, {"error": "unavailable"}
+        elif not self.authorized(header, deadline):
             return 401, {"error": "unauthorized"}
         url = urllib.parse.urlsplit(path)
         q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
@@ -169,12 +186,17 @@ class Consumer:
             return 503, {"error": "unavailable"}
         try:
             query = urllib.parse.urlencode({"agentId": agent, **({"sourceSessionId": session} if session else {})})
-            upstream = self.upstream_bearer(header)
-            digest = project(self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", upstream), agent, session, self.clock())
-            if not self.authorized(header):
+            upstream = upstream if upstream is not None else self.upstream_bearer(header, deadline)
+            target = f"{self.jev_url}/v1/agent-session-digest?{query}"
+            remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
+            if remaining <= 0:
+                raise TimeoutError("digest deadline")
+            raw = self.fetch(target, upstream, timeout=remaining) if self.fetch is read_json else self.fetch(target, upstream)
+            digest = project(raw, agent, session, self.clock())
+            if not self.authorized(header, deadline):
                 return 401, {"error": "unauthorized"}
             if not summary:
-                return 200, digest
+                return 200, project(raw, agent, session, self.clock())
             if digest.get("status") != "available" or digest.get("digestId") != version:
                 return 409, {"error": "digest_changed"}
             # Same assignment adapter as Auto replies. Transport-specific overrides were retired:
@@ -188,9 +210,12 @@ class Consumer:
                 if not audio or len(audio) > MAX_AUDIO:
                     raise ValueError("audio")
             # Render latency must not turn a once-fresh digest into eligible speech.
-            if not self.authorized(header):
+            if not self.authorized(header, deadline):
                 return 401, {"error": "unauthorized"}
-            refreshed = self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", self.upstream_bearer(header))
+            remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
+            if remaining <= 0:
+                raise TimeoutError("summary deadline")
+            refreshed = self.fetch(target, upstream, timeout=remaining) if self.fetch is read_json else self.fetch(target, upstream)
             if project(refreshed, agent, session, self.clock()).get("digestId") != version:
                 return 409, {"error": "digest_changed"}
             after = self.desk.voice_choice(agent, os.environ.get("MEMO_VOX_VOICE", "rick"), check_catalog=True)
@@ -200,8 +225,10 @@ class Consumer:
             final = project(refreshed, agent, session, self.clock())
             if final.get("digestId") != version or self.clock() * 1000 >= final["expiresAt"]:
                 return 409, {"error": "digest_changed"}
-            if not self.authorized(header):
+            if not self.authorized(header, deadline):
                 return 401, {"error": "unauthorized"}
+            if self.clock() * 1000 >= final["expiresAt"] or (deadline is not None and time.monotonic() >= deadline):
+                return 409, {"error": "digest_changed"}
             return 200, {"agentId": agent, "sourceSessionId": session, "digestId": version, "status": "available",
                          "expiresAt": final["expiresAt"], "voice": voice, "voiceSource": choice["source"], "ext": "ogg", "audio": encoded}
         except Exception:

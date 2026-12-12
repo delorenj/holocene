@@ -14,7 +14,7 @@ function registryProvider(env: NodeJS.ProcessEnv): DeviceProvider {
     const child = spawn("/usr/bin/python3", ["-B", script], { env, stdio: ["pipe", "pipe", "ignore"] });
     let output = "", settled = false;
     const finish = (value: boolean) => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-    const timer = setTimeout(() => { child.kill(); finish(false); }, 30000);
+    const timer = setTimeout(() => { child.kill(); finish(false); }, 2500);
     child.on("error", () => finish(false));
     child.stdin.on("error", () => finish(false));
     child.stdout.on("data", chunk => { output += chunk.toString(); if (output.length > 1024) { child.kill(); finish(false); } });
