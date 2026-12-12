@@ -1,6 +1,57 @@
-# HOLOC-105 source repair checkpoint — acceptance not claimed
+# HOLOC-105 source repair checkpoint — independent review passed; activation not authorized
 
-**Latest evidence:** see the final **Review-repair continuation** section below.
+## Independent final acceptance for source landing
+
+Both independent final spec and quality/security reviewers **PASS** the exact
+reviewed source commit `49341b28d47b4e01bfe79851aec4f82d00956314`, and recommend
+ordinary source landing with enrollment **disabled**. The subsequent commit adding
+this section is documentation only; the source SHA above is not the SHA of this
+metadata commit. Their original final reports are retained byte-for-byte in the
+operator's `runtime/holoc105-evidence/` archive; the following faithfully records
+what they accepted and the limits:
+
+1. **Request:** fixture evidence shows unique expiring P-256-key-bound requests,
+   a fresh challenge and proof-confirmed pending state. Expired reservations can
+   be pruned without deleting retained effect identities.
+2. **Approval:** only pending, unexpired requests are approved by a synthetic
+   Google-signed, authorized operator with required origin. Real Google login is
+   not proven by these fixtures.
+3. **Issuance:** approval and request/key/purpose-bound proof are required; the
+   actual router and final registry owner authorize the synthetic issued bearer.
+   Request ID, approval code, or status proof alone cannot issue a credential.
+4. **Replay and recovery:** real process, crash, lost-response and late-child
+   tests support replay-safe issuance and compensating recovery under shared DB,
+   canonical lock directory and exclusive publisher assumptions. A published
+   credential may remain active until recovery. Late remote vault orphans are
+   quarantined and non-authorizing in tested flows, not physically deleted or
+   proof of remote quiescence. Legacy unfenced effects require reconciliation.
+5. **Limits and privacy:** persistent operation quotas isolate operator budget;
+   fixture logs and durable files were checked for proof/token/bearer disclosure.
+   A 2,050-begin quota-compliant real-route test and concurrent process test verify
+   pending capacity recovery while preserving effect history. These tests are not
+   a general hostile-load or production ingress-log guarantee.
+6. **Owner and wire:** actual installed router and HOLOC-104 owner, with isolated
+   synthetic loopback KV, prove usable credential, digest mismatch refusal and
+   exact revocation. HOLOC-107 must separately implement and verify the documented
+   purpose-separated status proof; no native acceptance is implied.
+
+Final spec reviewer ran 41 focused tests and an independently signed status HTTP
+probe, all exit 0. Final quality reviewer ran 30 focused tests and an independent
+2,050-begin real-router/owner probe, all exit 0. Both verified the reviewed diff.
+The parent reports a separate 41/41 focused pass, API and web typecheck exits 0,
+and `heavy` full API exit 0: **982 total, 980 passed, two existing optional
+HOLOC-81 skips, no failures or cancellations**. The recorded full-suite log has
+these counts. Earlier failed tests and the independent reviewers' limits remain
+in the historical checkpoint below; the old unclassified child failure is not
+retrospectively attributed to a specific cause.
+
+Source landing does not enable enrollment or authorize changes to live config,
+credentials, permissions or vault/registry data. No live Google/JWKS, external
+TLS ingress or proxy-log, real OpenBao conformance, native Keystore/driving, or
+post-deployment verification is claimed. Deployment and live verification are
+separate and remain the parent's responsibility.
+
+**Latest implementation evidence:** see the final **Review-repair continuation** section below.
 The earlier checkpoint/results are retained as history; they are not the current
 status contract, capacity policy or review-repair verdict.
 
