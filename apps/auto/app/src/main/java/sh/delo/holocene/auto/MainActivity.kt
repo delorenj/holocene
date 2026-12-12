@@ -377,7 +377,8 @@ class MainActivity : Activity() {
             // Never immediately retry a failed TTS/focus attempt: wait for a separate state edge or observation.
             return
         }
-        if ((d.action == "mic" && d.mic == "idle") || (d.action == "end" && d.kind == "reply")) {
+        if ((d.action == "mic" && d.mic == "idle") ||
+            (d.action == "end" && !d.id.startsWith("microphone-offer:"))) {
             // Decisions occur inside the arbiter's pump. Recheck after it completes, never preempting its next item.
             main.post {
                 if (resumed && voice.arbiter.mic == SpeechArbiter.Mic.IDLE && voice.arbiter.current == null &&

@@ -1,0 +1,4 @@
+<!doctype html><html><head><title>HOLOC-110 R6 synthetic queue fixture</title></head><body><h1>Silent test reply; no agent send</h1><script>
+window.__hnHost=()=>{};window.__hnControl=()=>{};
+setTimeout(async()=>{const blob=await (await fetch('/silence.wav')).blob();const reader=new FileReader();reader.onload=()=>{HoloceneNative.playReply('r6-silent-reply',reader.result.split(',')[1],'wav');setTimeout(()=>HoloceneNative.speakUi('Synthetic guidance cue after queued offer.'),28000)};reader.readAsDataURL(blob)},6000);
+</script></body></html>

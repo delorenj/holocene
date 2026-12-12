@@ -750,5 +750,34 @@ public class ReviewBoundaryProbe {
     ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));invoke(a,"refreshMicrophoneReadiness",new Class[]{});check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && get(a,"microphoneOfferId")==null,"dismissed offer repeated");
     System.out.println("PASS compiled Activity/arbiter busy and expired offer recover after idle, delivery and Cancel do not repeat");
   }
-  public static void main(String[]args)throws Exception{microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  static void queuedHandlerRecovery()throws Exception {
+    for(String scenario:List.of("deliver", "restricted", "paused", "granted", "failure")) {
+      SpeechHost v=voice(); AgentPadHost p=readyPad(v); MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+      android.os.Handler handler=(android.os.Handler)get(a,"main");handler.queued=true;
+      v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      List<SpeechDecision> ds=new ArrayList<>();
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("decision")){ds.add((SpeechDecision)args[0]);v.decision((SpeechDecision)args[0]);}return null;});
+      SpeechArbiter arb=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);put(v,"arbiter",arb);
+      android.os.SystemClock.now=100000;arb.offer(new Utterance("reply-r6",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+      invoke(a,"refreshMicrophoneReadiness",new Class[]{});String old=(String)get(a,"microphoneOfferId");
+      arb.offer(new Utterance("later-r6",SpeechKind.CUE,List.of(new SpeechPart.Say("guidance"))));android.os.SystemClock.now+=40000;arb.finished("reply-r6","");handler.drain();
+      check(arb.getCurrent()!=null && arb.getCurrent().getId().equals("later-r6"),"retry interrupted following cue");
+      check(ds.stream().anyMatch(d->d.getAction().equals("drop")&&d.getId().equals(old)),"offer did not expire");
+      if(scenario.equals("restricted"))put(a,"hostUx",HostUx.Companion.getUNKNOWN());
+      if(scenario.equals("paused"))put(a,"resumed",false);
+      if(scenario.equals("granted"))a.permission=0;
+      arb.finished("later-r6","");handler.drain();
+      if(!scenario.equals("deliver") && !scenario.equals("failure")){check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && a.requests==0,"stale context retried: "+scenario);continue;}
+      String id=(String)get(a,"microphoneOfferId");check(id!=null && arb.getCurrent()!=null && arb.getCurrent().getId().equals(id),"idle callback did not recover offer");
+      if(scenario.equals("failure")){arb.finished(id,"error:focus_denied");handler.drain();check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && handler.posted.isEmpty(),"failed offer retried itself");continue;}
+      ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();arb.finished(id,"");handler.drain();
+      check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"completed offer not active");
+      invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));handler.drain();
+      arb.offer(new Utterance("after-cancel",SpeechKind.CUE,List.of(new SpeechPart.Say("other"))));arb.finished("after-cancel","");handler.drain();
+      check(get(a,"microphoneOfferId")==null && !((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && a.requests==0,"Cancel repeated or requested consent");
+      check(ds.stream().filter(d->d.getAction().equals("start")&&d.getId().startsWith("microphone-offer:")).count()==1,"recovery repeated");
+    }
+    System.out.println("PASS actual Activity decision -> queued Handler: reply, expired offer, following cue, idle recovery once; restriction/pause/grant, failure and Cancel");
+  }
+  public static void main(String[]args)throws Exception{queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }
