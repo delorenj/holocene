@@ -799,5 +799,58 @@ public class ReviewBoundaryProbe {
     }
     System.out.println("PASS actual Activity decision -> queued Handler: reply, expired offer, following cue, idle recovery once; restriction/pause/grant, failure and Cancel");
   }
-  public static void main(String[]args)throws Exception{queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  static Object unavailableAccess()throws Exception {
+    Object access=fixtureNativeAccess(), coordinator=get(access,"coordinator");
+    Class<?> resolver=Class.forName("sh.delo.holocene.auto.CredentialResolver");
+    put(coordinator,"resolver",Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{resolver},(p,m,a)->null));
+    return access;
+  }
+  static void productionEnrollmentWheel(MainActivity a)throws Exception {
+    Method factory=Arrays.stream(MainActivity.class.getDeclaredMethods()).filter(m->m.getName().matches("enrollmentWheel_delegate\\$lambda\\$[0-9]+") && m.getReturnType().getSimpleName().equals("EnrollmentWheelCoordinator")).findFirst().orElseThrow();
+    factory.setAccessible(true);
+    put(a,"enrollmentWheel$delegate",kotlin.LazyKt.lazy(()->{try{return factory.invoke(null,a);}catch(Exception e){throw new RuntimeException(e);}}));
+  }
+  static void integratedCarHost()throws Exception {
+    for(String scenario:List.of("cancel","confirm","denial","restriction","pause","grant","no-loop","overlap")) {
+      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);put(a,"showingPad",true);put(a,"tab",PadTab.WINGMAN);
+      Object access=unavailableAccess();put(a,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->access));productionEnrollmentWheel(a);
+      put(a,"tabs",new android.widget.LinearLayout(a));put(p,"container",new android.widget.FrameLayout());
+      DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);feedbackWith(feedback,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());
+      android.os.Handler h=(android.os.Handler)get(a,"main");h.queued=true;
+      List<SpeechDecision> ds=new ArrayList<>();
+      v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("decision")){ds.add((SpeechDecision)args[0]);v.decision((SpeechDecision)args[0]);}return null;});
+      SpeechArbiter arb=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);put(v,"arbiter",arb);
+      CarHost host=(CarHost)invoke(a,"createCarHost",new Class[]{});
+      android.os.SystemClock.now=100000;
+      host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));
+      String enrollment=(String)get(a,"enrollmentGuidanceId");
+      check(enrollment!=null,"unavailable enrollment did not offer driving guidance");
+      kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(enrollment);
+      host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
+      String mic=(String)get(a,"microphoneOfferId");
+      check(mic!=null,"park transition lost offer after enrollment teardown: "+scenario);
+      check(ds.stream().noneMatch(d->d.getId().equals(mic)&&d.getAction().equals("halt")&&d.getReason().equals("reset")),"park teardown reset newly started offer");
+      stale.invoke();
+      check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"stale enrollment guidance took microphone wheel");
+      if(arb.getCurrent()==null){android.os.SystemClock.now+=1000;arb.tick();h.drain();}
+      check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(mic),"mic offer not current after park: "+scenario);
+      kotlin.jvm.functions.Function0<?> heard=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(mic);
+      if(scenario.equals("restriction")){host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"restricted stale callback prompted");continue;}
+      if(scenario.equals("pause")){put(a,"resumed",false);invoke(a,"cancelMicrophoneOffer",new Class[]{});heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"paused stale callback prompted");continue;}
+      if(scenario.equals("grant")){a.permission=0;heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0&&!p.recordingLive(),"grant opened offer or started capture");continue;}
+      if(scenario.equals("no-loop")){arb.finished(mic,"error:focus_denied");h.drain();check(get(a,"microphoneOfferId")==null&&h.posted.isEmpty()&&a.requests==0,"denied focus retried itself");continue;}
+      heard.invoke();arb.finished(mic,"");h.drain();
+      check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"heard offer not armed");
+      if(scenario.equals("overlap")){invoke(a,"resumeEnrollmentGuidance",new Class[]{});check(!((SpokenActions)get(a,"spokenActions")).getOpen()&&get(a,"enrollmentGuidanceId")==null,"enrollment guidance overlapped microphone owner");}
+      DriveAction action=scenario.equals("confirm")||scenario.equals("denial")?DriveAction.TOGGLE_RECORD:DriveAction.CANCEL;
+      invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,action,null));h.drain();
+      check(a.requests==(action==DriveAction.TOGGLE_RECORD?1:0),"wrong consent owner: "+scenario);
+      check(!p.recordingLive()&&arb.getMic()==SpeechArbiter.Mic.IDLE,"offer action captured audio");
+      if(scenario.equals("denial")){a.onRequestPermissionsResult(4,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});h.drain();check(a.requests==1&&!p.recordingLive(),"denial retried or captured");}
+      check(ds.stream().filter(d->d.getId().equals(mic)&&d.getAction().equals("start")).count()==1,"offer repeated");
+    }
+    System.out.println("PASS Activity CarHost.apply actual callback order, unavailable enrollment, registered speech callback and FIFO Handler: microphone/enrollment ownership, heard, Cancel, Confirm, denial, restricted/pause/grant stale callbacks, no focus-denial loop");
+  }
+  public static void main(String[]args)throws Exception{integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }

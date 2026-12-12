@@ -425,11 +425,17 @@ class MainActivity : Activity() {
             render()
             return
         }
-        val host = CarHost(
+        val host = createCarHost()
+        carHost = host
+        host.connect(this, main)
+    }
+
+    private fun createCarHost() = CarHost(
             onUnrestrictedChange = { free ->
                 unrestricted = free
                 // A UX transition changes modality, not consent, identity, or an active capture.
-                render()
+                // Diagnostics is rendered by applyMode when visible; a hidden diagnostics tree
+                // need not be rebuilt while the pad owns the screen.
                 applyMode()
                 enrollmentWheel.closeOwned()
                 refreshPad()
@@ -442,9 +448,6 @@ class MainActivity : Activity() {
                 hostUx = ux
             },
         )
-        carHost = host
-        host.connect(this, main)
-    }
 
     private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
 
