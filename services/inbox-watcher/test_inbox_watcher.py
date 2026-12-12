@@ -2283,7 +2283,11 @@ class DecisionReviewFixes(MemoHarness, unittest.TestCase):
         self.assertEqual(self.of_type("replied", key), [])
         gone = mc_rms()[n_rm:]
         self.assertEqual(len(gone), 3, gone)  # the car's copy, the phone's audio and its text
-        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name], [])
+        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
+                          and p.suffix in {".ogg", ".opus", ".txt"}], [])
+        published = (BUCKET_DIR / mc_.status_key_for(key)).read_text()
+        for removed in gone:
+            self.assertNotIn(removed.split("/", 2)[-1], published)
         for k in ("earshot_key", "earshot_text_key", "earshot_attempted"):
             self.assertNotIn(k, m, k)
 
@@ -3021,7 +3025,8 @@ class EarshotMirror(unittest.TestCase):
         sleep = lambda s: clock.__setitem__(0, clock[0] + s)
         seen, patch = self._claims(script)
         from unittest import mock
-        with patch, mock.patch.object(iw, "EARSHOT_SKIP_CAR", skip_car):
+        with patch, mock.patch.object(iw, "EARSHOT_SKIP_CAR", skip_car), \
+                mock.patch.object(iw, "fetch_operator", return_value={"on_call": False}):
             out = iw.phone_copy_decision("f753985b-d3fb-5836-9db4-f9fb8e7dbe6b", "inbox/a/2026/10/20/x.ogg",
                                          "replies/2026/10/20/101500Z-a-f753985b-d3fb-5836-9db4-f9fb8e7dbe6b.ogg",
                                          t_up, chunked, cancelled, clock=lambda: clock[0], sleep=sleep, no_wait=no_wait)
@@ -3561,7 +3566,11 @@ class ChunkedSpeech(MemoHarness, unittest.TestCase):
         self.assertEqual(self.of_type("replied", key), [])
         gone = mc_rms()[n_rm:]
         self.assertTrue(gone and all(g.endswith(".opus") for g in gone), gone)
-        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name], [])
+        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
+                          and p.suffix in {".ogg", ".opus", ".txt"}], [])
+        published = (BUCKET_DIR / mc_.status_key_for(key)).read_text()
+        for removed in gone:
+            self.assertNotIn(removed.split("/", 2)[-1], published)
         self.assertNotIn("earshot_key", m)  # the phone never got anything
 
 
