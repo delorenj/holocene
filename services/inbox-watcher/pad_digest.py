@@ -1,5 +1,5 @@
-"""Private Jev consumer. No memo, bus, bucket, model or scheduler. Device credentials come from the environment
-(device_credentials.py, HOLOC-73); nothing here mints or stores one."""
+"""Private Jev consumer. No memo, bus, bucket, model or scheduler. Legacy credentials come from
+`device_credentials`; opt-in registry mode uses `device_registry` and explicit upstream delegation."""
 from __future__ import annotations
 
 import base64
@@ -119,21 +119,49 @@ def project(raw, agent, session=None, now=None):
 
 
 class Consumer:
-    def __init__(self, devices, desk, render: Callable[[str, Path, str], bytes], jev_url="http://127.0.0.1:8768", fetch=read_json, clock=time.time, route=None):
+    def __init__(self, devices, desk, render: Callable[[str, Path, str], bytes], jev_url="http://127.0.0.1:8768", fetch=read_json, clock=time.time, route=None, registry_path=None, upstream_ref=None, reference_reader=None):
         u = urllib.parse.urlsplit(jev_url)
         if u.scheme != "http" or u.hostname != "127.0.0.1" or u.path not in ("", "/") or u.query or u.fragment or u.username:
             raise ValueError("Jev must be loopback")
         self.devices = {k: v for k, v in devices.items() if isinstance(v, str) and len(v) >= 32}
         self.desk, self.render, self.jev_url, self.fetch, self.clock = desk, render, jev_url.rstrip("/"), fetch, clock
         self.route = route
+        self.registry_path, self.upstream_ref = registry_path, upstream_ref
+        from device_registry import read_reference
+        self.reference_reader = reference_reader or read_reference
         self.slots = threading.BoundedSemaphore(2)
 
-    def authorized(self, header):
-        return isinstance(header, str) and any(hmac.compare_digest(header.encode("utf-8"), f"Bearer {v}".encode("utf-8")) for v in self.devices.values())
+    def authorized(self, header, deadline=None):
+        if not isinstance(header, str):
+            return False
+        if self.registry_path is not None:
+            from device_registry import authorize
+            return len(header) <= 4096 and header.startswith("Bearer ") and bool(authorize(self.registry_path, header[7:], self.reference_reader, deadline))
+        return any(hmac.compare_digest(header.encode("utf-8"), f"Bearer {v}".encode("utf-8")) for v in self.devices.values())
+
+    def upstream_bearer(self, header, deadline=None):
+        if self.registry_path is None:
+            return header[7:]
+        from device_registry import AUTH_TIMEOUT, REF, read_reference, valid_secret
+        if not isinstance(self.upstream_ref, str) or not REF.fullmatch(self.upstream_ref):
+            raise ValueError("upstream unavailable")
+        remaining = AUTH_TIMEOUT if deadline is None else min(AUTH_TIMEOUT, deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("upstream unavailable")
+        value = self.reference_reader(self.upstream_ref, timeout=remaining) if self.reference_reader is read_reference else self.reference_reader(self.upstream_ref)
+        if not valid_secret(value):
+            raise ValueError("upstream unavailable")
+        return value
 
     def read(self, path, header):
-        if not self.authorized(header):
+        summary_request = urllib.parse.urlsplit(path).path == "/v1/pad-summary"
+        deadline = time.monotonic() + (28 if summary_request else 4.2) if self.registry_path is not None else None
+        if not isinstance(header, str) or len(header) > 4096 or not header.startswith("Bearer ") or not header[7:]:
             return 401, {"error": "unauthorized"}
+        if self.registry_path is not None:
+            from device_registry import valid_secret
+            if not valid_secret(header[7:]):
+                return 401, {"error": "unauthorized"}
         url = urllib.parse.urlsplit(path)
         q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         summary = url.path == "/v1/pad-summary"
@@ -149,10 +177,20 @@ class Consumer:
         if not self.slots.acquire(blocking=False):
             return 503, {"error": "unavailable"}
         try:
+            if not self.authorized(header, deadline):
+                return 401, {"error": "unauthorized"}
             query = urllib.parse.urlencode({"agentId": agent, **({"sourceSessionId": session} if session else {})})
-            digest = project(self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", header[7:]), agent, session, self.clock())
+            upstream = self.upstream_bearer(header, deadline)
+            target = f"{self.jev_url}/v1/agent-session-digest?{query}"
+            remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
+            if remaining <= 0:
+                raise TimeoutError("digest deadline")
+            raw = self.fetch(target, upstream, timeout=remaining) if self.fetch is read_json else self.fetch(target, upstream)
+            digest = project(raw, agent, session, self.clock())
+            if not self.authorized(header, deadline):
+                return 401, {"error": "unauthorized"}
             if not summary:
-                return 200, digest
+                return 200, project(raw, agent, session, self.clock())
             if digest.get("status") != "available" or digest.get("digestId") != version:
                 return 409, {"error": "digest_changed"}
             # Same assignment adapter as Auto replies. Transport-specific overrides were retired:
@@ -166,7 +204,16 @@ class Consumer:
                 if not audio or len(audio) > MAX_AUDIO:
                     raise ValueError("audio")
             # Render latency must not turn a once-fresh digest into eligible speech.
-            refreshed = self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", header[7:])
+            if not self.authorized(header, deadline):
+                return 401, {"error": "unauthorized"}
+            fresh_upstream = self.upstream_bearer(header, deadline)
+            if not hmac.compare_digest(fresh_upstream, upstream):
+                raise ValueError("upstream changed")
+            upstream = fresh_upstream
+            remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
+            if remaining <= 0:
+                raise TimeoutError("summary deadline")
+            refreshed = self.fetch(target, upstream, timeout=remaining) if self.fetch is read_json else self.fetch(target, upstream)
             if project(refreshed, agent, session, self.clock()).get("digestId") != version:
                 return 409, {"error": "digest_changed"}
             after = self.desk.voice_choice(agent, os.environ.get("MEMO_VOX_VOICE", "rick"), check_catalog=True)
@@ -175,6 +222,10 @@ class Consumer:
             encoded = base64.b64encode(audio).decode()
             final = project(refreshed, agent, session, self.clock())
             if final.get("digestId") != version or self.clock() * 1000 >= final["expiresAt"]:
+                return 409, {"error": "digest_changed"}
+            if not self.authorized(header, deadline):
+                return 401, {"error": "unauthorized"}
+            if self.clock() * 1000 >= final["expiresAt"] or (deadline is not None and time.monotonic() >= deadline):
                 return 409, {"error": "digest_changed"}
             return 200, {"agentId": agent, "sourceSessionId": session, "digestId": version, "status": "available",
                          "expiresAt": final["expiresAt"], "voice": voice, "voiceSource": choice["source"], "ext": "ogg", "audio": encoded}
@@ -220,8 +271,9 @@ def main():
     from converse import Desk
     from device_credentials import load_devices
     from inbox_watcher import synthesize, TtsGate
-    devices = load_devices()
-    if not devices:
+    registry_path = os.environ.get("HOLOCENE_DEVICE_REGISTRY") if "HOLOCENE_DEVICE_REGISTRY" in os.environ else None
+    devices = load_devices() if registry_path is None else {}
+    if registry_path is None and not devices:
         raise SystemExit("private digest reads disabled: no devices")
     desk = Desk(Path(os.environ.get("MEMO_STATE_DIR", str(Path.home() / ".local/state/holocene-auto"))))
     def render(text, tmp, voice):
@@ -229,7 +281,8 @@ def main():
         return path.read_bytes()
     # Loopback unless the unit names one interface: Traefik runs in Docker and reaches this process
     # through the docker0 gateway (host.docker.internal), the form-intake/target-watch pattern.
-    server(Consumer(devices, desk, render), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769")),
+    server(Consumer(devices, desk, render, registry_path=registry_path,
+                    upstream_ref=os.environ.get("HOLOCENE_JEV_UPSTREAM_REF")), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769")),
            os.environ.get("HOLOCENE_PAD_DIGEST_BIND", "127.0.0.1")).serve_forever()
 
 

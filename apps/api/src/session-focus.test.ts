@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { request } from "node:http";
+import { request, createServer } from "node:http";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify from "fastify";
 import { registerSessionFocusRoutes, opCredentialsProvider, type FocusDeps } from "./session-focus.js";
 import { registerHttpPolicy } from "./http-policy.js";
@@ -142,6 +146,43 @@ test('real HTTP encoded static segments cannot bypass empty-device auth or OPTIO
       assert.equal(calls, 0);
     } finally { await app.close(); }
   }
+});
+
+test('registry authenticates independently, revokes and fails closed through real focus route and router', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'focus-registry-'));
+  const a = 'fixture-a-' + 'a'.repeat(40), b = 'fixture-b-' + 'b'.repeat(40);
+  const ids = ['a'.repeat(26), 'b'.repeat(26)];
+  let available = true, duplicate = false, removedA = false;
+  const bao = createServer((req, res) => {
+    const id = req.url?.split('/').at(-1);
+    if (!available || (removedA && id === ids[0]) || !ids.includes(id ?? '')) { res.writeHead(404).end(); return; }
+    const secret = id === ids[0] || duplicate ? a : b;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ data: { data: { origin: 'native', item: { id, fields: [{ id: 'credential', label: 'credential', value: secret }] } }, metadata: { version: 1 } } }));
+  });
+  await new Promise<void>(resolve => bao.listen(0, '127.0.0.1', resolve));
+  const addr = bao.address(); assert(addr && typeof addr !== 'string');
+  const registry = join(root, 'registry.json'), router = join(root, 'router.json'), token = join(root, 'token');
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const devices = { a: { status: 'enrolled', credential_ref: `op://DeLoSecrets/${ids[0]}/credential`, credential_digest: digest(a) }, b: { status: 'enrolled', credential_ref: `op://DeLoSecrets/${ids[1]}/credential`, credential_digest: digest(b) } };
+  const save = () => writeFile(registry, JSON.stringify({ version: 1, devices }));
+  await writeFile(token, 'synthetic');
+  await writeFile(router, JSON.stringify({ mode: 'primary', bao_addr: `http://127.0.0.1:${addr.port}`, token_file: token }));
+  await save();
+  const provider = deviceCredentialsProvider({ ...process.env, HOLOCENE_DEVICE_REGISTRY: registry, OP_ROUTER_CONFIG: router, XDG_STATE_HOME: root, JEV_DIGEST_DEVICE_LEGACY: DEVICE });
+  const app = Fastify(); let calls = 0;
+  registerSessionFocusRoutes(app, { baseUrl: 'http://127.0.0.1:8791/v1/session-focus', credentials: async () => ({ clientId: 'id', clientSecret: 'secret' }), fetchImpl: (async () => { calls++; return Response.json({ projects: [] }); }) as typeof fetch }, provider);
+  const run = (secret?: string) => app.inject({ url: '/api/session-focus/projects', headers: secret ? { authorization: `Bearer ${secret}` } : {} });
+  try {
+    assert.equal((await run(a)).statusCode, 200); assert.equal((await run(b)).statusCode, 200);
+    for (const wrong of [undefined, DEVICE, 'fixture-unknown-' + 'u'.repeat(40)]) assert.equal((await run(wrong)).statusCode, 401);
+    devices.a.status = 'revoked'; await save(); removedA = true;
+    assert.equal((await run(a)).statusCode, 401); assert.equal((await run(b)).statusCode, 200);
+    duplicate = true; assert.equal((await run(b)).statusCode, 401); duplicate = false;
+    available = false; const denied = await run(b); assert.equal(denied.statusCode, 401); assert.doesNotMatch(denied.body, /fixture|credential|op:\/\//);
+    assert.equal(calls, 3);
+    await rm(registry); assert.equal((await run(b)).statusCode, 401);
+  } finally { await app.close(); await new Promise<void>(resolve => bao.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
 });
 
 test('real op provider exposes explicit invalidation without exposing cached values', async () => {
