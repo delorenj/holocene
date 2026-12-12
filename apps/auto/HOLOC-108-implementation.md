@@ -1,5 +1,16 @@
 # HOLOC-108 implementation and evidence
 
+## Independent-review repair candidate
+
+The independent review in `HOLOC-108-independent-review.md` blocks `daf71250798c7a8300ab0f21c1927477846d825e`; its verdict is preserved unchanged. This containing commit adds repairs for re-review, not an independent acceptance verdict.
+
+- F1: the Activity worker completion calls the production `EnrollmentWheelCoordinator.complete`, which closes only the enrollment-owned menu on credential availability. A local signed protocol fixture issues a credential and joins the same coordinator with wheel controls to check the next confirm goes to page input. A separately replaced user menu is preserved.
+- F2: async Pad digest guidance is notice-only and never installs a wheel menu. Explicit Wingman guidance uses SpeechHost's completed-heard callback before admission; wheel input, lifecycle/surface changes, stale state and a newer open menu prevent late admission. Tests join the production coordinator with `SpeechArbiter` and simulated output; neither a simulated completion nor these JVM tests prove Android audio was heard.
+- F3: Activity resume and host mode callbacks re-offer current driving Wingman guidance; pause and mode changes invalidate old admission and close only an owned menu. `EnrollmentWheelCoordinatorTest` exercises the Activity-used coordinator's resume/pause semantics; the Android Activity itself was not instantiated.
+- F4: retry guidance reports a failed status check and retry alongside the retained code; denied and expired outcomes precede reset guidance. A real loopback controller/coordinator fixture exercises HTTP 429, 503, disconnect, timeout, denied and expired and checks production spoken text. These tests do not claim live service or rendered-Activity proof.
+- Full invalidated native gate: sanitized `heavy ... ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --offline --no-daemon --max-workers=4 --console=plain --rerun-tasks`: exit 0, 51 tasks executed, 35 suites / 311 tests / 0 failures, errors or skips. Deprecated Activity override warning remains. API and web typechecks exit 0, npm warns `${NPM_TOKEN?}` unset. `git diff --check` exit 0.
+- No live enrollment, device, release, credentials, production config, board, push, merge or deploy changes. Independent re-review and Play-trusted candidate driving/audio proof remain outstanding.
+
 - Base `0d180659e088e537bca53355bfab79b99eba232e`; branch `holoc-108-enrollment-needed`; worktree `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-108-enrollment-needed`. The containing commit identifies the final source candidate; earlier local checkpoint `3405f28d97715fc1679ded501dfc4dd5e2029d6d` is incomplete and superseded.
 - Scope: every Auto installation with no native credentials, through the existing controller/resolver and native private consumers. No enrollment protocol, registry, credential store, approval UI or production configuration changes. No board writes, push, merge, deploy, live enrollment, manual install, version bump or release.
 

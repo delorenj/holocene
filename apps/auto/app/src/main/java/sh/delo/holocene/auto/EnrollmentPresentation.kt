@@ -37,13 +37,20 @@ internal object EnrollmentPresentation {
     }
     fun message(access: NativeAccessState, view: EnrollmentView, action: EnrollmentAction): String {
         if (access == NativeAccessState.AVAILABLE) return "Private features are ready."
-        if (action == EnrollmentAction.RESET) return "Enrollment needs a local reset before starting again. Confirm reset to continue. Unresolved issuance cannot be reset."
+        if (action == EnrollmentAction.RESET) {
+            val outcome = when (view.phase) {
+                EnrollmentPhase.DENIED -> "Enrollment was denied. "
+                EnrollmentPhase.EXPIRED -> "Enrollment expired. "
+                else -> ""
+            }
+            return outcome + "Enrollment needs a local reset before starting again. Confirm reset to continue. Unresolved issuance cannot be reset."
+        }
         if (access == NativeAccessState.RECOVERY_NEEDED) return if (action == EnrollmentAction.CHECK)
             "Enrollment needs recovery. Check enrollment status; contact the operator if recovery is still required. Private features remain unavailable."
         else "Enrollment credentials are unavailable. Contact the operator for recovery. Private features remain unavailable."
         val next = when (view.phase) {
             EnrollmentPhase.PENDING -> code(view.code)
-            EnrollmentPhase.RETRY -> if (view.code != null) code(view.code) else "Enrollment service could not be reached. Start enrollment again."
+            EnrollmentPhase.RETRY -> if (view.code != null) "Enrollment status check failed. Retry check enrollment. ${code(view.code)}" else "Enrollment service could not be reached. Start enrollment again."
             EnrollmentPhase.UNAVAILABLE -> "Enrollment service is unavailable. Contact the operator."
             EnrollmentPhase.DENIED -> "Enrollment was denied. Contact the operator."
             EnrollmentPhase.EXPIRED -> "Enrollment expired. Contact the operator."

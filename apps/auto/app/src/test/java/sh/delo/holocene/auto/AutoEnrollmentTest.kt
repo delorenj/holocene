@@ -84,6 +84,9 @@ class AutoEnrollmentTest {
         var denyBegin = false
         var denyConfirm = false
         var failStatus = false
+        var statusCode: Int? = null
+        var disconnectStatus = false
+        var delayStatus = false
         var failRedeemBeforeIssuance = false
         var loseRedeem = false
         var loseConfirm = false
@@ -171,6 +174,9 @@ class AutoEnrollmentTest {
                     val challenge = if (state == "challenged") first else second
                     val transcript = "holocene-auto-enrollment-v1\nstatus\n$id\n$challenge".toByteArray(Charsets.US_ASCII)
                     check(Signature.getInstance("SHA256withECDSA").run { initVerify(publicKey); update(transcript); verify(sig) })
+                    if (disconnectStatus) { disconnectStatus = false; return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+                    if (delayStatus) { delayStatus = false; return json("{}").setHeadersDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    statusCode?.let { statusCode = null; return MockResponse().setResponseCode(it) }
                     if (failStatus) { failStatus = false; return MockResponse().setResponseCode(503).setBody(secret) }
                     return json("""{"status":"$state","expires_at":$expiry}""")
                 }
@@ -780,6 +786,57 @@ class AutoEnrollmentTest {
             p.server.shutdown()
             assertNull(digest.read("/v1/pad-digest")); assertNull(focus.request("GET", "/api/session-focus/projects", null, null))
             assertEquals(NativeAccessState.AVAILABLE, flow.snapshot().access)
+        }
+    }
+
+    @Test fun issuedCredentialCompletesActivityWheelCoordinatorWithoutClaimingNewMenu() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val flow = EnrollmentCoordinator(AutoCredentialResolver(store) { null }, store,
+                AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store))
+            val menu = SpokenActions()
+            var heard: (() -> Unit)? = null
+            val wheel = EnrollmentWheelCoordinator(menu, { _, done -> heard = done }, {})
+            flow.perform(EnrollmentAction.START)
+            wheel.guidance(flow.snapshot()) { true }; heard!!.invoke()
+            assertEquals("enrollment-check", menu.selected?.id)
+            p.approve(); flow.perform(EnrollmentAction.CHECK)
+            wheel.complete(flow.snapshot(), true) { true }
+            assertEquals(NativeAccessState.AVAILABLE, flow.snapshot().access)
+            assertFalse(menu.open)
+            val controls = DriveControls().also { it.active = true; it.navigating = false }
+            assertEquals(DriveAction.TOGGLE_RECORD, controls.onCommand(Keys.ENTER, 9000).action)
+        }
+    }
+
+    @Test fun checkOutcomesReachProductionGuidance() {
+        for (fault in listOf("429", "503", "disconnect", "timeout", "denied", "expired")) Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val flow = EnrollmentCoordinator(AutoCredentialResolver(store) { null }, store,
+                AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin, if (fault == "timeout") 100 else 5000), store))
+            flow.perform(EnrollmentAction.START)
+            when (fault) {
+                "429", "503" -> p.statusCode = fault.toInt()
+                "disconnect" -> p.disconnectStatus = true
+                "timeout" -> p.delayStatus = true
+                else -> p.state = fault
+            }
+            flow.perform(EnrollmentAction.CHECK)
+            val state = flow.snapshot()
+            var spoken = ""
+            val menu = SpokenActions()
+            val wheel = EnrollmentWheelCoordinator(menu, { text, _ -> spoken = text }, {})
+            wheel.guidance(state) { true }
+            assertTrue(spoken.contains(state.message))
+            when (fault) {
+                "denied", "expired" -> {
+                    assertTrue(spoken.contains(fault)); assertEquals(EnrollmentAction.RESET, state.action)
+                }
+                else -> {
+                    assertTrue(spoken.contains("status check failed")); assertTrue(spoken.contains("Retry"))
+                    assertTrue(spoken.contains("0 0 1 2 3 4 5 6")); assertEquals(EnrollmentAction.CHECK, state.action)
+                }
+            }
         }
     }
 
