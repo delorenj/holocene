@@ -7,8 +7,8 @@ import { HubShell } from "../../hub/hub-shell";
 import { approveCode, type ApprovalResult } from "./approval";
 
 type GoogleIdentity = {
-  initialize: (options: { client_id: string; callback: (response: { credential?: string }) => void }) => void;
-  renderButton: (element: HTMLElement, options: { theme: string; size: string; text: string; width: number }) => void;
+  initialize: (options: { client_id: string; callback: (response: { credential?: string; state?: string }) => void }) => void;
+  renderButton: (element: HTMLElement, options: { theme: string; size: string; text: string; width: number; state: string }) => void;
 };
 declare global { interface Window { google?: { accounts: { id: GoogleIdentity } } } }
 
@@ -27,38 +27,59 @@ export function EnrollmentApp({ clientId }: { clientId: string }) {
   const [scriptReady, setScriptReady] = useState(false);
   const [scriptFailed, setScriptFailed] = useState(false);
   const button = useRef<HTMLDivElement>(null);
-  const pending = useRef("");
+  const pending = useRef<{ code: string; state: string } | null>(null);
   const submitting = useRef(false);
+  const mounted = useRef(false);
+  const initialized = useRef<{ google: GoogleIdentity; clientId: string } | null>(null);
 
   useEffect(() => {
-    if (state !== "identity" || !scriptReady || !clientId || !button.current || !window.google) return;
-    let active = true;
+    mounted.current = true;
+    return () => { mounted.current = false; pending.current = null; };
+  }, []);
+
+  useEffect(() => {
+    if (!scriptReady || !clientId || !window.google) return;
     const google = window.google.accounts.id;
-    google.initialize({ client_id: clientId, callback: async ({ credential }) => {
-      if (!active || !pending.current || submitting.current) return;
+    if (initialized.current?.google === google && initialized.current.clientId === clientId) return;
+    initialized.current = { google, clientId };
+    google.initialize({ client_id: clientId, callback: async ({ credential, state: responseState }) => {
+      const attempt = pending.current;
+      if (!mounted.current || !attempt || !responseState || responseState !== attempt.state || submitting.current) return;
       if (!credential) { setMessage(messages["sign-in"]); return; }
       submitting.current = true;
-      const currentCode = pending.current;
-      pending.current = "";
+      pending.current = null;
       setState("sending");
-      const result = await approveCode(currentCode, credential);
+      const result = await approveCode(attempt.code, credential);
       submitting.current = false;
+      if (!mounted.current) return;
       if (result === "approved") { setCode(""); setState("approved"); setMessage(""); }
       else { setState("enter"); setMessage(messages[result]); }
     } });
+  }, [scriptReady, clientId]);
+
+  useEffect(() => {
+    if (state !== "identity" || !scriptReady || !clientId || !button.current || !window.google || !pending.current) return;
+    const attempt = pending.current;
     button.current.replaceChildren();
-    google.renderButton(button.current, { theme: "outline", size: "large", text: "continue_with", width: 280 });
-    return () => { active = false; };
+    window.google.accounts.id.renderButton(button.current, { theme: "outline", size: "large", text: "continue_with", width: 280, state: attempt.state });
   }, [state, scriptReady, clientId]);
 
   function begin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!/^\d{8}$/.test(code)) { setMessage("Enter the eight-digit code shown by the installation."); return; }
-    pending.current = code;
+    try {
+      const random = new Uint8Array(16);
+      window.crypto.getRandomValues(random);
+      pending.current = { code, state: Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("") };
+    } catch {
+      pending.current = null;
+      setMessage("Secure sign-in is unavailable. Check your browser and try again.");
+      return;
+    }
     setMessage("");
     setState("identity");
   }
-  function back() { pending.current = ""; setMessage(""); setState("enter"); }
+  function back() { pending.current = null; setMessage(""); setState("enter"); }
 
   return <div className="hub-root" data-theme={theme}>
     <HubShell current="auto-enroll"><Brand /><ThemeToggle theme={theme} onToggle={toggleTheme} /></HubShell>
