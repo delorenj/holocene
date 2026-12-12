@@ -3,7 +3,8 @@ package sh.delo.holocene.auto
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -18,7 +19,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** One application-context owner for all native consumers and future native enrollment actions. */
 internal class AutoNativeAccess private constructor(context: Context) {
-    private val store = EncryptedCredentialStore(AndroidCredentialRecord(context.applicationContext), AndroidCredentialCipher())
+    private val store = EncryptedCredentialStore(AndroidCredentialRecord(context.applicationContext), AndroidCredentialCipher(),
+        AndroidCredentialRecord(context.applicationContext, "auto-native-custody-v2"))
     val credentials: CredentialResolver = AutoCredentialResolver(store) {
         DeviceCredentials.fromBuild()[DeviceCredential.AUTO_DEVICE_ID]
     }
@@ -32,36 +34,18 @@ internal class AutoNativeAccess private constructor(context: Context) {
 }
 
 /** noBackupFilesDir avoids moving ciphertext to another install. No plaintext is written. */
-internal class AndroidCredentialRecord(context: Context) : CredentialRecord {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "auto-native-credential-v1"))
-    override fun read(): ByteArray? {
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
-        return file.openRead().use { stream ->
-            val out = java.io.ByteArrayOutputStream()
-            val chunk = ByteArray(1024)
-            while (out.size() <= 4096) {
-                val n = stream.read(chunk)
-                if (n < 0) break
-                out.write(chunk, 0, n)
-            }
-            require(out.size() <= 4096)
-            out.toByteArray()
-        }
-    }
-    override fun write(bytes: ByteArray) {
-        val stream = file.startWrite()
-        try { stream.write(bytes); file.finishWrite(stream) }
-        catch (_: Exception) { file.failWrite(stream); throw IllegalStateException("Credential storage unavailable") }
-    }
-    override fun delete() {
-        file.delete()
-        check(!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists())
+internal open class AndroidDurableFileOps : DurableFileOps() {
+    override fun syncDirectory(directory: File) {
+        check(directory.isDirectory)
+        val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
     }
 }
+internal class AndroidCredentialRecord(context: Context, name: String = "auto-native-credential-v1", io: DurableFileOps = AndroidDurableFileOps()) :
+    DurableCredentialRecord(File(context.noBackupFilesDir, name), io)
 
 /** Separate non-exportable keys for proof and AES-GCM at rest, with no biometric/parked requirement. */
-internal class AndroidCredentialCipher : CredentialCipher {
-    private val alias = "holocene.auto.credential.v1"
+internal class AndroidCredentialCipher(private val alias: String = "holocene.auto.credential.v1") : CredentialCipher {
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     override fun exists(): Boolean = keyStore().containsAlias(alias)
     private fun existing(): SecretKey = keyStore().getKey(alias, null) as? SecretKey
@@ -91,10 +75,9 @@ internal class AndroidCredentialCipher : CredentialCipher {
     override fun delete() { keyStore().deleteEntry(alias) }
 }
 
-internal class AndroidEnrollmentIdentity : EnrollmentIdentity {
-    private val alias = "holocene.auto.enrollment.v1"
+internal class AndroidEnrollmentIdentity(private val alias: String = "holocene.auto.enrollment.v1") : ResettableEnrollmentIdentity {
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    override fun publicKey(): String {
+    override fun publicKey(): String = withIdentity {
         val store = keyStore()
         if (!store.containsAlias(alias)) {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
@@ -106,12 +89,18 @@ internal class AndroidEnrollmentIdentity : EnrollmentIdentity {
         }
         val encoded = keyStore().getCertificate(alias)?.publicKey?.encoded
             ?: throw IllegalStateException("Enrollment key unavailable")
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(encoded)
+        Base64.getUrlEncoder().withoutPadding().encodeToString(encoded)
     }
-    override fun sign(transcript: ByteArray): String {
+    override fun sign(transcript: ByteArray): String = withIdentity {
         val key = keyStore().getKey(alias, null) as? PrivateKey
             ?: throw IllegalStateException("Enrollment key unavailable")
         val proof = Signature.getInstance("SHA256withECDSA").run { initSign(key); update(transcript); sign() }
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(proof)
+        Base64.getUrlEncoder().withoutPadding().encodeToString(proof)
+    }
+    override fun reset() { keyStore().deleteEntry(alias); check(!keyStore().containsAlias(alias)) }
+    private fun <T> withIdentity(block: () -> T): T = try { block() } catch (e: Exception) {
+        val permanent = e is android.security.keystore.KeyPermanentlyInvalidatedException ||
+            e is java.security.UnrecoverableKeyException || e is IllegalStateException
+        throw EnrollmentIdentityUnavailable(permanent)
     }
 }

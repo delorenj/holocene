@@ -28,9 +28,10 @@ class AutoEnrollmentTest {
         var bytes: ByteArray? = null
         var failWrite = false
         var failRead = false
+        var failDelete = false
         override fun read(): ByteArray? { check(!failRead); return bytes?.clone() }
         override fun write(bytes: ByteArray) { check(!failWrite); this.bytes = bytes.clone() }
-        override fun delete() { bytes = null }
+        override fun delete() { check(!failDelete); bytes = null }
     }
     private class JvmCipher : CredentialCipher {
         var key: SecretKey? = null
@@ -49,23 +50,33 @@ class AutoEnrollmentTest {
             updateAAD("holocene-auto-credential-v1".toByteArray(Charsets.US_ASCII))
             doFinal(sealed, 12, sealed.size - 12)
         }
-        override fun delete() { key = null }
+        override fun delete() { key = null; invalidated = false }
     }
-    private class Identity : EnrollmentIdentity {
-        val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    private class Identity : ResettableEnrollmentIdentity {
+        var keys = fresh()
         var lost = false
-        override fun publicKey(): String { check(!lost); return b64(keys.public.encoded) }
+        var transientFailure = false
+        var failReset = false
+        private fun fresh() = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        override fun reset() { check(!failReset); keys = fresh(); lost = false }
+        override fun publicKey(): String {
+            if (transientFailure) throw EnrollmentIdentityUnavailable(false)
+            if (lost) throw EnrollmentIdentityUnavailable(true)
+            return b64(keys.public.encoded)
+        }
         override fun sign(transcript: ByteArray): String {
-            check(!lost)
+            if (lost) throw EnrollmentIdentityUnavailable(true)
             return b64(Signature.getInstance("SHA256withECDSA").run { initSign(keys.private); update(transcript); sign() })
         }
     }
 
     /** Implements the frozen HOLOC-105 flat JSON/signature contract, not its issuance adapters. */
     private class Protocol : AutoCloseable {
-        val id = "0123456789abcdef0123456789abcdef"
+        var id = "0123456789abcdef0123456789abcdef"
+            private set
+        var begins = 0
         val secret = "synthetic-enrolled-" + "e".repeat(40)
-        val expiry = System.currentTimeMillis() + 590_000
+        val expiry = System.currentTimeMillis() + 600_000
         private val first = b64(ByteArray(32) { 1 })
         private val second = b64(ByteArray(32) { 2 })
         private var publicKey: java.security.PublicKey? = null
@@ -77,6 +88,9 @@ class AutoEnrollmentTest {
         var loseRedeem = false
         var loseConfirm = false
         var malformedRedeem = false
+        var wireFault: String? = null
+        var beforeRedeem: () -> Unit = {}
+        var privateDelayMs = 0L
         var issues = 0
         var confirms = 0
         val failures = ConcurrentLinkedQueue<String>()
@@ -105,7 +119,7 @@ class AutoEnrollmentTest {
             if (!path.startsWith("/api/auto-enrollment/")) {
                 check(request.getHeader("Authorization") == "Bearer $secret" ||
                     request.getHeader("Authorization") == "Bearer synthetic-sideload-${"s".repeat(40)}")
-                return json("""{"status":"missing"}""")
+                return json("""{"status":"missing"}""").setBodyDelay(privateDelayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
             check(request.method == "POST" && request.getHeader("Authorization") == null)
             check(request.getHeader("Content-Type")?.startsWith("application/json") == true)
@@ -114,6 +128,7 @@ class AutoEnrollmentTest {
                 "begin" -> {
                     if (denyBegin) return MockResponse().setResponseCode(403).setBody(secret)
                     check(body.keys == setOf("public_key"))
+                    begins++; id = "%032x".format(begins)
                     val der = Base64.getUrlDecoder().decode(body.getValue("public_key"))
                     publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
                     check((publicKey as java.security.interfaces.ECPublicKey).params.curve.field.fieldSize == 256)
@@ -139,9 +154,14 @@ class AutoEnrollmentTest {
                         return json("""{"status":"pending","code":"00123456","challenge":"$second","expires_at":$expiry}""")
                     }
                     check(state == "approved")
+                    beforeRedeem()
                     if (failRedeemBeforeIssuance) { failRedeemBeforeIssuance = false; return MockResponse().setResponseCode(503) }
                     issues++; state = "redeemed"
                     if (loseRedeem) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                    if (wireFault == "json") return json("""{"status":""")
+                    if (wireFault == "utf8") return MockResponse().setBody(okio.Buffer().write(byteArrayOf(0xc3.toByte(), 0x28)))
+                    if (wireFault == "truncate") return json("""{"credential":"${"x".repeat(300)}"}""")
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
                     return json("""{"status":"redeemed","install_id":"auto-$id","credential":"${if (malformedRedeem) "short" else secret}"}""")
                 }
                 "status" -> {
@@ -195,7 +215,7 @@ class AutoEnrollmentTest {
             val count = protocol.requests.size
             controller.check(); controller.start() // completed enrollment is not repeated
             val restarted = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(protocol.origin), reopened)
-            assertEquals(EnrollmentPhase.IDLE, restarted.state().phase)
+            assertEquals(EnrollmentPhase.COMPLETE, restarted.state().phase)
             assertEquals(EnrollmentPhase.COMPLETE, restarted.start().phase)
             assertEquals(count, protocol.requests.size)
         }
@@ -211,9 +231,11 @@ class AutoEnrollmentTest {
             assertSame(fallback, resolver.resolve())
             p.denyBegin = false; p.denyConfirm = true
             assertEquals(EnrollmentPhase.DENIED, c.start().phase)
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
             p.denyConfirm = false; p.loseConfirm = true
             assertEquals(EnrollmentPhase.RETRY, c.start().phase)
             assertSame(fallback, resolver.resolve())
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
             assertEquals(EnrollmentPhase.PENDING, c.start().phase) // new begin, no unsafe confirm replay
             p.failStatus = true
             assertEquals(EnrollmentPhase.RETRY, c.check().phase)
@@ -264,7 +286,7 @@ class AutoEnrollmentTest {
     @Test fun expiredDeniedAndServerTerminalStatesNeverPersist() {
         for ((state, expected) in listOf("denied" to EnrollmentPhase.DENIED, "expired" to EnrollmentPhase.EXPIRED,
             "issuing" to EnrollmentPhase.RECOVERY_REQUIRED, "failed" to EnrollmentPhase.RECOVERY_REQUIRED,
-            "recovered" to EnrollmentPhase.RECOVERY_REQUIRED, "unknown" to EnrollmentPhase.INVALID_RESPONSE)) Protocol().use { p ->
+            "recovered" to EnrollmentPhase.RESET_REQUIRED, "unknown" to EnrollmentPhase.INVALID_RESPONSE)) Protocol().use { p ->
             val store = EncryptedCredentialStore(Record(), JvmCipher())
             val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
             c.start(); p.state = state
@@ -277,8 +299,9 @@ class AutoEnrollmentTest {
                 EncryptedCredentialStore(Record(), JvmCipher())) { now }
             c.start(); now = p.expiry
             val count = p.requests.size
+            p.state = "expired"
             assertEquals(EnrollmentPhase.EXPIRED, c.check().phase)
-            assertEquals(count, p.requests.size)
+            assertEquals(count + 1, p.requests.size)
         }
     }
 
@@ -307,17 +330,25 @@ class AutoEnrollmentTest {
         }
     }
 
-    @Test fun writeFailureRollsBackPristineStoreAndLeavesFallbackAndExplicitRetryIntact() {
+    @Test fun issuedCredentialWriteFailureRetainsHandleAndCannotResetUntilAuthoritativeRecovery() {
         Protocol().use { p ->
-            val record = Record().apply { failWrite = true }; val cipher = JvmCipher()
+            val record = Record(); val cipher = JvmCipher()
             val store = EncryptedCredentialStore(record, cipher)
             val resolver = AutoCredentialResolver(store) { fallback }
             val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
             c.start(); p.approve()
+            record.failWrite = true
             assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.check().phase)
-            assertSame(EnrolledCredential.Absent, store.read()); assertFalse(cipher.exists())
-            assertSame(fallback, resolver.resolve())
+            assertSame(EnrolledCredential.Unusable, store.read())
+            assertNull(resolver.resolve())
+            assertEquals(p.id, c.recoveryHandles()!!.last().requestId)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.start().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.resetDamagedIdentity().phase)
             record.failWrite = false
+            p.state = "recovered" // operator-side fixture only, native never calls /recover
+            assertEquals(EnrollmentPhase.RESET_REQUIRED, c.check().phase)
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+            assertSame(fallback, resolver.resolve())
             assertEquals(EnrollmentPhase.PENDING, c.start().phase)
             p.approve(); assertEquals(EnrollmentPhase.COMPLETE, c.check().phase)
         }
@@ -329,10 +360,11 @@ class AutoEnrollmentTest {
             val identity = Identity()
             val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
             c.start(); p.approve(); identity.lost = true
-            assertEquals(EnrollmentPhase.INVALID_RESPONSE, c.check().phase)
+            assertEquals(EnrollmentPhase.IDENTITY_UNUSABLE, c.check().phase)
             assertEquals(0, p.issues); assertSame(EnrolledCredential.Absent, store.read())
-            identity.lost = false; c.start(); p.approve(); p.malformedRedeem = true
-            assertEquals(EnrollmentPhase.INVALID_RESPONSE, c.check().phase)
+            identity.lost = false; p.malformedRedeem = true
+            assertEquals(EnrollmentPhase.RETRY, c.check().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, c.check().phase)
             assertSame(EnrolledCredential.Absent, store.read())
         }
     }
@@ -372,6 +404,331 @@ class AutoEnrollmentTest {
         assertEquals("x".repeat(3500), EnrollmentJson.decode("""{"x":"${"x".repeat(3500)}"}""")["x"])
         assertNull(DeviceCredential.orNull("auto-test", "x".repeat(31) + "\nsecret"))
         assertNull(DeviceCredential.orNull("auto-test", "op://" + "x".repeat(40)))
+    }
+
+    @Test fun explicitResetRepairsDamagedEnrolledMaterialWithoutRestoringFallbackOrDroppingOldHandle() {
+        for (failure in listOf("corrupt", "lost", "invalidated", "record-lost")) Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val oldId = p.id
+            assertTrue(store.install(DeviceCredential.orNull("auto-$oldId", p.secret)!!))
+            when (failure) {
+                "corrupt" -> record.bytes = byteArrayOf(1, 2)
+                "lost" -> cipher.key = null
+                "invalidated" -> cipher.invalidated = true
+                "record-lost" -> record.bytes = null
+            }
+            val identity = Identity()
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            assertEquals(EnrollmentPhase.STORAGE_UNUSABLE, c.start().phase)
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+            assertNull(AutoCredentialResolver(store) { fallback }.resolve()) // deliberate re-enrollment, NOT legacy identity
+            assertEquals(oldId, c.recoveryHandles()!!.first().requestId)
+            assertEquals(EnrollmentPhase.PENDING, c.start().phase)
+            p.approve()
+            assertEquals(EnrollmentPhase.COMPLETE, c.check().phase)
+            assertEquals("auto-${p.id}", AutoCredentialResolver(store) { fallback }.resolve()!!.deviceId)
+            assertTrue(c.recoveryHandles()!!.any { it.requestId == oldId })
+        }
+    }
+
+    @Test fun resetMarkerSurvivesFailedDeleteAndRestartAndKnownValidCredentialIsNeverReset() {
+        Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher(); val identity = Identity()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            assertTrue(store.install(DeviceCredential.orNull("auto-${p.id}", p.secret)!!))
+            val key = identity.keys
+            assertEquals(EnrollmentPhase.COMPLETE, c.resetDamagedIdentity().phase)
+            assertSame(key, identity.keys)
+            assertNotNull(AutoCredentialResolver(store) { fallback }.resolve())
+            cipher.invalidated = true; record.failDelete = true
+            assertEquals(EnrollmentPhase.RESET_REQUIRED, c.resetDamagedIdentity().phase)
+            assertEquals(CustodyStage.RESETTING, store.custody()!!.stage)
+            val reopened = EncryptedCredentialStore(record, cipher, journal)
+            val again = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), reopened)
+            assertNull(AutoCredentialResolver(reopened) { fallback }.resolve())
+            assertEquals(EnrollmentPhase.RESET_REQUIRED, again.start().phase)
+            record.failDelete = false
+            assertEquals(EnrollmentPhase.IDLE, again.resetDamagedIdentity().phase)
+            assertNull(AutoCredentialResolver(reopened) { fallback }.resolve())
+            assertTrue(again.recoveryHandles()!!.isNotEmpty())
+        }
+    }
+
+    @Test fun invalidProofAliasAndPreIssuanceOrphanHaveDeliberateRetryAndPreservePristineFallback() {
+        Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val identity = Identity().apply { lost = true }
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            assertEquals(EnrollmentPhase.IDENTITY_UNUSABLE, c.start().phase)
+            assertEquals(0, p.begins)
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve())
+            identity.failReset = true
+            assertEquals(EnrollmentPhase.RESET_REQUIRED, c.resetDamagedIdentity().phase)
+            assertNull(AutoCredentialResolver(EncryptedCredentialStore(record, cipher, journal)) { fallback }.resolve())
+            identity.failReset = false
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve())
+            record.failWrite = true
+            assertEquals(EnrollmentPhase.INVALID_RESPONSE, c.start().phase) // AES made; payload commit failed before confirm
+            assertTrue(cipher.exists())
+            assertEquals(CustodyStage.CHALLENGED, store.custody()!!.stage)
+            record.failWrite = false
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+            assertFalse(cipher.exists())
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve())
+            assertEquals(EnrollmentPhase.PENDING, c.start().phase)
+        }
+    }
+
+    @Test fun allMalformedRedeemBoundariesPersistUncertaintyAcrossRestartAndDeviceExpiry() {
+        for (fault in listOf("json", "utf8", "truncate", "credential")) Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher(); val identity = Identity()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            c.start(); p.approve()
+            p.beforeRedeem = {
+                assertEquals(CustodyStage.UNCERTAIN, EncryptedCredentialStore(record, cipher, journal).custody()!!.stage)
+            }
+            if (fault == "credential") p.malformedRedeem = true else p.wireFault = fault
+            assertEquals(EnrollmentPhase.RETRY, c.check().phase)
+            val oldId = p.id
+            val count = p.requests.size
+            val restarted = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin),
+                EncryptedCredentialStore(record, cipher, journal)) { p.expiry + 86_400_000 }
+            assertEquals(count, p.requests.size)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, restarted.start().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, restarted.resetDamagedIdentity().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, restarted.check().phase)
+            assertEquals(oldId, restarted.recoveryHandles()!!.last().requestId)
+            p.state = "expired" // overloaded server expiry cannot prove that an issuing effect disappeared
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, restarted.check().phase)
+            assertEquals(1, p.begins); assertEquals(1, p.issues)
+        }
+    }
+
+    @Test fun restartBeforeDispatchReconcilesSameIdAndPendingSecretsAreEncrypted() {
+        Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher(); val identity = Identity()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            c.start()
+            val pending = store.pending()
+            assertFalse(String(record.bytes!!, Charsets.ISO_8859_1).contains(pending.code))
+            assertFalse(String(journal.bytes!!, Charsets.ISO_8859_1).contains(pending.code))
+            assertFalse(String(journal.bytes!!, Charsets.ISO_8859_1).contains(pending.challenge))
+            store.uncertain(p.id) // simulate process death after durable intent, BEFORE any HTTP effect
+            val again = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin),
+                EncryptedCredentialStore(record, cipher, journal))
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, again.start().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, again.check().phase) // pending is not a reason to forget
+            p.approve()
+            assertEquals(EnrollmentPhase.COMPLETE, again.check().phase)
+            assertEquals(1, p.begins); assertEquals(1, p.issues)
+        }
+    }
+
+    @Test fun missingOrCorruptCustodyJournalNeverLooksFreshOrAllowsResetToEraseUnknownIssuance() {
+        for (missing in listOf(false, true)) Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store).start()
+            store.uncertain(p.id)
+            journal.bytes = if (missing) null else byteArrayOf(1, 2)
+            val reopened = EncryptedCredentialStore(record, cipher, journal)
+            val again = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), reopened)
+            assertNull(AutoCredentialResolver(reopened) { fallback }.resolve())
+            assertEquals(EnrollmentPhase.STORAGE_UNUSABLE, again.start().phase)
+            assertEquals(EnrollmentPhase.STORAGE_UNUSABLE, again.resetDamagedIdentity().phase)
+            assertNull(again.recoveryHandles())
+            assertEquals(1, p.begins); assertEquals(0, p.issues)
+        }
+    }
+
+    @Test fun journalLossAfterCompletedResetCannotReenableSideloadAndInterruptedInitializationIsExplicitlyRepairable() {
+        Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher(); val identity = Identity()
+            var store = EncryptedCredentialStore(record, cipher, journal)
+            assertTrue(store.install(DeviceCredential.orNull("auto-${p.id}", p.secret)!!))
+            cipher.invalidated = true
+            assertEquals(EnrollmentPhase.IDLE,
+                AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store).resetDamagedIdentity().phase)
+            assertFalse(cipher.exists()); assertNull(record.bytes)
+            journal.bytes = null
+            store = EncryptedCredentialStore(record, cipher, journal)
+            assertNull(AutoCredentialResolver(store) { fallback }.resolve())
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            assertEquals(EnrollmentPhase.STORAGE_UNUSABLE, c.start().phase)
+            assertEquals(EnrollmentPhase.STORAGE_UNUSABLE, c.resetDamagedIdentity().phase)
+        }
+        Protocol().use { p ->
+            val record = Record(); val journal = Record().apply { failWrite = true }; val cipher = JvmCipher()
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            c.start()
+            assertFalse(cipher.exists()); assertEquals(0, p.confirms)
+            assertNull(AutoCredentialResolver(store) { fallback }.resolve())
+            journal.failWrite = false
+            assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve())
+        }
+    }
+
+    @Test fun transientProofProviderFailureDoesNotRotateIdentityOrDamageFallback() {
+        Protocol().use { p ->
+            val identity = Identity().apply { transientFailure = true }
+            val keys = identity.keys
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val c = AutoEnrollmentController(identity, AutoEnrollmentTransport.loopback(p.origin), store)
+            assertEquals(EnrollmentPhase.RETRY, c.start().phase)
+            assertSame(keys, identity.keys); assertEquals(0, p.begins)
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve())
+            identity.transientFailure = false
+            assertEquals(EnrollmentPhase.PENDING, c.start().phase)
+            assertSame(keys, identity.keys)
+        }
+    }
+
+    @Test fun processDeathAfterRedeemResponseBeforeLocalCommitStillPreservesDurableRecoveryIdentity() {
+        Protocol().use { p ->
+            val record = Record(); val journal = Record(); val cipher = JvmCipher(); val identity = Identity()
+            val http = AutoEnrollmentTransport.loopback(p.origin)
+            class SyntheticProcessDeath : Error()
+            val dying = EnrollmentTransport { action, fields ->
+                val reply = http.post(action, fields)
+                if (action == "redeem") throw SyntheticProcessDeath()
+                reply
+            }
+            val store = EncryptedCredentialStore(record, cipher, journal)
+            val c = AutoEnrollmentController(identity, dying, store)
+            c.start(); p.approve()
+            try { c.check(); fail("Synthetic process death expected") } catch (_: SyntheticProcessDeath) { }
+            val again = AutoEnrollmentController(identity, http, EncryptedCredentialStore(record, cipher, journal))
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, again.start().phase)
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, again.check().phase)
+            assertEquals(p.id, again.recoveryHandles()!!.last().requestId)
+            assertEquals(1, p.begins); assertEquals(1, p.issues)
+        }
+    }
+
+    @Test fun boundedClockSkewUsesServerStatusInsteadOfDeviceExpiryAndNeverReissuesExpiredRequests() {
+        for (skew in listOf(-20_000L, 20_000L, -240_000L, 240_000L)) Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store) {
+                System.currentTimeMillis() + skew
+            }
+            assertEquals(EnrollmentPhase.PENDING, c.start().phase)
+            p.approve(); assertEquals(EnrollmentPhase.COMPLETE, c.check().phase)
+        }
+        Protocol().use { p ->
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin),
+                EncryptedCredentialStore(Record(), JvmCipher(), Record())) { System.currentTimeMillis() - 1_800_000 }
+            assertEquals(EnrollmentPhase.INVALID_RESPONSE, c.start().phase)
+            assertEquals(0, p.confirms); assertEquals(0, p.issues)
+        }
+    }
+
+    @Test fun bothComposedClientsAdmitAfterControllerCommitInsideHostCallbackNotWithSelectedFallback() {
+        for (focus in listOf(false, true)) Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val resolver = AutoCredentialResolver(store) { fallback }
+            val digest = PadDigestClient(p.origin, resolver); val wingman = SessionFocusClient(p.origin, resolver, true)
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            c.start(); p.approve()
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            val current = {
+                if (first.getAndSet(false)) assertEquals(EnrollmentPhase.COMPLETE, c.check().phase)
+                true
+            }
+            if (focus) assertNotNull(wingman.request("GET", "/api/session-focus/projects", null, null, current))
+            else assertNotNull(digest.read("/v1/pad-digest", current))
+            assertEquals("Bearer ${p.secret}", p.requests.last().getHeader("Authorization"))
+        }
+    }
+
+    @Test fun inflightLegacyLeaseIsCancelledAndResponseDiscardedOnEnrolledTransitionWithoutDeadlock() {
+        for (focus in listOf(false, true)) Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val resolver = AutoCredentialResolver(store) { fallback }
+            p.privateDelayMs = 1500
+            val result = java.util.concurrent.atomic.AtomicReference<Any?>("not-finished")
+            val thread = Thread {
+                result.set(if (focus) SessionFocusClient(p.origin, resolver, true).request("GET", "/api/session-focus/projects", null, null)
+                    else PadDigestClient(p.origin, resolver).read("/v1/pad-digest"))
+            }.apply { isDaemon = true; start() }
+            val admitted = p.server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertEquals("Bearer ${fallback.secret}", admitted.getHeader("Authorization"))
+            assertTrue(store.install(DeviceCredential.orNull("auto-${p.id}", p.secret)!!))
+            thread.join(2500)
+            assertFalse(thread.isAlive); assertNull(result.get())
+        }
+    }
+
+    @Test(timeout = 8000) fun focusTransitionAfterSelectionCancelsLeaseInsteadOfSendingOrRetargetingIt() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val resolver = AutoCredentialResolver(store) { fallback }
+            val focus = SessionFocusClient(p.origin, resolver, true)
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            c.start(); p.approve()
+            var callbacks = 0
+            val answer = focus.request("GET", "/api/session-focus/projects", null, null) {
+                callbacks++
+                // First is before selection. Second deliberately transitions AFTER the lease was selected.
+                if (callbacks == 2) assertEquals(EnrollmentPhase.COMPLETE, c.check().phase)
+                true
+            }
+            assertNull(answer)
+            assertFalse(p.requests.any { it.path == "/api/session-focus/projects" })
+            assertNotNull(focus.request("GET", "/api/session-focus/projects", null, null))
+            assertEquals("Bearer ${p.secret}", p.requests.last().getHeader("Authorization"))
+        }
+    }
+
+    @Test fun bothClientsDenyIfExplicitRecoveryChangesSelectionToUnusableAtAdmission() {
+        for (focus in listOf(false, true)) Protocol().use { p ->
+            val cipher = JvmCipher()
+            val store = EncryptedCredentialStore(Record(), cipher, Record())
+            assertTrue(store.install(DeviceCredential.orNull("auto-${p.id}", p.secret)!!))
+            val resolver = AutoCredentialResolver(store) { fallback }
+            val c = AutoEnrollmentController(Identity(), AutoEnrollmentTransport.loopback(p.origin), store)
+            val current = {
+                cipher.invalidated = true
+                assertEquals(EnrollmentPhase.IDLE, c.resetDamagedIdentity().phase)
+                true
+            }
+            if (focus) assertNull(SessionFocusClient(p.origin, resolver, true).request("GET", "/api/session-focus/projects", null, null, current))
+            else assertNull(PadDigestClient(p.origin, resolver).read("/v1/pad-digest", current))
+            assertTrue(p.requests.isEmpty())
+        }
+    }
+
+    @Test(timeout = 8000) fun lateRedeemReplyCannotOverwriteAnotherControllersExplicitRecoveredResetAndNewRequest() {
+        Protocol().use { p ->
+            val store = EncryptedCredentialStore(Record(), JvmCipher(), Record())
+            val identity = Identity(); val http = AutoEnrollmentTransport.loopback(p.origin)
+            val next = AutoEnrollmentController(identity, http, store)
+            val delayed = EnrollmentTransport { action, fields ->
+                val reply = http.post(action, fields)
+                if (action == "redeem") {
+                    p.state = "recovered" // synthetic operator action, not native recovery authorization
+                    assertEquals(EnrollmentPhase.RESET_REQUIRED, next.check().phase)
+                    assertEquals(EnrollmentPhase.IDLE, next.resetDamagedIdentity().phase)
+                    assertEquals(EnrollmentPhase.PENDING, next.start().phase)
+                }
+                reply
+            }
+            val old = AutoEnrollmentController(identity, delayed, store)
+            old.start(); val oldId = p.id; p.approve()
+            assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, old.check().phase)
+            assertNotEquals(oldId, store.custody()!!.requestId)
+            assertEquals(CustodyStage.PENDING, store.custody()!!.stage)
+            assertSame(fallback, AutoCredentialResolver(store) { fallback }.resolve()) // no poisoning of newer custody
+            p.approve(); assertEquals(EnrollmentPhase.COMPLETE, next.check().phase)
+            assertEquals("auto-${p.id}", AutoCredentialResolver(store) { fallback }.resolve()!!.deviceId)
+        }
     }
 
     companion object {

@@ -325,6 +325,9 @@ They resolve on every request, including clients created before enrollment. An e
 credential takes precedence. A genuinely absent enrollment permits the existing build-injected sideload
 fallback (`holocene-auto`); damaged ciphertext, storage errors, an orphaned encryption key or an
 unavailable/invalidated key fail closed, with **no** fallback. No credential enters WebView/JS.
+Final request admission and custody transitions share an epoch/lease gate for **both** clients.
+Transitions cancel admitted calls and discard their replies; already-dispatched bytes cannot be
+recalled. A cancelled call never switches bearer or automatically retries.
 
 The existing sideload build path is unchanged:
 
@@ -339,6 +342,14 @@ Native enrollment is a source-only controller seam, not a startup action or a JS
 `AutoNativeAccess.from(applicationContext).enrollment`. Call `start()` and then deliberate `check()`
 operations on a worker; read `state()` for safe native status/code. Operator approval happens separately
 in the protected operator UI, never through a native operator token. There is no parked-mode gate.
+Custody identity/intent survives process death and local expiry; `check()` reconciles with the server
+before any redemption retry. `resetDamagedIdentity()` is an explicit native recovery operation, not a
+startup fix: it refuses usable enrolled credentials and unresolved issuance, persists a fail-closed reset
+marker, then rotates damaged local material. Previously enrolled installs do not regain legacy fallback
+through reset. Native-only `recoveryHandles()` retains current/prior correlation ids for a future
+authorized recovery surface; it contains no bearer and is never a JS API. Missing/corrupt custody
+journals stay closed rather than erasing an unknown remote issuance. Lost confirm responses require
+explicit pre-issuance reset because HOLOC-105 does not return the rotated challenge through status.
 HOLOC-108 owns the visible/driving entry point. The production transport pins the existing Agent Pad HTTPS
 origin; ingress and server issuance are **not** enabled or proven here. See
 `HOLOC-107-native-enrollment.md` for the exact protocol, retry/recovery rules and verification boundary.

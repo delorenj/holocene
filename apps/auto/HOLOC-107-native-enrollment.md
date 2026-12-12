@@ -1,3 +1,259 @@
+# HOLOC-107 repair R1 — supervised review candidate
+
+## Status and authority
+
+2026-12-12. Repairing reviewed candidate **34b437651ad4036c2d132486285a05da8400aee3** on
+`holoc-107-native-enrollment` in the same worktree. This repair follows that reviewed commit;
+its exact checkpoint is identified by git history. No other agent or worktree was created.
+Only native source/tests and this document/DEV.md changed. Reviewer reports and frozen probes are
+untouched. No server/web, build_hub_aab check, release/version config, SDK installation, board, live
+credential/vault, real enrollment, main landing, deployment or production service change occurred.
+The only install/force-stop was a debug target/test pair on the newly created isolated scratch AVD
+explicitly authorized for this repair. No shared AVD/device/adb server was changed.
+
+**Prior verdicts are not superseded acceptance:** `runtime/holoc-107-spec-review.md` is **RETURN**;
+`runtime/holoc-107-quality-review.md` is **REQUEST CHANGES** against 34b4376. The supervisor reproduced
+three quality defects. Their findings are incorporated below; independent re-review is still required.
+The previous candidate report is preserved verbatim as historical, rejected-candidate evidence at the end.
+
+## Neighboring level and repair decisions
+
+All Auto native private consumers, not Wingman only (`belsky-doctrine`). No parked restriction or new
+UI is introduced (`nothing-parked-only`); HOLOC-108 still owns presentation and wheel/voice actions.
+
+1. **Explicit recovery instead of permanent denial or implicit deletion.**
+   `resetDamagedIdentity()` first refuses known-valid credentials and unresolved `UNCERTAIN`/`RECOVERY`
+   issuance. It durably publishes `RESETTING`, then deletes damaged encrypted payload/AES material and
+   rotates the signing alias, finally publishing re-enrollment readiness. Every step is retryable after
+   process death; an incomplete reset remains closed. The fallback-eligibility bit survives the reset:
+   never-enrolled sideloads regain their original fallback only after safe reset completion; previously
+   enrolled installs remain denied until re-enrollment, never silently becoming the legacy identity.
+   Known completed-but-unusable install ids are retained as native recovery handles, not implicitly
+   revoked. Proof alias wrong-type/loss/permanent invalidation is distinct from transient provider
+   failure; transient failure does not silently rotate a key or damage sideload fallback.
+2. **Durable custody BEFORE possible redemption.**
+   Production uses an independently durable, non-secret custody journal plus a persistent `.seen`
+   presence marker and encrypted payload. The marker prevents journal loss after a completed reset
+   (when no AES key/payload remains) from masquerading as a fresh install. Interrupted first-time
+   initialization has a distinct pre-effect marker and an explicit repair path. The journal records
+   request id, stage, server expiry, fallback eligibility, bounded prior handles and encrypted-payload
+   digest. Pending code/challenge and bearer are encrypted; proofs/private keys are never serialized.
+   `UNCERTAIN` is committed before redeem can be dispatched. All post-dispatch failures, including
+   malformed/truncated/invalid-UTF8/invalid-credential HTTP 200, keep that identity and require status
+   reconciliation. Local credential write failure does not roll back or erase issuance custody.
+   Process reconstruction restores pending/uncertain state without networking; `start()` cannot erase it.
+   Keyed compare-and-publish guards prevent a late response from overwriting another controller's
+   explicitly recovered/reset/new transaction. Production completion uses `installRedeemed(id, ...)`,
+   not the pristine direct-install test seam. The old two-argument store constructor remains only for
+   same-process in-memory reviewer/JVM fixtures and explicitly rejects durable/Android records without
+   an explicit journal; production and real-I/O tests always use durable journals/presence records.
+3. **Server-authoritative, bounded-skew expiry.**
+   Begin accepts server expiry within a five-minute clock-skew allowance around the ten-minute TTL
+   (`expiry - deviceNow` from -300,000 through 900,000 ms); implausible bounds are rejected before confirm.
+   Local wall-clock expiry never skips status reconciliation. The server determines expiration and
+   whether an approved request can still redeem. Tests cover clocks ahead/behind by 20 seconds and
+   four minutes, implausible skew, server-expired requests, and retained issuance beyond local expiry.
+4. **One request admission/transition gate.**
+   Both real HTTP transports resolve/create/register their call under the same epoch lock as custody
+   publication/reset. Host admission callbacks run before selection; later transitions cancel the lease.
+   HTTP is never executed while holding the custody lock. No unsynchronized check is treated as the
+   commit boundary. A transition cancels admitted calls even before execution, discards their responses,
+   and never retargets/retries them under another bearer. Already-dispatched bytes can still reach a
+   server: cancellation cannot undo their remote effect. Digest now uses the same cancellable OkHttp
+   call model as focus, preserving origin/path, size, redirect and whole-call deadline restrictions.
+   Composed tests commit via the controller during real client admission, mutate after focus selection,
+   deny after reset, and cancel delayed in-flight calls without deadlock.
+5. **Reported durability, not cached readback.**
+   Read SDK `sources/android-35/android/util/AtomicFile.java`, especially `finishWrite` 172–187 and
+   rename 338–352. It logs sync/close/rename failures; the old catch could not establish durability.
+   `DurableCredentialRecord` now explicitly writes/syncs/closes the temporary file, atomically renames,
+   then syncs the containing directory. Android uses public `Os.open`/`Os.fsync`/`Os.close`; unsupported
+   or failed directory sync is an error, not a degraded success. The custody marker/intent is durable
+   before destructive reset or possible remote effects, and ENROLLED publication follows acknowledged
+   payload durability. Real filesystem tests inject failures before/after actual sync, close, rename
+   and directory-sync operations. Real Android tests inject post-operation failures through the same
+   wrapper with Android directory operations. Readable cache alone cannot report COMPLETE.
+6. **Actual Android provider proof, not merely a JVM fake.**
+   A fresh stock API-36 AOSP x86_64 scratch AVD executed actual AndroidKeyStore P-256 signing, AES-GCM
+   storage/reopen across different app processes, key deletion/replacement, proof-alias wrong-type
+   recovery, interrupted reset and actual-wrapper durability fault handling. Details below.
+
+### Important protocol/recovery boundaries
+
+- Read-only HOLOC-105 remains at `9830792d76b0344c295615e26c4d9287c62f7334`. Its issuance is still
+  fail-closed; HTTPS ingress at the pinned Agent Pad origin is not enabled/proven by this work.
+- Confirm rotates its challenge and status does not return it. A lost confirm response is preserved
+  as a pre-issuance request requiring explicit reset/new start, never blind confirm replay.
+- Status retains `redeemed`, `failed`, `issuing` beyond expiry, but masks `recovering`/`recovered` as
+  `expired` after expiry. Therefore expired/not-found/malformed status CANNOT clear uncertain issuance.
+  Such rows retain their native handle and remain closed to reset/new start. A direct authoritative
+  `recovered` response can make a reset eligible; no native operator token or `/recover` call exists.
+- The server intentionally refuses recovery of `issuing`/`failed` without a future ownership fence.
+  Local reset never purports to revoke remote orphans. The native-only handle (including prior known
+  issued identities after damaged-local reset) is for a future authorized operator path, not a bearer.
+- Missing/corrupt managed custody cannot establish whether an effect occurred. It fails closed and
+  cannot be repaired by deleting evidence. Restoring authoritative custody/operator investigation is
+  required; hypothetical legacy unjournaled records are not silently erased or migrated.
+- Prior handles are bounded to 16; capacity refusal preserves evidence instead of evicting identities.
+  There is no new background clock, startup network, permission dialog, JavaScript API or parked gate.
+
+## Verification workspace and commands
+
+All authored repair scratch/logs/AVD/cache/fixtures use this explicitly selected root, not inherited TMPDIR:
+
+```text
+/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc107-repair-20261212
+```
+
+Below, `S` means that full path. Long builds/AVD invocations used `heavy`; this shell reports systemd
+unavailable and `heavy` uses its nice/ionice fallback. Gradle uses at most four workers; the AVD uses
+two vCPUs and 2048 MiB. SDK images were used read-only; no SDK download/update or shared AVD was performed.
+The dependency/wrapper cache was copied into the explicit scratch root before offline verification.
+API/web typechecks were **not rerun**, as instructed: parent retains their existing passing evidence and
+this source repair is exclusively native. That is not a new typecheck execution claim.
+
+From `apps/auto`, both variants use an `env` clearing all six HOLOCENE_AUTO device/release signing inputs,
+then set only:
+
+```bash
+TMPDIR="$S/tmp"
+JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$S/tmp"
+GRADLE_USER_HOME="$S/gradle"
+ANDROID_USER_HOME="$S/android-user"
+ANDROID_HOME=/home/delorenj/Android/Sdk
+```
+
+No-injection command:
+
+```bash
+heavy env -u HOLOCENE_AUTO_DEVICE_ID -u HOLOCENE_AUTO_DEVICE_SECRET \
+  -u HOLOCENE_AUTO_RELEASE_KEYSTORE -u HOLOCENE_AUTO_RELEASE_KEYSTORE_PASSWORD \
+  -u HOLOCENE_AUTO_RELEASE_KEY_ALIAS -u HOLOCENE_AUTO_RELEASE_KEY_PASSWORD \
+  TMPDIR="$S/tmp" JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$S/tmp" \
+  GRADLE_USER_HOME="$S/gradle" ANDROID_USER_HOME="$S/android-user" \
+  ANDROID_HOME=/home/delorenj/Android/Sdk \
+  ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest \
+    --init-script "$S/android-instrument.init.gradle" --continue --offline --no-daemon \
+    --max-workers=4 --console=plain
+```
+
+The synthetic sideload run uses only `:app:testDebugUnitTest`, the same isolated/sanitized environment,
+and **only** synthetic `HOLOCENE_AUTO_DEVICE_ID=holocene-auto` plus
+`HOLOCENE_AUTO_DEVICE_SECRET="synthetic-sideload-$(printf 's%.0s' {1..40})"`.
+The final no-injection run restores/asserts empty device id/secret fields without printing them.
+The verification-only init script selects the custom instrumentation runner in AGP `finalizeDsl`;
+no tracked manifest/build/version/release configuration changed.
+
+### Terminal results (repair R1)
+
+Final post-CAS results, actual terminal exits:
+
+| Check | Exit/result |
+| --- | --- |
+| Synthetic build-injected sideload unit run | **0**, 295 tests, 0 failures/errors/skips, 33 seconds |
+| No-injection unit/lint/debug app/debug test APK invocation | **0**, 295 tests, 0 failures/errors/skips, 36 seconds |
+| Lint | Successful; 20 warnings, none in the new/changed custody classes, no errors |
+| Android `persist` | **PASS**, 7 actual Android checks; instrumentation success code -1, PID 1796 |
+| Android `reopen` after force-stop | **PASS**, 38 actual Android checks; success code -1, PID 1928 |
+| Isolated Android owner harness/cleanup | **0**, owned emulator absent and private ports no longer listening |
+| Actual read-only HOLOC-105 Node proof module check | **0**, native/JCE proofs accepted; cross-purpose replay rejected |
+| Frozen quality/spec replay | **1 / 1**, unchanged assertions require the old bugs; both compile (see below) |
+| `git diff --check` | **0** |
+
+The carrier's app/test APK SHA-256 values matched the exact pair installed on the isolated rig. Its final
+BuildConfig was asserted empty for both device credential fields without rendering either value.
+Earlier 294-test/pre-CAS passing checkpoints and Android run are retained separately; the 295-test
+results and final Android receipts above supersede them. No tests were cancelled. After the carrier exited,
+the supervisor independently reran the no-injection unit/lint/debug app/debug test APK tasks with
+`--rerun-tasks`: exit **0**, 78 tasks executed; the rebuilt APKs were not reinstalled.
+
+Receipts are `logs/native-final-sideload.log`/`.exit`, `logs/native-final-empty.log`/`.exit`, preserved
+`junit-sideload/` and `junit-empty/`, `logs/android-persist.log`, `logs/android-reopen.log`, `logs/rig.exit`,
+`logs/verified-summary.json`, and `logs/android-apk-sha256.txt`.
+
+Earlier repair failures are retained, not relabelled passes: initial compile exited 1 because public
+SDK OsConstants does not expose O_DIRECTORY (fixed with checked readonly directory open); first full
+repair run exited 1 on one journal-corruption classification regression (fixed to STORAGE_UNUSABLE).
+Other completed native repair checkpoints exited 0. No tests were cancelled.
+
+### Frozen reviewer probes, unchanged
+
+Both source probes compile against the repaired API. Quality's original `run.sh` and source were copied
+byte-for-byte into the owned mirror `S/probes/holoc107-quality/`, because its javac output directory is
+otherwise the frozen reviewer directory. No original report/source/assertion/class output was overwritten.
+Spec source was compiled read-only into `S/probes/spec-classes/`. Original report/probe hashes are
+recorded/checked separately.
+
+- **Quality replay exit 1:** `AssertionError: race not reproduced` at unchanged line 44, which explicitly
+  requires the vulnerable fallback header. It now aborts before its later old-bug assertions. This is
+  not a green quality verdict; dedicated new composed tests cover recovery/malformed replies too.
+- **Spec replay compile 0/run 1:** it observes recovery identity surviving reconstruction, `start()`
+  refusing a new begin (`total begin calls=1`), and a 20-second lagging clock producing PENDING, then
+  fails its unchanged assertion requiring INVALID_RESPONSE at line 41. Its repeated `start()` calls
+  still refuse damaged keys by design: it does not invoke the new deliberate reset seam.
+- Logs: `logs/frozen-quality-replay.log`/`.exit`, `logs/frozen-spec-replay.log`/`.exit` and compile log.
+  These assertions encode the rejected behavior; they were not edited to manufacture passes.
+
+### Cross-language proof check
+
+`NativeProofFixture.java` calls the compiled native transcript and JCE P-256 signing; its JSON is piped
+straight to Node stdin (no proof/bearer plaintext file). The Node script imports the actual read-only
+HOLOC-105 proof module and checks SPKI/create/redeem signatures and rejects cross-purpose replay.
+`javac`, Java/Node pipeline: **exit 0**, `logs/final-node-proof.log`/`.exit`. Ephemeral synthetic JCE key
+only, no private-key export or real request/credential/vault. This is proof-contract verification, not
+an enabled issuer/registry/ingress integration pass.
+
+### Isolated real Android execution
+
+- Stock installed `system-images;android-36;default;x86_64`, Android 16/API 36, under a freshly created
+  `S/avd/HOLOC107_Isolated_20261212.avd`. Source SDK images read-only, no downloads/SDK changes.
+- Unprivileged user namespace mapping was denied; an existing authorized sudo capability created a
+  disposable network namespace, enabled only its loopback, then dropped execution to delorenj.
+  `logs/netns-routes.txt` is empty. No host interface/routing/permission change was made.
+- `env -i`, private HOME/ANDROID_USER_HOME/ANDROID_AVD_HOME/TMPDIR/cache; private adb 5097, emulator
+  console/adb 5582/5583, authenticated grpc 8592. No host adb keys, accounts or shared userdata imported.
+- Headless, no audio/input/output, no snapshots/storage, cold fresh owned userdata. No Activity or mic
+  launched, no runtime permission granted; final dumpsys shows RECORD_AUDIO `granted=false`.
+- Only freshly built **debug** app/test APKs installed normally; no release or fake Play attribution.
+  `persist` validates actual provider signing/encrypted custody and strict same-id completion. A force-stop
+  separates `persist` and `reopen`; the second runner verifies a different PID, same stored credential
+  and proof alias, then actual key deletion/replacement, corruption, invalid proof alias/reset, interrupted
+  reset, and four real-wrapper post-I/O durability faults. No native network transport may run in it.
+- Bounded owner-only cleanup stops only this emulator PID and private adb server. Logs and scratch AVD
+  remain for evidence. No shared adb/emulator was killed. `rig.sh` and init script are retained in S.
+- Harness failures are retained: initial scratch HOME was inadvertently root-owned (adb exit 134;
+  replaced those empty owned directories as the normal user, no permission changes); first test install
+  failed to select the runner because early DSL assignment was overwritten (fixed via finalizeDsl);
+  next persist passed seven real checks but host pretty-output parsing exited 1 (fixed with `am -r`).
+  `logs/android-attempt1/`, `logs/android-attempt2/` and home-error receipt retain those outcomes.
+  A pre-CAS positive run is retained in `logs/android-pre-cas-success/`; the final current APK pair
+  was then reinstalled on freshly wiped **owned scratch** userdata and both phases passed again.
+- **Not proven:** physical hardware/StrongBox, biometric KeyPermanentlyInvalidatedException, actual media
+  power loss, OS reboot durability, every Android version/filesystem, Play trust, Honda movement or
+  installed production parity. Actual provider key deletion/replacement and controlled I/O faults are
+  not labelled hardware/biometric failure or physical power-loss proof. HOLOC-108/UI remains parent-owned.
+
+## Repair-owned paths
+
+```text
+apps/auto/DEV.md
+apps/auto/HOLOC-107-native-enrollment.md
+apps/auto/app/src/main/java/sh/delo/holocene/auto/AndroidAutoCredentials.kt
+apps/auto/app/src/main/java/sh/delo/holocene/auto/AutoCredentials.kt
+apps/auto/app/src/main/java/sh/delo/holocene/auto/AutoEnrollment.kt
+apps/auto/app/src/main/java/sh/delo/holocene/auto/DurableCredentialRecord.kt
+apps/auto/app/src/main/java/sh/delo/holocene/auto/PadDigestClient.kt
+apps/auto/app/src/main/java/sh/delo/holocene/auto/SessionFocusClient.kt
+apps/auto/app/src/test/java/sh/delo/holocene/auto/AutoEnrollmentTest.kt
+apps/auto/app/src/test/java/sh/delo/holocene/auto/DurableCredentialRecordTest.kt
+apps/auto/app/src/androidTest/java/sh/delo/holocene/auto/NativeEnrollmentInstrumentation.kt
+```
+
+---
+
+<details>
+<summary>Historical rejected 34b4376 candidate evidence (verbatim, not current repair behavior)</summary>
+
 # HOLOC-107 — native enrollment implementation candidate
 
 ## Scope and authority
@@ -212,3 +468,5 @@ apps/auto/app/src/main/java/sh/delo/holocene/auto/SessionFocusClient.kt
 apps/auto/app/src/test/java/sh/delo/holocene/auto/AutoEnrollmentTest.kt
 apps/auto/app/src/test/java/sh/delo/holocene/auto/DeviceCredentialTest.kt
 ```
+
+</details>
