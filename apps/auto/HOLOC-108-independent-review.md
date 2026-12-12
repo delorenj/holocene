@@ -63,3 +63,23 @@ Trigger: start enrollment successfully, retain PENDING custody, then have the st
 - Offline `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: exit 0; 51 tasks, 1 executed and 50 up-to-date. Actual report XML: **35 suites, 311 tests, 0 failures, 0 errors, 0 skips**. These counts establish the inspected report contents, not that all were freshly run by this reviewer.
 - API and web typechecks both exit 0; npm warned `${NPM_TOKEN?}` unset. `git diff --check` from base to candidate exit 0.
 - Candidate's tests are valuable controller/coordinator/arbiter fixtures but do not instantiate `MainActivity`; the new blocker is a production wiring interaction not represented in them. No live enrollment, device/simulator, credentials, permissions, board, commit, push, merge, or deploy was touched. Candidate Play-trusted driving, audible short-code, safe test issuance, and real lifecycle/speech acceptance remain outstanding and must not be inferred from this review.
+
+---
+
+# Final independent source re-review — `688577701c20d655a96a6532360b7b7916d7fc41`
+
+**Source-spec verdict: APPROVE. Source quality/correctness verdict: APPROVE.** No actionable source blocker found in this review. This supersedes the earlier source blocks only for this exact candidate, not their historical records above. It permits the parent to delegate ordinary reviewed-source landing; it does **not** establish mobile runtime, Play-trusted driving, speech, or release acceptance.
+
+## R2-F1 / F5 disposition
+
+Resolved for the reviewed synchronous completion path. `MainActivity.kt:247-253` calls the real `EnrollmentWheelCoordinator.completeAfterRefresh`, passing `refreshPad` as the refresh callback; `EnrollmentWheelCoordinator.kt:42-47` invokes refresh first, then completion/guidance, and finally the success readback. Consequently `AgentPadHost.message -> teardown -> speech.reset` occurs before, not after, the result utterance is offered. Ownership, stale-generation/current-context checks and admission only on the heard callback remain in place. The available result closes only an owned enrollment menu. The production wiring was inspected; this is not an Activity execution claim.
+
+The previous private compiled-code probe was updated to drive the candidate's real `completeAfterRefresh`, `SpokenActions`, and `SpeechArbiter`, with a reset-producing refresh and delayed manually simulated heard callback. It exited 0 with `events=[refresh, start:guidance] menuOpen=true selected=enrollment-check`; there was no `halt:guidance:reset`, and the probe asserted the menu was closed before the callback. The candidate's new JVM test additionally covers pending, retry, denied, reset-to-idle, and available outcomes under simulated refresh/reset and delayed hearing. Neither fixture instantiates Android Activity nor demonstrates actual audible TTS.
+
+Original F1–F4 source dispositions remain as in the preceding re-review; this correction also removes the specific result-speech reset that blocked their practical completion. The source and fixtures cover explicit missing identity, start/check guidance, unrelated service failures with available credentials, dynamic credential resolution, and fail-closed absent credentials; they are not proof of every runtime or device failure.
+
+## Actual verification
+
+- Independently executed offline `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug --rerun-tasks --no-daemon --max-workers=2`: **BUILD SUCCESSFUL, 51/51 tasks executed**. Fresh XML: **35 suites, 312 tests, 0 failures, 0 errors, 0 skipped**. A deprecated Activity override warning remains. Build outputs are ignored artifacts, not tracked source changes.
+- API and web typechecks exit 0; npm warns `${NPM_TOKEN?}` unset. `git diff --check` base `0d180659e088e537bca53355bfab79b99eba232e` to candidate exits 0.
+- No device/simulator, live enrollment, credentials, permissions, board, source, commit, push, merge, or deployment changed. Actual Play-trusted candidate identity, Honda `PadMode.DRIVING`, wheel input, speech delivery, short-code flow, safe test issuance and lifecycle behavior remain separate outstanding acceptance evidence. This document is the only review artifact changed in the candidate worktree.
