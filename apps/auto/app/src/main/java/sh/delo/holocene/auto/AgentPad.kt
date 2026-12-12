@@ -156,6 +156,7 @@ class AgentPadHost(
     private val speech: SpeechHost = SpeechHost(activity.applicationContext),
     private val microphoneConsent: MicrophoneConsent = MicrophoneConsent(),
 ) {
+    var onMicrophoneRefused: (() -> Unit)? = null
     private var web: WebView? = null
     private var held: PermissionRequest? = null
     private var heldOwner: String? = null
@@ -286,15 +287,19 @@ class AgentPadHost(
      * overlap. Its transcript goes to window.__hnWingmanCapture as editable text; a refusal or cancel
      * delivers nothing and the surface's typed fallback serves.
      */
-    private fun focusCaptureState(message: String) {
+    @JvmOverloads private fun focusCaptureState(message: String, alreadySpoken: Boolean = false) {
         // One owner speaks: when the host says this message natively, the page is told so and does not say its note again
         // (HOLOC-95 F-Q3). A message the host does not speak (the capture is listening, or the page is hidden) is left to the page.
-        val hostSpeaks = !capture.active && visible
+        val hostSpeaks = alreadySpoken || !capture.active && visible
         js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)},$hostSpeaks)")
         onPadEvent?.invoke(PadEvent(if (capture.active) "focus_recording" else "focus_idle"))
-        if (hostSpeaks) speakUi(message)
+        if (hostSpeaks && !alreadySpoken) speakUi(message)
     }
-    private val capture = FocusCapture(activity.applicationContext, speech, ::focusCaptureState) { text ->
+    private val capture = FocusCapture(activity.applicationContext, speech, { focusCaptureState(it) }, permissionReady = {
+        val granted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) onMicrophoneRefused?.invoke()
+        granted
+    }) { text ->
         onPadEvent?.invoke(PadEvent("focus_idle"))
         js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
     }
@@ -523,13 +528,14 @@ class AgentPadHost(
         held = null
         if (answered.owner != heldOwner || answered.owner != digestPageNonce) { heldOwner = null; request.deny(); return }
         heldOwner = null
-        // The system dialog paused the activity (visible=false) and the result is delivered before
-        // onResume, so judge by "page still alive", not by the momentary visible flag.
-        resolve(request, granted, web != null)
+        // Permission consent never grants a waiting getUserMedia request: the page must retry.
+        request.deny()
+        if (granted) speakUi(DriveSpeech.MIC_GRANTED_RETRY)
     }
 
     private fun resolve(request: PermissionRequest, micGranted: Boolean, padAlive: Boolean = visible && web != null) {
-        val ok = AgentPadPolicy.mayGrantAudio(request.origin.toString(), audioOnly(request), micGranted, padAlive, devUrl)
+        val ok = AgentPadPolicy.mayGrantAudio(request.origin.toString(), audioOnly(request), micGranted &&
+            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, padAlive, devUrl)
         try {
             if (ok) { state.micLive = true; speech.recordingStarted(); request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) } else request.deny()
         } catch (e: RuntimeException) { Log.i(TAG, "Permission request already resolved") }
@@ -603,6 +609,13 @@ class AgentPadHost(
 
     private fun startNative() {
         val attempt = captureAttempt ?: return
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphoneConsent.request(REQUEST_NATIVE_MIC, attempt, false, restrictions.noSetup, explicit = false)
+            onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED)
+            speech.recordingEnded()
+            startResult(false, MicrophoneAccess.BLOCKED_ANNOUNCED)
+            return
+        }
         val err = recorder.start(attempt)
         state.micLive = err == null
         if (err == null) speech.recordingStarted() else speech.recordingEnded()
@@ -633,7 +646,7 @@ class AgentPadHost(
             announcing = true
             if (beforeRecord?.invoke(name, go) != true) speech.arm(null, go)
         } else if (consent == MicrophoneConsent.Step.BLOCKED) {
-            speakUi(MicrophoneAccess.BLOCKED)
+            if (onMicrophoneRefused != null) onMicrophoneRefused?.invoke() else speakUi(MicrophoneAccess.BLOCKED)
             startResult(false, MicrophoneAccess.BLOCKED_ANNOUNCED)
         } else {
             state.requestNative()
@@ -690,7 +703,10 @@ class AgentPadHost(
                         activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOCUS_MIC)
                     }
                     MicrophoneConsent.Step.PENDING -> focusCaptureState("Microphone permission is awaiting an answer. Retry explicitly after it closes.")
-                    MicrophoneConsent.Step.BLOCKED -> focusCaptureState(MicrophoneAccess.BLOCKED)
+                    MicrophoneConsent.Step.BLOCKED -> {
+                        onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED)
+                        focusCaptureState(MicrophoneAccess.BLOCKED, alreadySpoken = true)
+                    }
                 }
             }
         }
@@ -854,7 +870,7 @@ class AgentPadHost(
                 heldOwner = digestPageNonce
                 activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             }
-            MicrophoneConsent.Step.BLOCKED -> { speakUi(MicrophoneAccess.BLOCKED); request.deny() }
+            MicrophoneConsent.Step.BLOCKED -> { onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED); request.deny() }
             MicrophoneConsent.Step.PENDING -> { request.deny() } // never replace the original request/page
         }
     }

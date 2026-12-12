@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
     private val microphoneConsent = MicrophoneConsent()
+    private val microphoneReadiness = MicrophoneReadiness()
+    private var permissionResultBeforeResume = false
     private val spokenActions = SpokenActions()
     private var learnHold = false
     private var pendingLearn: Pair<Int, DriveAction>? = null
@@ -120,6 +122,7 @@ class MainActivity : Activity() {
             it.onChanged = { refreshInspector() }
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
+        pad.onMicrophoneRefused = { microphoneRefused() }
         bindPadMenuReport()
         pad.beforeRecord = { name, go -> announceRecording(name, go) }
         pad.echoAllowed = { speaking() }
@@ -340,13 +343,39 @@ class MainActivity : Activity() {
                 refreshPad()
             },
             onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
-            onUx = { ux -> hostUx = ux },
+            onUx = { ux ->
+                hostUx = ux
+                if (resumed) refreshMicrophoneReadiness()
+            },
         )
         carHost = host
         host.connect(this, main)
     }
 
     private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
+
+    private fun microphoneGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun showMicrophoneNotice(notice: MicrophoneReadiness.Notice) {
+        when (notice) {
+            MicrophoneReadiness.Notice.PARKED_OFFER -> {
+                spokenActions.close()
+                recomputeNavigation()
+                sayAction("Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.")
+            }
+            MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(MicrophoneAccess.BLOCKED)
+            MicrophoneReadiness.Notice.NONE -> Unit
+        }
+        recomputeNavigation()
+    }
+
+    private fun refreshMicrophoneReadiness() {
+        showMicrophoneNotice(microphoneReadiness.observe(microphoneGranted(), hostUxForPermission().noSetup))
+    }
+
+    private fun microphoneRefused() {
+        showMicrophoneNotice(microphoneReadiness.refusedMoving(microphoneGranted(), hostUxForPermission().noSetup))
+    }
 
     /** Called only by a deliberate menu/probe/access action, never by resume. */
     private fun hasMicPermission(): Boolean = when (microphoneConsent.request(REQUEST_PREGRANT_MIC, "diagnostics",
@@ -358,7 +387,7 @@ class MainActivity : Activity() {
             false
         }
         MicrophoneConsent.Step.PENDING -> { sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes."); false }
-        MicrophoneConsent.Step.BLOCKED -> { sayAction(MicrophoneAccess.BLOCKED); false }
+        MicrophoneConsent.Step.BLOCKED -> { microphoneRefused(); false }
     }
 
     private fun requestFocus(gain: Int, usage: Int, content: Int, stopsOnLoss: Boolean): Boolean {
@@ -393,8 +422,9 @@ class MainActivity : Activity() {
         return token
     }
 
-    private fun microphoneProbe() {
-        if (!hasMicPermission()) return
+    private fun microphoneProbe(explicit: Boolean = true) {
+        if (explicit) { if (!hasMicPermission()) return }
+        else if (!microphoneGranted()) { microphoneRefused(); return }
         val token = beginDiagnostic() ?: return
         try {
             val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -440,8 +470,9 @@ class MainActivity : Activity() {
         } catch (error: Exception) { cancelDiagnostic("Mic blocked: ${error.javaClass.simpleName}", "mic-error") }
     }
 
-    private fun recognitionProbe() {
-        if (!hasMicPermission()) return
+    private fun recognitionProbe(explicit: Boolean = true) {
+        if (explicit) { if (!hasMicPermission()) return }
+        else if (!microphoneGranted()) { microphoneRefused(); return }
         probe("asr_provider", recognitionProvider())
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             probe("asr_blocked", "reason=no_installed_recognition_provider")
@@ -580,7 +611,7 @@ class MainActivity : Activity() {
         // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves (performInput
         // ends it on Cancel with the menu closed, and the menu's Cancel clears it with the menu open), so a mapped Cancel must
         // reach it instead of being handed back to the radio.
-        val flow = spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
+        val flow = microphoneReadiness.offerOpen || spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
         controls.cancelIdle = !flow && tab == PadTab.WINGMAN && pageMenuReported
@@ -715,6 +746,18 @@ class MainActivity : Activity() {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
+            if (microphoneReadiness.offerOpen) {
+                when (action) {
+                    DriveAction.CANCEL -> { microphoneReadiness.cancel(); recomputeNavigation(); sayAction("Microphone offer dismissed. Nothing recorded."); return }
+                    DriveAction.TOGGLE_RECORD -> {
+                        val allowed = microphoneReadiness.confirm(microphoneGranted(), hostUxForPermission().noSetup)
+                        recomputeNavigation()
+                        if (allowed) hasMicPermission() else sayAction("Microphone offer no longer available. Nothing recorded.")
+                        return
+                    }
+                    else -> { microphoneReadiness.cancel() }
+                }
+            }
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
                 cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
             }
@@ -905,7 +948,7 @@ class MainActivity : Activity() {
                         diagnosticArming = false
                         voice.recordingEnded()
                         controls.onPadEvent("focus_idle")
-                        if (id == "mic-probe") microphoneProbe() else recognitionProbe()
+                        if (id == "mic-probe") microphoneProbe(explicit = false) else recognitionProbe(explicit = false)
                     }
                 }
             }
@@ -1103,6 +1146,12 @@ class MainActivity : Activity() {
         pad.onResume()
         refreshPad()
         syncWheel()
+        if (!permissionResultBeforeResume) refreshMicrophoneReadiness()
+        else {
+            microphoneReadiness.observe(microphoneGranted(), hostUxForPermission().noSetup)
+            microphoneReadiness.cancel()
+            permissionResultBeforeResume = false
+        }
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
@@ -1129,6 +1178,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (!resumed && microphoneConsent.pending?.code == requestCode) permissionResultBeforeResume = true
         pad.onPermissionsResult(requestCode, grantResults)
         if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
             "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available.")

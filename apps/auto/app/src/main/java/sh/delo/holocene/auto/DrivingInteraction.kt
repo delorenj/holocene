@@ -31,8 +31,7 @@ object MicrophoneAccess {
         else -> Step.REQUEST
     }
     const val BLOCKED_ANNOUNCED = "permission_needed_announced"
-    const val BLOCKED = "Microphone not granted. The host forbids permission setup now. " +
-        "Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
+    const val BLOCKED = "Microphone access is off. Nothing recorded. Access will be offered when parked."
 }
 
 /** Every spoken menu entry has exactly one route; MainActivity handles each with an exhaustive `when` (HOLOC-95 R4). */

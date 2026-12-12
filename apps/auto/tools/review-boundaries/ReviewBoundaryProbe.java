@@ -9,7 +9,7 @@ import sh.delo.holocene.auto.*;
 public class ReviewBoundaryProbe {
   static Unsafe U;
   static { try { var f=Unsafe.class.getDeclaredField("theUnsafe"); f.setAccessible(true); U=(Unsafe)f.get(null); } catch(Exception e){throw new RuntimeException(e);} }
-  static Object alloc(Class<?> c)throws Exception{return U.allocateInstance(c);}
+  static Object alloc(Class<?> c)throws Exception{Object o=U.allocateInstance(c);if(c==MainActivity.class)put(o,"microphoneReadiness",new MicrophoneReadiness());return o;}
   static void put(Object o,String n,Object v)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);f.set(o,v);}
   static Object get(Object o,String n)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
   static Object invoke(Object o,String n,Class<?>[] t,Object...a)throws Exception{var m=o.getClass().getDeclaredMethod(n,t);m.setAccessible(true);return m.invoke(o,a);}

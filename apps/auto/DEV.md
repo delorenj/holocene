@@ -190,6 +190,13 @@ free an outstanding platform dialog for reuse; another surface gets a retry outc
 answer. A denied request is retried only by a new explicit action with NO_SETUP absent. A grant is consent,
 not Record. An old WebView page's answer is denied rather than attributed to its successor.
 
+Readiness is read from Android on resume, restriction changes and at each capture boundary, not cached from a
+previous grant. When setup is allowed and access is missing, the host offers Confirm or Cancel through the
+wheel; Confirm opens the permission dialog only after checking the current grant and NO_SETUP again. Cancel
+only dismisses the offer. A moving no-grant attempt is refused without recording or queueing and the offer is
+made when NO_SETUP clears. Granting consent never starts any capture; retry Record explicitly. A dismissed
+or answered offer is not repeated for the same condition. Menu → Microphone access remains an explicit retry.
+
 A granted mic works in DRIVING, even with NO_SETUP. An explicit microphone-access action can request the
 system consent dialog only when NO_SETUP is absent (also true for a permitted restricted host). Permission
 grants do not silently start a new capture: explicitly retry. Denied/revoked permission is rechecked on each
