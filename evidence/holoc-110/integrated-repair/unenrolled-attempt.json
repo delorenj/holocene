@@ -1,0 +1,525 @@
+[
+  {
+    "label": "fingerprint",
+    "epoch": 1797119173.9938939,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "getprop",
+      "ro.build.fingerprint"
+    ],
+    "code": 0,
+    "output": "Honda/emu_pub_honda_g_car/emu_pub_honda_g_car:13/ADA1318R1.250312.1/ADA1318R1.250312.1:user/release-keys\n"
+  },
+  {
+    "label": "mic-off",
+    "epoch": 1797119173.9960604,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "emu",
+      "avd",
+      "hostmicoff"
+    ],
+    "code": 0,
+    "output": "OK\n"
+  },
+  {
+    "label": "force-stop",
+    "epoch": 1797119174.0418363,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "force-stop",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "revoke",
+    "epoch": 1797119174.0641072,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "revoke",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110",
+      "android.permission.RECORD_AUDIO"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "reverse",
+    "epoch": 1797119174.0660326,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "reverse",
+      "tcp:5190",
+      "tcp:5190"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "park",
+    "epoch": 1797119175.6713436,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 6025362655848\n"
+  },
+  {
+    "label": "launch-fixture",
+    "epoch": 1797119175.7752142,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "start",
+      "--user",
+      "10",
+      "-n",
+      "io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity",
+      "--es",
+      "sh.delo.holocene.extra.PAD_URL",
+      "http://localhost:5190/"
+    ],
+    "code": 0,
+    "output": "Starting: Intent { cmp=io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity (has extras) }\n"
+  },
+  {
+    "label": "select-unenrolled-wingman",
+    "epoch": 1797119186.015802,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "input",
+      "tap",
+      "700",
+      "120"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "wingman-parked-ui",
+    "epoch": 1797119193.9720201,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][456,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[456,81][768,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[768,81][1081,161]\" /><node index=\"3\" text=\"DEV http://localhost:5190/\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[1081,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "wingman-parked-permission",
+    "epoch": 1797119194.0006862,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "wingman-parked-audio",
+    "epoch": 1797119194.0417974,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wingman-parked-logs",
+    "epoch": 1797119194.153748,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "drive",
+    "epoch": 1797119195.8879986,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 10143516549292\n"
+  },
+  {
+    "label": "wingman-record",
+    "epoch": 1797119198.9798028,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "wingman-driving-ui",
+    "epoch": 1797119208.4117403,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,386][1232,414]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "wingman-driving-permission",
+    "epoch": 1797119208.4255404,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "wingman-driving-audio",
+    "epoch": 1797119208.439463,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wingman-driving-logs",
+    "epoch": 1797119208.4960074,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "park-offer",
+    "epoch": 1797119210.0186594,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 10157804058892\n"
+  },
+  {
+    "label": "wingman-offer-ui",
+    "epoch": 1797119221.2241852,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][456,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[456,81][768,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[768,81][1081,161]\" /><node index=\"3\" text=\"DEV http://localhost:5190/\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[1081,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "wingman-offer-permission",
+    "epoch": 1797119221.2357683,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "wingman-offer-audio",
+    "epoch": 1797119221.2491581,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wingman-offer-logs",
+    "epoch": 1797119221.3073428,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "cancel",
+    "epoch": 1797119221.3271546,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "86"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "wingman-cancel-ui",
+    "epoch": 1797119227.7889102,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][456,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[456,81][768,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[768,81][1081,161]\" /><node index=\"3\" text=\"DEV http://localhost:5190/\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[1081,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "wingman-cancel-permission",
+    "epoch": 1797119227.7989705,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "wingman-cancel-audio",
+    "epoch": 1797119227.8144617,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wingman-cancel-logs",
+    "epoch": 1797119227.8732383,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "drive-again",
+    "epoch": 1797119229.373588,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 10177120800766\n"
+  },
+  {
+    "label": "wingman-record-again",
+    "epoch": 1797119232.437157,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "park-again",
+    "epoch": 1797119241.1458516,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 10188664625605\n"
+  },
+  {
+    "label": "confirm",
+    "epoch": 1797119250.1930683,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "wingman-confirm-ui",
+    "epoch": 1797119255.7293901,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][456,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[456,81][768,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[768,81][1081,161]\" /><node index=\"3\" text=\"DEV http://localhost:5190/\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[1081,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "wingman-confirm-permission",
+    "epoch": 1797119255.8027492,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "wingman-confirm-audio",
+    "epoch": 1797119255.8822603,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wingman-confirm-logs",
+    "epoch": 1797119256.227926,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  }
+]

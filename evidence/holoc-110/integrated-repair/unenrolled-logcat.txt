@@ -1,0 +1,35 @@
+         1797119176.081 26793 26793 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797119176.443 26793 26793 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797119176443
+         1797119176.445 26793 26793 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797119176445
+         1797119176.445 26793 26793 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797119183.453 26793 26793 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797119183452
+         1797119194.025 26793 26793 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+         1797119194.110 26793 26793 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+         1797119194.138 26793 26793 I HoloceneSpeech: queued cue id=enrollment-guidance:10143580:1 memo=- seq=0 mic=idle reason= at=1797119194138
+         1797119194.139 26793 26793 I HoloceneSpeech: start cue id=enrollment-guidance:10143580:1 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797119194139
+         1797119194.139 26793 26793 I HoloceneWheel: say "This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment."
+         1797119202.392 26793 26793 I HoloceneSpeech: end cue id=enrollment-guidance:10143580:1 memo=- seq=0 mic=idle reason= at=1797119202392
+         1797119208.370 26793 26793 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797119208.394 26793 26793 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797119208394
+         1797119208.394 26793 26793 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797119208394
+         1797119208.394 26793 26793 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797119214.449 26793 26793 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797119214449
+         1797119220.950 26793 26793 I HoloceneSpeech: queued cue id=action:10170392:2 memo=- seq=0 mic=idle reason= at=1797119220950
+         1797119220.950 26793 26793 I HoloceneSpeech: start cue id=action:10170392:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797119220950
+         1797119220.951 26793 26793 I HoloceneWheel: say "Microphone offer dismissed. Nothing recorded."
+         1797119223.831 26793 26793 I HoloceneSpeech: end cue id=action:10170392:2 memo=- seq=0 mic=idle reason= at=1797119223831
+         1797119227.683 26793 26793 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+         1797119227.698 26793 26793 I HoloceneSpeech: queued cue id=enrollment-guidance:10177140:3 memo=- seq=0 mic=idle reason= at=1797119227698
+         1797119227.699 26793 26793 I HoloceneSpeech: start cue id=enrollment-guidance:10177140:3 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797119227699
+         1797119227.699 26793 26793 I HoloceneWheel: say "This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment."
+         1797119227.732 26793 26793 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+         1797119227.761 26793 26793 I HoloceneSpeech: halt cue id=enrollment-guidance:10177140:3 memo=- seq=0 mic=idle reason=reset at=1797119227761
+         1797119227.769 26793 26793 I HoloceneSpeech: queued cue id=enrollment-guidance:10177211:4 memo=- seq=0 mic=idle reason= at=1797119227769
+         1797119228.117 26793 26793 I HoloceneSpeech: start cue id=enrollment-guidance:10177211:4 memo=- seq=0 mic=idle reason=waited_ms=348 at=1797119228117
+         1797119228.118 26793 26793 I HoloceneWheel: say "This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment."
+         1797119235.296 26793 26793 I HoloceneSpeech: end cue id=enrollment-guidance:10177211:4 memo=- seq=0 mic=idle reason= at=1797119235296
+         1797119239.226 26793 26793 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797119239.232 26793 26793 I HoloceneSpeech: queued cue id=microphone-offer:8 memo=- seq=0 mic=idle reason= at=1797119239232
+         1797119239.232 26793 26793 I HoloceneSpeech: start cue id=microphone-offer:8 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797119239232
+         1797119239.233 26793 26793 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797119245.301 26793 26793 I HoloceneSpeech: end cue id=microphone-offer:8 memo=- seq=0 mic=idle reason= at=1797119245301
