@@ -72,9 +72,9 @@ def read_registry(path):
     return _parse(raw)
 
 
-def put_device(path, device, reference, reader=None):
-    """Resolve and bind the immutable credential digest before publishing enrollment."""
-    return _mutate(path, device, reference, reader or read_reference)
+def put_device(path, device, reference, reader=None, *, expected_digest=None):
+    """Publish a new installation; optionally require the resolved SHA-256 digest."""
+    return _mutate(path, device, reference, reader or read_reference, expected_digest=expected_digest)
 
 
 def revoke_device(path, device):
@@ -82,7 +82,16 @@ def revoke_device(path, device):
     return _mutate(path, device, None, None)
 
 
-def _mutate(path, device, reference, reader):
+def revoke_matching(path, device, reference):
+    """Return True for the exact revoked pair, False for unknown or mismatched pair."""
+    if not isinstance(device, str) or not ID.fullmatch(device):
+        raise ValueError("invalid device")
+    if not isinstance(reference, str) or not REF.fullmatch(reference):
+        raise ValueError("invalid reference")
+    return _mutate(path, device, None, None, matching_ref=reference)
+
+
+def _mutate(path, device, reference, reader, *, expected_digest=None, matching_ref=None):
     path = Path(path)
     lockpath = path.with_name(path.name + ".lock")
     with open(lockpath, "a+b") as lock:
@@ -94,7 +103,20 @@ def _mutate(path, device, reference, reader):
                 raise
             data = {"version": 1, "devices": {}}
         if reference is None:
-            if device not in data["devices"]:
+            if matching_ref is not None:
+                item = data["devices"].get(device)
+                if item is None or item["credential_ref"] != matching_ref:
+                    return False
+                if item["status"] == "revoked":
+                    with open(path, "rb") as current:
+                        os.fsync(current.fileno())
+                    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+                    return True
+            elif device not in data["devices"]:
                 raise ValueError("unknown device")
             data["devices"][device]["status"] = "revoked"
         else:
@@ -102,10 +124,14 @@ def _mutate(path, device, reference, reader):
                 raise ValueError("device exists")
             if not isinstance(reference, str) or not REF.fullmatch(reference):
                 raise ValueError("invalid reference")
+            if expected_digest is not None and (not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)):
+                raise ValueError("invalid expected digest")
             secret = reader(reference)
             if not valid_secret(secret):
                 raise ValueError("invalid credential")
             digest = hashlib.sha256(secret.encode("ascii")).hexdigest()
+            if expected_digest is not None and not hmac.compare_digest(digest, expected_digest):
+                raise ValueError("credential digest mismatch")
             data["devices"][device] = {"status": "enrolled", "credential_ref": reference, "credential_digest": digest}
         raw = json.dumps(data, separators=(",", ":"), sort_keys=True).encode()
         if len(raw) > MAX_FILE:
@@ -124,6 +150,8 @@ def _mutate(path, device, reference, reader):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+        if matching_ref is not None:
+            return True
 
 
 def valid_secret(value):

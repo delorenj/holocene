@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -35,6 +36,94 @@ class SourceFixture:
 
 
 class RegistryTests(unittest.TestCase):
+    def test_expected_digest_and_conditional_revoke_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); f = SourceFixture(root)
+            before = f.registry.read_bytes()
+            digest = hashlib.sha256(UP.encode('ascii')).hexdigest()
+            for expected in (hashlib.sha256(B.encode('ascii')).hexdigest(), '', digest.upper()):
+                with self.assertRaises(ValueError):
+                    registry.put_device(f.registry, 'install-c', RU, f.read, expected_digest=expected)
+                self.assertEqual(f.registry.read_bytes(), before)
+            self.assertIsNone(registry.put_device(f.registry, 'install-c', RU, f.read, expected_digest=digest))
+            saved = f.registry.read_bytes()
+            for device, ref in [('install-a', RB), ('missing', RA), ('install-c', RU.upper())]:
+                self.assertFalse(registry.revoke_matching(f.registry, device, ref))
+                self.assertEqual(f.registry.read_bytes(), saved)
+            with self.assertRaises(ValueError): registry.revoke_matching(f.registry, 'install-a', 'invalid')
+            with self.assertRaises(FileNotFoundError): registry.revoke_matching(root / 'absent', 'install-a', RA)
+            self.assertTrue(registry.revoke_matching(f.registry, 'install-a', RA))
+            revoked = f.registry.read_bytes()
+            self.assertTrue(registry.revoke_matching(f.registry, 'install-a', RA))
+            self.assertEqual(f.registry.read_bytes(), revoked)
+            self.assertIsNone(registry.authorize(f.registry, A, f.read))
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+            self.assertEqual(registry.authorize(f.registry, UP, f.read), 'install-c')
+            with patch.object(registry.os, 'fsync', side_effect=OSError('fixture sync failure')):
+                with self.assertRaises(OSError): registry.revoke_matching(f.registry, 'install-a', RA)
+            self.assertTrue(registry.revoke_matching(f.registry, 'install-a', RA))
+            f.registry.write_text('{}')
+            with self.assertRaises(ValueError): registry.revoke_matching(f.registry, 'install-a', RA)
+
+    def test_revoke_retry_confirms_durability_after_replace_sync_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp)); original = registry.os.fsync; calls = [0]
+            def fail_directory_once(fd):
+                calls[0] += 1
+                if calls[0] == 2: raise OSError('fixture directory sync failure')
+                return original(fd)
+            with patch.object(registry.os, 'fsync', side_effect=fail_directory_once):
+                with self.assertRaises(OSError): registry.revoke_matching(f.registry, 'install-a', RA)
+            self.assertEqual(registry.read_registry(f.registry)['devices']['install-a']['status'], 'revoked')
+            self.assertTrue(registry.revoke_matching(f.registry, 'install-a', RA))
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+
+    def test_publication_and_conditional_revocation_serialize(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'devices.json'
+            entered = threading.Event(); release = threading.Event(); revoker_started = threading.Event()
+            digest = hashlib.sha256(A.encode('ascii')).hexdigest()
+            def reader(ref):
+                entered.set()
+                if not release.wait(3): raise TimeoutError('fixture')
+                return A
+            def revoke():
+                revoker_started.set()
+                return registry.revoke_matching(path, 'install-a', RA)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                put = pool.submit(registry.put_device, path, 'install-a', RA, reader, expected_digest=digest)
+                self.assertTrue(entered.wait(3))
+                revoke_future = pool.submit(revoke)
+                self.assertTrue(revoker_started.wait(3))
+                self.assertFalse(revoke_future.done())
+                release.set()
+                self.assertIsNone(put.result(timeout=3))
+                self.assertTrue(revoke_future.result(timeout=3))
+            self.assertEqual(registry.read_registry(path)['devices']['install-a']['status'], 'revoked')
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual([v.result(timeout=3) for v in [pool.submit(registry.revoke_matching, path, 'install-a', RA) for _ in range(4)]], [True] * 4)
+
+    def test_mismatched_publication_cannot_revoke_neighbor(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp)); before = f.registry.read_bytes()
+            entered = threading.Event(); release = threading.Event()
+            expected = hashlib.sha256(UP.encode('ascii')).hexdigest()
+            def changed_source(ref):
+                entered.set()
+                if not release.wait(3): raise TimeoutError('fixture')
+                return B
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                put = pool.submit(registry.put_device, f.registry, 'install-c', RU, changed_source, expected_digest=expected)
+                self.assertTrue(entered.wait(3))
+                revoke = pool.submit(registry.revoke_matching, f.registry, 'install-c', RB)
+                release.set()
+                with self.assertRaises(ValueError): put.result(timeout=3)
+                self.assertFalse(revoke.result(timeout=3))
+            self.assertEqual(f.registry.read_bytes(), before)
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+
     def test_durable_reference_only_revocation_and_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = SourceFixture(Path(tmp))

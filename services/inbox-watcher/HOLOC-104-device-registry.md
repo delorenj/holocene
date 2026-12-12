@@ -43,6 +43,28 @@ must be durable, writable by the future authorized writer and readable by both
 consumers; protect the directory against unauthorized access and modification.
 No UI or installation tooling is provided in this ticket.
 
+### HOLOC-105 publication and recovery contract
+
+- `put_device(path, id, ref, reader=None, *, expected_digest=None)` preserves the
+  existing `None` success return and positional reader argument. When provided,
+  `expected_digest` must be a 64-character lowercase hex SHA-256 digest of the
+  issued ASCII bearer. Under the registry writer lock, the operation resolves the
+  reference and compares its digest before publishing; invalid or mismatched digest
+  raises `ValueError` and leaves registry bytes unchanged. Omit the argument (or pass
+  `None`) only for existing callers that do not require the issuance guard. Repeated
+  puts for the same ID are not idempotent and raise `ValueError`.
+- `revoke_matching(path, id, ref)` checks the exact case-sensitive stored ID and
+  reference under the same writer lock. It returns `True` only when that exact pair is
+  durably revoked, including a retry that fsyncs the existing file and directory without
+  replacing the tombstone. It
+  returns `False` for a missing ID or reference mismatch, with no registry change.
+  Invalid arguments or malformed registry raise `ValueError`; missing or unreadable
+  storage and other I/O failures raise their exceptions, never a successful result.
+  Revocation does not resolve or mutate the vault. A failure after replacement, such
+  as directory fsync failure, can leave the outcome uncertain: retry the exact pair
+  and treat only `True` as confirmation. These operations coordinate registry writers,
+  not concurrent vault writers; source access and issuance remain HOLOC-105's concern.
+
 Both focus and digest call the *same* `device_registry.py` implementation. Focus
 uses a bounded Python subprocess and sends the bearer over stdin, never argv or env.
 Every authentication reloads the registry, selects the matching digest, resolves only
