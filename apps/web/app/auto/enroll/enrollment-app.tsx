@@ -14,9 +14,9 @@ declare global { interface Window { google?: { accounts: { id: GoogleIdentity } 
 
 const messages: Record<Exclude<ApprovalResult, "approved">, string> = {
   invalid: "That code is invalid, expired or already used. Get a new code from the installation and try again.",
-  "sign-in": "Sign-in was rejected or expired. Use the operator’s Google account and try again.",
+  "sign-in": "Approval was denied. Check that you used the operator’s Google account; if it still fails, contact the Holocene operator to check approval configuration.",
   "rate-limit": "Too many attempts. Wait a moment, then try again.",
-  unavailable: "Approval is unavailable or its result could not be confirmed. Check the installation before trying a new code."
+  unavailable: "Approval could not be confirmed; it may have succeeded. Check the installation. If it still needs approval, get a new code and try again."
 };
 
 export function EnrollmentApp({ clientId }: { clientId: string }) {
