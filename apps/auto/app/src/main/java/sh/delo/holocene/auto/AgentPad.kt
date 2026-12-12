@@ -354,6 +354,17 @@ class AgentPadHost(
         container.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    fun enrollmentMessage(text: String, actionLabel: String, action: () -> Unit) {
+        message(text, retry = false)
+        val box = container.getChildAt(0) as? LinearLayout ?: return
+        box.addView(Button(activity).apply {
+            this.text = actionLabel
+            isAllCaps = false
+            minHeight = 56
+            setOnClickListener { action() }
+        })
+    }
+
     fun teardown() {
         visible = false
         dropMenuReport()

@@ -50,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var pad: AgentPadHost
     private var tab = PadTab.PAD
     private var showingPad = true
+    private val nativeAccess by lazy { AutoNativeAccess.from(applicationContext) }
+    private val enrollmentWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var enrollmentBusy = false
     private var carHost: CarHost? = null
     private var unrestricted = false
     private var hostUx = HostUx.UNKNOWN // fail closed until the car host reports
@@ -203,7 +206,46 @@ class MainActivity : Activity() {
         if (!showingPad) return
         // Never torn down for driving: the page switches to its driving layout instead.
         pad.setHost(mode(), hostUx)
-        pad.show()
+        if (tab == PadTab.WINGMAN && nativeAccess.accessState() != NativeAccessState.AVAILABLE) {
+            showEnrollment()
+        } else pad.show()
+    }
+
+    private fun showEnrollment() {
+        val access = nativeAccess.accessState()
+        val view = nativeAccess.enrollment.state()
+        val check = EnrollmentPresentation.checkAction(view)
+        val message = EnrollmentPresentation.message(access, view)
+        if (mode() == PadMode.DRIVING) pad.message("Enrollment needed", retry = false)
+        else pad.enrollmentMessage(message, if (check) "Check enrollment" else "Start enrollment") { runEnrollment(check) }
+    }
+
+    private fun runEnrollment(check: Boolean) {
+        if (enrollmentBusy) { sayAction("Enrollment is already in progress."); return }
+        if (nativeAccess.accessState() == NativeAccessState.AVAILABLE) { refreshPad(); sayAction("Private features are ready."); return }
+        enrollmentBusy = true
+        sayAction(if (check) "Checking enrollment." else "Starting enrollment.")
+        enrollmentWorker.execute {
+            if (check) nativeAccess.enrollment.check() else nativeAccess.enrollment.start()
+            main.post {
+                enrollmentBusy = false
+                if (isFinishing || isDestroyed) return@post
+                val access = nativeAccess.accessState()
+                val text = EnrollmentPresentation.message(access, nativeAccess.enrollment.state())
+                if (showingPad && tab == PadTab.WINGMAN) refreshPad()
+                if (mode() == PadMode.DRIVING) {
+                    if (access != NativeAccessState.AVAILABLE) openEnrollmentActions()
+                    sayReadback(text)
+                }
+            }
+        }
+    }
+
+    private fun openEnrollmentActions() {
+        val view = nativeAccess.enrollment.state()
+        val check = EnrollmentPresentation.checkAction(view)
+        enterActions(listOf(SpokenActions.Item(if (check) "enrollment-check" else "enrollment-start",
+            if (check) "Check enrollment" else "Start enrollment")))
     }
 
     /** Parked shows the tabs; driving shows only the pad. */
@@ -848,7 +890,12 @@ class MainActivity : Activity() {
             SpokenRoute.TAB -> {
                 val destination = PadTab.valueOf(id.substringAfter(':'))
                 showView(destination)
-                if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
+                if (destination == PadTab.DIAGNOSTICS) openDiagnostics()
+                else if (destination == PadTab.WINGMAN && nativeAccess.accessState() != NativeAccessState.AVAILABLE) {
+                    openEnrollmentActions()
+                    sayReadback(EnrollmentPresentation.message(nativeAccess.accessState(), nativeAccess.enrollment.state()) +
+                        ". Confirm to ${if (EnrollmentPresentation.checkAction(nativeAccess.enrollment.state())) "check" else "start"} enrollment.")
+                } else sayAction(PadTabs.title(destination))
             }
             SpokenRoute.UNBIND_CONFIRM -> {
                 val parts = id.split(':')
@@ -912,6 +959,8 @@ class MainActivity : Activity() {
             SpokenRoute.CANCEL_PROBE -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
             SpokenRoute.PRIVACY -> readPrivacyPolicy()
             SpokenRoute.DIAGNOSTICS -> openDiagnostics()
+            SpokenRoute.ENROLLMENT_START -> runEnrollment(false)
+            SpokenRoute.ENROLLMENT_CHECK -> runEnrollment(true)
         }
     }
 
@@ -1141,6 +1190,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        enrollmentWorker.shutdown()
         wheelSession?.release()
         voice.shutdown()
         inspector.shutdown()
