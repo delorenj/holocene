@@ -169,7 +169,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
         self.assertEqual(self.holds(key), [])
         self.assertEqual(len(VOX_TEXTS), 1)
 
-    def test_the_cue_speaks_in_the_tiles_voice_and_falls_back_to_the_default_when_vox_lacks_it(self):
+    def test_the_cue_speaks_in_the_registered_profile_voice_over_a_tile_voice_and_falls_back_when_vox_lacks_it(self):
         # ef5a6e6 retired tile overrides in favor of the registered profile.
         config = HERMES / "holocene-pm" / "config.yaml"
         self.addCleanup(config.unlink, missing_ok=True)
