@@ -100,6 +100,108 @@ class DurableCredentialRecordTest {
         }
     }
 
+    @Test fun finalJournalPublicationAndReopenRequireAcknowledgedDurability() {
+        for (edge in listOf("rename", "directory")) for (after in listOf(false, true)) {
+            val dir = folder()
+            try {
+                var finalWrite = false
+                var faultTriggered = false
+                val ops = object : DurableFileOps() {
+                    override fun write(stream: FileOutputStream, bytes: ByteArray) {
+                        finalWrite = String(bytes, Charsets.ISO_8859_1).contains("ENROLLED")
+                        super.write(stream, bytes)
+                    }
+                    override fun rename(from: File, to: File) {
+                        if (finalWrite && edge == "rename" && !after) { faultTriggered = true; throw java.io.IOException() }
+                        super.rename(from, to)
+                        if (finalWrite && edge == "rename" && after) { faultTriggered = true; throw java.io.IOException() }
+                    }
+                    override fun syncDirectory(directory: File) {
+                        if (finalWrite && edge == "directory" && !after) { faultTriggered = true; throw java.io.IOException() }
+                        super.syncDirectory(directory)
+                        if (finalWrite && edge == "directory" && after) { faultTriggered = true; throw java.io.IOException() }
+                    }
+                }
+                val key = Keys()
+                val store = EncryptedCredentialStore(DurableCredentialRecord(File(dir, "ciphertext")), key,
+                    DurableCredentialRecord(File(dir, "custody"), ops))
+                assertFalse(store.install(credential))
+                assertTrue("final journal fault reached", faultTriggered)
+                assertSame(EnrolledCredential.Unusable, store.read())
+                val identity = object : EnrollmentIdentity {
+                    override fun publicKey() = error("network prohibited")
+                    override fun sign(transcript: ByteArray) = error("network prohibited")
+                }
+                for (recoveryEdge in listOf("file", "directory")) {
+                    var journalConfirmed = false
+                    val recoveryOps = object : DurableFileOps() {
+                        override fun syncExisting(file: File) {
+                            if (file.name == "custody") {
+                                journalConfirmed = true
+                                if (recoveryEdge == "file") throw java.io.IOException()
+                            }
+                            super.syncExisting(file)
+                        }
+                        override fun syncDirectory(directory: File) {
+                            if (journalConfirmed && recoveryEdge == "directory") throw java.io.IOException()
+                            super.syncDirectory(directory)
+                        }
+                    }
+                    val broken = EncryptedCredentialStore(DurableCredentialRecord(File(dir, "ciphertext")), key,
+                        DurableCredentialRecord(File(dir, "custody"), recoveryOps))
+                    assertSame(EnrolledCredential.Unusable, broken.read())
+                    assertEquals(EnrollmentPhase.STORAGE_UNUSABLE,
+                        AutoEnrollmentController(identity, EnrollmentTransport { _, _ -> error("network prohibited") }, broken).state().phase)
+                    assertTrue(journalConfirmed)
+                }
+                val calls = mutableListOf<String>()
+                val healthyOps = object : DurableFileOps() {
+                    override fun syncExisting(file: File) { super.syncExisting(file); if (file.name == "custody") calls.add("file") }
+                    override fun syncDirectory(directory: File) { super.syncDirectory(directory); if (calls.lastOrNull() == "file") calls.add("directory") }
+                }
+                val recovered = EncryptedCredentialStore(DurableCredentialRecord(File(dir, "ciphertext")), key,
+                    DurableCredentialRecord(File(dir, "custody"), healthyOps))
+                val result = recovered.read()
+                assertTrue(calls.containsAll(listOf("file", "directory")))
+                val phase = AutoEnrollmentController(identity, EnrollmentTransport { _, _ -> error("network prohibited") }, recovered).state().phase
+                if (edge == "rename" && !after) {
+                    assertSame(EnrolledCredential.Unusable, result)
+                    assertEquals(EnrollmentPhase.RECOVERY_REQUIRED, phase)
+                } else {
+                    assertTrue(result is EnrolledCredential.Available)
+                    assertEquals(EnrollmentPhase.COMPLETE, phase)
+                }
+            } finally { dir.deleteRecursively() }
+        }
+    }
+
+    @Test fun resetNeverDeletesAValidCredentialWhenPayloadDurabilityCannotBeConfirmed() {
+        for (edge in listOf("file", "directory")) {
+            val dir = folder()
+            try {
+                val key = Keys(); val payload = File(dir, "ciphertext"); val journal = File(dir, "custody")
+                assertTrue(EncryptedCredentialStore(DurableCredentialRecord(payload), key, DurableCredentialRecord(journal)).install(credential))
+                var confirming = false
+                val ops = object : DurableFileOps() {
+                    override fun syncExisting(file: File) {
+                        if (file == payload) { confirming = true; if (edge == "file") throw java.io.IOException() }
+                        super.syncExisting(file)
+                    }
+                    override fun syncDirectory(directory: File) {
+                        if (confirming && edge == "directory") throw java.io.IOException()
+                        super.syncDirectory(directory)
+                    }
+                }
+                val reopened = EncryptedCredentialStore(DurableCredentialRecord(payload, ops), key, DurableCredentialRecord(journal))
+                var rotated = false
+                assertFalse(reopened.reset { rotated = true })
+                assertTrue(confirming); assertFalse(rotated); assertTrue(payload.exists()); assertTrue(key.exists())
+                val healthy = EncryptedCredentialStore(DurableCredentialRecord(payload), key, DurableCredentialRecord(journal))
+                assertTrue(healthy.read() is EnrolledCredential.Available)
+            } finally { dir.deleteRecursively() }
+        }
+    }
+
     @Test fun successfulPayloadDurabilitySequenceAndEncryptedReopenAreRealIoNotPrewriteMock() {
         val dir = folder()
         try {
@@ -108,7 +210,7 @@ class DurableCredentialRecordTest {
             val journal = DurableCredentialRecord(File(dir, "custody"))
             val cipher = Keys()
             assertTrue(EncryptedCredentialStore(record, cipher, journal).install(credential))
-            assertEquals(listOf("open", "write", "sync", "close", "rename", "directory"), ops.calls)
+            assertTrue(ops.calls.windowed(6).contains(listOf("open", "write", "sync", "close", "rename", "directory")))
             val reopened = EncryptedCredentialStore(DurableCredentialRecord(File(dir, "ciphertext")), cipher,
                 DurableCredentialRecord(File(dir, "custody")))
             assertEquals(credential.deviceId, (reopened.read() as EnrolledCredential.Available).credential.deviceId)

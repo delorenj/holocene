@@ -131,6 +131,89 @@ class NativeEnrollmentInstrumentation : Instrumentation() {
         verify("marker-denies-after-reopen", AutoCredentialResolver(store) { credential('a') }.resolve() == null)
         verify("interrupted-reset-retry", controller(store).resetDamagedIdentity().phase == EnrollmentPhase.IDLE)
 
+        for (edge in listOf("rename-before", "rename-after", "dir-before", "dir-after")) {
+            val child = File(dir, "journal-$edge")
+            check(child.mkdir()); AndroidDurableFileOps().syncDirectory(dir)
+            val keys = AndroidCredentialCipher("holoc107.synthetic.journal.$edge")
+            var enrolledWrite = false
+            var reached = false
+            val fault = object : AndroidDurableFileOps() {
+                override fun write(stream: FileOutputStream, bytes: ByteArray) {
+                    enrolledWrite = String(bytes, Charsets.ISO_8859_1).contains("ENROLLED")
+                    super.write(stream, bytes)
+                }
+                override fun rename(from: File, to: File) {
+                    if (enrolledWrite && edge == "rename-before") { reached = true; throw java.io.IOException() }
+                    super.rename(from, to)
+                    if (enrolledWrite && edge == "rename-after") { reached = true; throw java.io.IOException() }
+                }
+                override fun syncDirectory(directory: File) {
+                    if (enrolledWrite && edge == "dir-before") { reached = true; throw java.io.IOException() }
+                    super.syncDirectory(directory)
+                    if (enrolledWrite && edge == "dir-after") { reached = true; throw java.io.IOException() }
+                }
+            }
+            val payload = File(child, "payload"); val journal = File(child, "custody")
+            val failed = EncryptedCredentialStore(DurableCredentialRecord(payload, AndroidDurableFileOps()), keys,
+                DurableCredentialRecord(journal, fault))
+            verify("$edge-final-journal-failed", !failed.install(credential('f')) && reached)
+            for (recoveryEdge in listOf("file", "dir")) {
+                var confirming = false
+                val deniedOps = object : AndroidDurableFileOps() {
+                    override fun syncExisting(file: File) {
+                        if (file.name == "custody") {
+                            confirming = true
+                            if (recoveryEdge == "file") throw java.io.IOException()
+                        }
+                        super.syncExisting(file)
+                    }
+                    override fun syncDirectory(directory: File) {
+                        if (confirming && recoveryEdge == "dir") throw java.io.IOException()
+                        super.syncDirectory(directory)
+                    }
+                }
+                val denied = EncryptedCredentialStore(DurableCredentialRecord(payload, AndroidDurableFileOps()), keys,
+                    DurableCredentialRecord(journal, deniedOps))
+                verify("$edge-$recoveryEdge-denied", denied.read() === EnrolledCredential.Unusable && confirming)
+                verify("$edge-$recoveryEdge-controller-denied", controller(denied).state().phase == EnrollmentPhase.STORAGE_UNUSABLE)
+            }
+            var syncedFile = false; var syncedDir = false
+            val acknowledged = object : AndroidDurableFileOps() {
+                override fun syncExisting(file: File) { super.syncExisting(file); if (file.name == "custody") syncedFile = true }
+                override fun syncDirectory(directory: File) { super.syncDirectory(directory); if (syncedFile) syncedDir = true }
+            }
+            val recovered = EncryptedCredentialStore(DurableCredentialRecord(payload, AndroidDurableFileOps()), keys,
+                DurableCredentialRecord(journal, acknowledged))
+            val state = recovered.read()
+            verify("$edge-acknowledged-io", syncedFile && syncedDir)
+            verify("$edge-acknowledged-state", if (edge == "rename-before") state === EnrolledCredential.Unusable else state is EnrolledCredential.Available)
+            keys.delete()
+        }
+
+        for (edge in listOf("file", "dir")) {
+            val child = File(dir, "reset-sync-$edge"); check(child.mkdir()); AndroidDurableFileOps().syncDirectory(dir)
+            val keys = AndroidCredentialCipher("holoc107.synthetic.reset-sync.$edge")
+            val payload = File(child, "payload"); val journal = File(child, "custody")
+            fun record(file: File) = DurableCredentialRecord(file, AndroidDurableFileOps())
+            verify("$edge-reset-fixture", EncryptedCredentialStore(record(payload), keys, record(journal)).install(credential('f')))
+            var confirming = false
+            val fault = object : AndroidDurableFileOps() {
+                override fun syncExisting(file: File) {
+                    if (file == payload) { confirming = true; if (edge == "file") throw java.io.IOException() }
+                    super.syncExisting(file)
+                }
+                override fun syncDirectory(directory: File) {
+                    if (confirming && edge == "dir") throw java.io.IOException()
+                    super.syncDirectory(directory)
+                }
+            }
+            val reopened = EncryptedCredentialStore(DurableCredentialRecord(payload, fault), keys, record(journal))
+            var rotated = false
+            verify("$edge-reset-denied", !reopened.reset { rotated = true } && confirming && !rotated)
+            verify("$edge-credential-preserved", EncryptedCredentialStore(record(payload), keys, record(journal)).read() is EnrolledCredential.Available)
+            keys.delete()
+        }
+
         for (edge in listOf("sync", "close", "rename", "directory")) {
             val child = File(dir, "fault-$edge")
             check(child.mkdir())

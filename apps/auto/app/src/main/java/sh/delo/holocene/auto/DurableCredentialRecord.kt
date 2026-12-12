@@ -7,6 +7,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
+internal class NativeDurabilityUnavailable : Exception("Native durability unavailable")
+
 /** Fault seam wraps the actual file operations, not a fake store that only fails before write. */
 internal open class DurableFileOps {
     open fun open(file: File) = FileOutputStream(file)
@@ -16,6 +18,7 @@ internal open class DurableFileOps {
     open fun rename(from: File, to: File) {
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
+    open fun syncExisting(file: File) { FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { it.force(true) } }
     open fun syncDirectory(directory: File) {
         FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
     }
@@ -31,6 +34,12 @@ internal open class DurableCredentialRecord(private val file: File, private val 
     internal fun presenceRecord(): CredentialRecord = DurableCredentialRecord(File(file.path + ".seen"), io)
     override fun read(): ByteArray? {
         if (!file.exists()) return null
+        // A prior rename may have reached cache while its directory fsync failed. Re-acknowledge
+        // both the current inode and its directory before any caller can consume these bytes.
+        try {
+            io.syncExisting(file)
+            io.syncDirectory(file.parentFile!!)
+        } catch (_: Exception) { throw NativeDurabilityUnavailable() }
         return file.inputStream().use { stream ->
             val out = java.io.ByteArrayOutputStream()
             val chunk = ByteArray(1024)

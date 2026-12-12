@@ -1,3 +1,51 @@
+# HOLOC-107 repair R2 — supervised review checkpoint
+
+2026-12-12. Hermes performed this bounded repair directly in the same worktree after the
+same Codex session `01a26af5-aebd-74f0-9d5a-670550f9c5e9` failed twice with terminal
+exit 1 / `turn.failed: Quota exceeded` during pre-sampling compaction. This is **not** a
+successful Codex repair. The private quality/spec re-reviews of `8bd9e739fbb0f48db8354b0fb3c26c3cbe7dec83`
+returned it; independent review of this new checkpoint is still required.
+
+- Every durable record read now confirms the existing inode and its directory with successful
+  fsync before consuming bytes; a failed final journal rename/dirsync cannot be interpreted as
+  committed merely because cache is readable. Confirmation failure denies credential admission and
+  controller completion. Reset propagates this specific durability failure instead of treating an
+  unconfirmed valid payload as corrupt and deleting it. JVM and Android fault tests cover both
+  sides of final ENROLLED rename/directory sync, fresh stores/controllers, failed recovery file
+  and directory sync, successful recovery, and refusal to reset a valid unconfirmed payload.
+- **Native final gates:** synthetic-sideload unit run exit 0; no-injection unit/lint/debug app
+  and test APK run exit 0, 78 tasks (21 executed). Final no-injection JUnit XML: **297 tests,
+  0 failures/errors/skips**; lint: 20 warnings, 0 errors. The synthetic run executed the same
+  297-test suite successfully; its XML was overwritten by the subsequent no-injection run.
+  API/web gates were not rerun; parent holds earlier results.
+- **Android:** isolated owned AOSP API-36 emulator, private adb and private network namespace,
+  debug app/test APKs only. Persist PASS 7 checks (PID 1859), force-stop, reopen PASS 72 checks
+  (PID 1969); instrumentation code -1 each and rig exit 0. Fresh stores exercise AndroidKeyStore
+  and actual Android filesystem wrappers with injected before/after faults. Owned emulator and
+  private ports were stopped. This is not physical power loss, hardware/StrongBox, Play, Honda,
+  biometric invalidation, live credential or deployed-ingress evidence. The emulator itself logged
+  a crash-database location under `/tmp/android-delorenj` despite the supplied scratch TMPDIR;
+  no deliberate fixture or probe was written there.
+- **HOLOC-105 immutable integration:** `origin/holoc-105-enrollment` was verified at
+  `baee525ddb23c73b0bb0312098ee4f3078e4e957`. Extracted committed store/proof/fence blobs to
+  scratch, not its dirty worktree. Real native controller + real loopback transport + actual store
+  with synthetic issuer/registry and operator-only fixture completed lost redemption response,
+  restart, operator recover after TTL, `recovered` status, reset, restart and new enrollment;
+  exit 0, 2 begins / 2 redeems / 1 revoke. Synthetic cipher and in-memory server DB do not
+  establish the server owner's fence/registry/vault production acceptance. The older pinned
+  `9830792...` still masks recovered after TTL; branch landing/deployment remains an external gate.
+  Separate compiled-native JCE to immutable 105 proof verification exit 0; cross-purpose replay
+  rejected. An initial joined fixture failed after advancing only server time, then passed after
+  advancing the synthetic client clock too; an initial proof run failed on Java 21/17 class-version
+  mismatch, then passed with `javac --release 17`.
+- Scratch receipts: `$TMPDIR/holoc107-r2-rig/{rig.sh,persist.log,reopen.log,exit,app.apk,test.apk,JoinedRecovery.java,joined-server.mts}`;
+  app/test APK SHA-256 respectively `590f49d9ed141f2109f29461c398227dfe44ae96bd42998aa239aa03f282dd1c`
+  and `c8000ac61329f54130a47b42083ed6b180e9f6a57a91b041309a9ec3efe8f84e`.
+  Frozen reviewer reports/probes are untouched. No main landing, release, live enrollment, vault,
+  credential, server/web source, board, deployment or service change was made.
+
+---
+
 # HOLOC-107 repair R1 — supervised review candidate
 
 ## Status and authority

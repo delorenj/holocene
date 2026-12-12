@@ -262,7 +262,9 @@ internal class EncryptedCredentialStore(
         try {
             val row = load() ?: Custody()
             if (row.stage in setOf(CustodyStage.UNCERTAIN, CustodyStage.RECOVERY)) return@change false
-            if (try { readLocked(ignorePoison = true) is EnrolledCredential.Available } catch (_: Exception) { false }) return@change false
+            if (try { readLocked(ignorePoison = true) is EnrolledCredential.Available }
+                catch (e: NativeDurabilityUnavailable) { throw e }
+                catch (_: Exception) { false }) return@change false
             val history = (row.prior + if (row.stage == CustodyStage.ENROLLED) listOf(row.requestId) else emptyList()).distinct()
             check(history.size <= 16)
             publish(row.next(CustodyStage.RESETTING, prior = history))
