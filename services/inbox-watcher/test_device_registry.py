@@ -1,0 +1,165 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+import importlib.util
+import urllib.request
+import urllib.error
+
+import device_registry as registry
+import pad_digest
+
+A = 'fixture-a-' + 'a' * 40
+B = 'fixture-b-' + 'b' * 40
+UP = 'fixture-up-' + 'u' * 40
+RA = 'op://DeLoSecrets/aaaaaaaaaaaaaaaaaaaaaaaaaa/credential'
+RB = 'op://DeLoSecrets/bbbbbbbbbbbbbbbbbbbbbbbbbb/credential'
+RU = 'op://DeLoSecrets/uuuuuuuuuuuuuuuuuuuuuuuuuu/credential'
+
+
+class SourceFixture:
+    def __init__(self, root):
+        self.values = {RA: A, RB: B, RU: UP}
+        self.registry = root / 'devices.json'
+        registry.put_device(self.registry, 'install-a', RA)
+        registry.put_device(self.registry, 'install-b', RB)
+
+    def read(self, ref):
+        return self.values[ref]
+
+
+class RegistryTests(unittest.TestCase):
+    def test_durable_reference_only_revocation_and_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp))
+            self.assertEqual(registry.authorize(f.registry, A, f.read), 'install-a')
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+            self.assertNotIn(A, f.registry.read_text())
+            self.assertNotIn(B, f.registry.read_text())
+            self.assertIsNone(registry.authorize(f.registry, 'unknown-' + 'x' * 40, f.read))
+            f.values[RB] = A
+            self.assertIsNone(registry.authorize(f.registry, A, f.read))
+            f.values[RB] = B
+            registry.revoke_device(f.registry, 'install-a')
+            self.assertIsNone(registry.authorize(f.registry, A, f.read))
+            self.assertEqual(registry.authorize(f.registry, B, f.read), 'install-b')
+            del f.values[RA]
+            self.assertIsNone(registry.authorize(f.registry, B, f.read))
+            f.registry.unlink()
+            self.assertIsNone(registry.authorize(f.registry, B, f.read))
+
+    def test_race_and_invalid_registry_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp))
+            def racing(ref):
+                registry.revoke_device(f.registry, 'install-a')
+                return f.read(ref)
+            self.assertIsNone(registry.authorize(f.registry, A, racing))
+            for invalid in ('{}', '{"version":1,"version":1,"devices":{}}',
+                            '{"version":1,"devices":{"a":{"status":"enrolled","credential_ref":"plaintext"}}}'):
+                f.registry.write_text(invalid)
+                self.assertIsNone(registry.authorize(f.registry, B, f.read))
+
+    def test_actual_router_sole_openbao_fixture_and_failure(self):
+        class Bao(BaseHTTPRequestHandler):
+            def do_GET(self):
+                item = self.path.rsplit('/', 1)[-1]
+                secret = {'a' * 26: A, 'b' * 26: B}.get(item)
+                if secret is None:
+                    self.send_response(404); self.end_headers(); return
+                body = json.dumps({'data': {'data': {'origin': 'native', 'item': {'id': item, 'fields': [{'id': 'credential', 'label': 'credential', 'value': secret}]}}, 'metadata': {'version': 1}}}).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+            def log_message(self, format, *args): pass
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); srv = ThreadingHTTPServer(('127.0.0.1', 0), Bao)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            token = root / 'token'; token.write_text('synthetic')
+            cfg = root / 'router.json'; cfg.write_text(json.dumps({'mode': 'primary', 'bao_addr': f'http://127.0.0.1:{srv.server_port}', 'token_file': str(token)}))
+            with patch.dict(os.environ, {'OP_ROUTER_CONFIG': str(cfg), 'XDG_STATE_HOME': str(root / 'state')}):
+                try:
+                    self.assertEqual(registry.read_reference(RA), A)
+                    with self.assertRaises(Exception): registry.read_reference(RU)
+                finally:
+                    srv.shutdown(); srv.server_close()
+                with self.assertRaises(Exception): registry.read_reference(RA)
+
+    def test_revocation_during_source_or_render_never_releases_digest_or_audio(self):
+        class Desk:
+            def voice_choice(self, *args, **kwargs): return {'effective_voice': 'fixture', 'source': 'profile'}
+        with tempfile.TemporaryDirectory() as tmp:
+            f = SourceFixture(Path(tmp))
+            now = datetime.now(timezone.utc).isoformat()
+            source = dict(agentId='alpha-pm', sourceSessionId='session-1', sourceThreadId='thread-1', sourceEventIds=['event-1'], sourceAt=now, generatedAt=now, asOf=now, status='available', text='Fixture.')
+            consumer = pad_digest.Consumer({}, Desk(), lambda *args: b'audio', fetch=lambda *args: source, route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU, reference_reader=f.read)
+            path = '/v1/pad-digest?agentId=alpha-pm'; auth = 'Bearer ' + A
+            digest_id = consumer.read(path, auth)[1]['digestId']
+            summary = '/v1/pad-summary?agentId=alpha-pm&sourceSessionId=session-1&digestId=' + digest_id
+            def render(*args):
+                registry.revoke_device(f.registry, 'install-a')
+                return b'audio'
+            consumer.render = render
+            self.assertEqual(consumer.read(summary, auth), (401, {'error': 'unauthorized'}))
+            self.assertEqual(consumer.read(path, 'Bearer ' + B)[0], 200)
+
+    def test_real_jev_delegation_and_revocation(self):
+        source = Path.home() / '.agents/tools/jev-clairic/bin/jev_session_digest.py'
+        spec = importlib.util.spec_from_file_location('jev_fixture_104', source)
+        assert spec is not None and spec.loader is not None
+        jev = importlib.util.module_from_spec(spec); spec.loader.exec_module(jev)
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); f = SourceFixture(root)
+            roster, state = root / 'roster.yaml', root / jev.STATE_NAME
+            roster.write_text('agents:\n  alpha-pm:\n    type: hermes\n    profile_name: alpha-pm\n')
+            done = dict(id='source-1', type=jev.COMPLETED, time=now.isoformat(), producer='hermes-agent:alpha-pm', correlationid='session-1', data={'thread_id': 'thread-1', 'reply_text': 'Not exported.'})
+            ann = dict(id='annotation-1', type=jev.ANNOTATED, time=now.isoformat(), producer='turn-enricher', correlationid='session-1', data={'thread_id': 'thread-1', 'target_event_id': 'source-1', 'action': 'Checked fixture', 'artifacts': [], 'blocker': 'none'})
+            jev.project([ann], [done], state, roster, now)
+            srv = jev.serve(state, roster, {'legacy': UP}, port=0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            class Desk:
+                def voice_choice(self, *a, **k): return {'effective_voice': 'fixture', 'source': 'profile'}
+            try:
+                consumer = pad_digest.Consumer({'legacy': UP}, Desk(), lambda *a: b'audio', jev_url=f'http://127.0.0.1:{srv.server_port}', route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU, reference_reader=f.read)
+                path = '/v1/pad-digest?agentId=alpha-pm'
+                auth = lambda secret: 'Bearer ' + secret
+                for token in (A, B): self.assertEqual(consumer.read(path, auth(token))[0], 200)
+                self.assertEqual(consumer.read(path, auth(UP))[0], 401)
+                body = consumer.read(path, auth(A))[1]
+                summary = '/v1/pad-summary?agentId=alpha-pm&sourceSessionId=session-1&digestId=' + body['digestId']
+                self.assertEqual(consumer.read(summary, auth(A))[0], 200)
+                relay = pad_digest.server(consumer, 0)
+                threading.Thread(target=relay.serve_forever, daemon=True).start()
+                try:
+                    url = f'http://127.0.0.1:{relay.server_port}' + path
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': auth(B)})) as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertNotIn(B, response.read().decode())
+                    registry.revoke_device(f.registry, 'install-a')
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': auth(A)}))
+                    self.assertEqual(denied.exception.code, 401)
+                    payload = denied.exception.read().decode()
+                    self.assertNotIn(A, payload); self.assertNotIn(RA, payload)
+                    denied.exception.close()
+                finally:
+                    relay.shutdown(); relay.server_close()
+                self.assertEqual(consumer.read(path, auth(A))[0], 401)
+                self.assertEqual(consumer.read(summary, auth(A))[0], 401)
+                self.assertEqual(consumer.read(path, auth(B))[0], 200)
+                del f.values[RB]
+                self.assertEqual(consumer.read(path, auth(B))[0], 401)
+                f.values[RB] = B
+                del f.values[RU]
+                self.assertEqual(consumer.read(path, auth(B))[0], 503)
+                consumer.upstream_ref = None
+                self.assertEqual(consumer.read(path, auth(B))[0], 503)
+            finally:
+                srv.shutdown(); srv.server_close()
+
+
+if __name__ == '__main__': unittest.main()

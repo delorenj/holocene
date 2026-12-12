@@ -1,5 +1,5 @@
-"""Private Jev consumer. No memo, bus, bucket, model or scheduler. Device credentials come from the environment
-(device_credentials.py, HOLOC-73); nothing here mints or stores one."""
+"""Private Jev consumer. No memo, bus, bucket, model or scheduler. Legacy credentials come from
+`device_credentials`; opt-in registry mode uses `device_registry` and explicit upstream delegation."""
 from __future__ import annotations
 
 import base64
@@ -119,17 +119,36 @@ def project(raw, agent, session=None, now=None):
 
 
 class Consumer:
-    def __init__(self, devices, desk, render: Callable[[str, Path, str], bytes], jev_url="http://127.0.0.1:8768", fetch=read_json, clock=time.time, route=None):
+    def __init__(self, devices, desk, render: Callable[[str, Path, str], bytes], jev_url="http://127.0.0.1:8768", fetch=read_json, clock=time.time, route=None, registry_path=None, upstream_ref=None, reference_reader=None):
         u = urllib.parse.urlsplit(jev_url)
         if u.scheme != "http" or u.hostname != "127.0.0.1" or u.path not in ("", "/") or u.query or u.fragment or u.username:
             raise ValueError("Jev must be loopback")
         self.devices = {k: v for k, v in devices.items() if isinstance(v, str) and len(v) >= 32}
         self.desk, self.render, self.jev_url, self.fetch, self.clock = desk, render, jev_url.rstrip("/"), fetch, clock
         self.route = route
+        self.registry_path, self.upstream_ref = registry_path, upstream_ref
+        from device_registry import read_reference
+        self.reference_reader = reference_reader or read_reference
         self.slots = threading.BoundedSemaphore(2)
 
     def authorized(self, header):
-        return isinstance(header, str) and any(hmac.compare_digest(header.encode("utf-8"), f"Bearer {v}".encode("utf-8")) for v in self.devices.values())
+        if not isinstance(header, str):
+            return False
+        if self.registry_path is not None:
+            from device_registry import authorize
+            return len(header) <= 4096 and header.startswith("Bearer ") and bool(authorize(self.registry_path, header[7:], self.reference_reader))
+        return any(hmac.compare_digest(header.encode("utf-8"), f"Bearer {v}".encode("utf-8")) for v in self.devices.values())
+
+    def upstream_bearer(self, header):
+        if self.registry_path is None:
+            return header[7:]
+        from device_registry import REF, valid_secret
+        if not isinstance(self.upstream_ref, str) or not REF.fullmatch(self.upstream_ref):
+            raise ValueError("upstream unavailable")
+        value = self.reference_reader(self.upstream_ref)
+        if not valid_secret(value):
+            raise ValueError("upstream unavailable")
+        return value
 
     def read(self, path, header):
         if not self.authorized(header):
@@ -150,7 +169,10 @@ class Consumer:
             return 503, {"error": "unavailable"}
         try:
             query = urllib.parse.urlencode({"agentId": agent, **({"sourceSessionId": session} if session else {})})
-            digest = project(self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", header[7:]), agent, session, self.clock())
+            upstream = self.upstream_bearer(header)
+            digest = project(self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", upstream), agent, session, self.clock())
+            if not self.authorized(header):
+                return 401, {"error": "unauthorized"}
             if not summary:
                 return 200, digest
             if digest.get("status") != "available" or digest.get("digestId") != version:
@@ -166,7 +188,9 @@ class Consumer:
                 if not audio or len(audio) > MAX_AUDIO:
                     raise ValueError("audio")
             # Render latency must not turn a once-fresh digest into eligible speech.
-            refreshed = self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", header[7:])
+            if not self.authorized(header):
+                return 401, {"error": "unauthorized"}
+            refreshed = self.fetch(f"{self.jev_url}/v1/agent-session-digest?{query}", self.upstream_bearer(header))
             if project(refreshed, agent, session, self.clock()).get("digestId") != version:
                 return 409, {"error": "digest_changed"}
             after = self.desk.voice_choice(agent, os.environ.get("MEMO_VOX_VOICE", "rick"), check_catalog=True)
@@ -176,6 +200,8 @@ class Consumer:
             final = project(refreshed, agent, session, self.clock())
             if final.get("digestId") != version or self.clock() * 1000 >= final["expiresAt"]:
                 return 409, {"error": "digest_changed"}
+            if not self.authorized(header):
+                return 401, {"error": "unauthorized"}
             return 200, {"agentId": agent, "sourceSessionId": session, "digestId": version, "status": "available",
                          "expiresAt": final["expiresAt"], "voice": voice, "voiceSource": choice["source"], "ext": "ogg", "audio": encoded}
         except Exception:
@@ -220,8 +246,9 @@ def main():
     from converse import Desk
     from device_credentials import load_devices
     from inbox_watcher import synthesize, TtsGate
-    devices = load_devices()
-    if not devices:
+    registry_path = os.environ.get("HOLOCENE_DEVICE_REGISTRY") if "HOLOCENE_DEVICE_REGISTRY" in os.environ else None
+    devices = load_devices() if registry_path is None else {}
+    if registry_path is None and not devices:
         raise SystemExit("private digest reads disabled: no devices")
     desk = Desk(Path(os.environ.get("MEMO_STATE_DIR", str(Path.home() / ".local/state/holocene-auto"))))
     def render(text, tmp, voice):
@@ -229,7 +256,8 @@ def main():
         return path.read_bytes()
     # Loopback unless the unit names one interface: Traefik runs in Docker and reaches this process
     # through the docker0 gateway (host.docker.internal), the form-intake/target-watch pattern.
-    server(Consumer(devices, desk, render), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769")),
+    server(Consumer(devices, desk, render, registry_path=registry_path,
+                    upstream_ref=os.environ.get("HOLOCENE_JEV_UPSTREAM_REF")), int(os.environ.get("HOLOCENE_PAD_DIGEST_PORT", "8769")),
            os.environ.get("HOLOCENE_PAD_DIGEST_BIND", "127.0.0.1")).serve_forever()
 
 

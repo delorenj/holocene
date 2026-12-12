@@ -12,7 +12,9 @@ unrouted paths and methods get 404, and the device bearer gets 200 with `cache-c
 
 
 This is Holocene's consumer of Wingman's `docs/session-focus.md`, not a new action
-producer. No events, dispatch, terminal access, duty starts, schedules or new
+producer. For opt-in enrolled installation authentication and the distinct Jev
+delegation trust boundary, see `services/inbox-watcher/HOLOC-104-device-registry.md`.
+No events, dispatch, terminal access, duty starts, schedules or new
 credentials are added. The code remains fail-closed with no device configuration.
 
 ## Verified existing credential interfaces
