@@ -1,40 +1,37 @@
-# HOLOC-106 source delivery checkpoint — not accepted
+# HOLOC-106 source checkpoint — independent review required, not accepted
 
-- Base `29e8e554c14a2a529747346262a9c2441e81965f`; initial candidate `4dda3d059b5d2f3a281425c9c4cf6db5ebe68b7f`; reviewed-finding repair source `1be3893743412767ad2742745044649fb26e1f92`. This document is committed after the repair; review the containing branch HEAD as the exact candidate. Branch `origin/holoc-106-enrollment-web`. Do not merge, deploy, enable enrollment or accept without independent re-review and the prerequisites below.
-- Owned paths: `apps/web/app/auto/enroll/{page.tsx,enrollment-app.tsx,enroll.css,approval.ts,approval.test.ts,render.test.tsx}`, `apps/web/app/hub/navigation-model.ts`, `apps/web/next.config.mjs`, `apps/web/package.json`, and this checkpoint.
-- HOLOC-105 contract inspected at `9830792d76b0344c295615e26c4d9287c62f7334`: browser posts eight-digit code to `/api/auto-enrollment/approve` with Google ID token, exact operator Origin and JSON; only `{status:"approved"}` is success. Native redemption is separate. No browser device credential is requested or stored.
+- Candidate is this branch HEAD (`origin/holoc-106-enrollment-web`); inspect `git rev-parse HEAD` for its exact SHA. Integrated `origin/main` at `29d6b0f` (HOLOC-105 accepted and deployed, **enrollment disabled**) with merge `0a71c3b97948f408b1bbd29f4e90644edefe881e`. The resulting Next config has exactly one `/api/auto-enrollment/:path*` rewrite. No backend implementation was copied.
+- **Do not merge, deploy, enable enrollment, or accept** until independent review of exact candidate and the prerequisites below are satisfied. This work is source-only; no live enrollment, credential, permission, OAuth or activation change was made.
+- Owned files: `apps/web/app/auto/enroll/{page.tsx,enrollment-app.tsx,enroll.css,approval.ts,approval.test.ts,render.test.tsx}`, `apps/web/app/hub/navigation-model.ts`, `apps/web/next.config.mjs`, `apps/web/package.json`, this checkpoint.
 
-## Independent review and repair
+## Acceptance evidence and limits
 
-- Independent review of `4dda3d0` (`runtime/holoc-106-independent-review.md` in main checkout) found P1 missing production web audience, P2 unbounded response/body, P2 enrollment tests absent from standard CI. It also warned 403 can reflect origin/config, and 105 has the same Next rewrite.
-- Repair sets a 15-second deadline covering fetch and JSON body, aborts network, does not retry, and reports ambiguous result as unconfirmed with instructions to check installation before obtaining a new code. A synthetic disposable loopback server sends headers and partial JSON then stalls: test verifies abort, unconfirmed result and exactly one request. A separate synthetic sender ignores abort and stalls before headers to exercise the deadline. No live enrollment was touched.
-- Normal `pnpm --filter @holocene/web test` now includes enrollment tests. The 403 message tells operator both wrong-account and configuration possibilities without claiming which.
+1. **Phone entry:** source renders an accessible labeled numeric eight-digit code input and separate GIS operator confirmation. Static React rendering passed. A real phone/browser flow has not been verified; the isolated workspace MCP is not exposed in this worker. Parent is arranging browser inspection.
+2. **Valid approval:** the real web `approveCode` function sends over loopback HTTP to the actual merged HOLOC-105 Fastify routes and SQLite `:memory:` store, using a locally signed synthetic RSA JWT and injected synthetic public keys. Actual backend verifier, exact origin and store are exercised: response exactly `{status:"approved"}` and web returns `approved`. No actual Google account, production ingress, native installation, or live enrollment is involved. Fixture issuer/registry throw if invoked.
+3. **Authentication:** same loopback integration denies missing bearer, malformed token, wrong operator, expired token and wrong origin; the same pending code can subsequently be approved by the synthetic operator. Real Google/edge/Next authentication join remains unproven.
+4. **Failure/retry:** actual backend join returns invalid for unknown, reused and expired codes; web tests cover malformed input, 400/409/401/403/429/503/redirect and malformed or unexpected success bodies. A partial JSON HTTP body stall aborts and returns unconfirmed after one request; a never-returning sender verifies the header deadline. Both fetch and body are inside the 15-second deadline. Ambiguous write outcomes are never automatically retried; UI asks operator to check installation before getting a new code. Actual phone error-state interaction remains unverified.
+5. **Driving path:** web adds no parked-only restriction or car interaction. Actual `PadMode.DRIVING`/Honda simulator end-to-end proof and native voice/code path belong to HOLOC-107/108 and are not claimed here.
+6. **Credential privacy:** approval sends only code plus transient operator ID token; backend synthetic response contains only approved status; browser never calls redeem. Source does not store installation credentials. Actual browser network, storage and log inspection remains required before acceptance; synthetic tests do not prove it.
 
-## Actual checks
+## Checks
 
-On repair source `1be3893`: `pnpm --filter @holocene/web test:enrollment` 5 passed; `heavy pnpm --filter @holocene/web test` 305 passed including enrollment; `pnpm --filter @holocene/api typecheck` and `pnpm --filter @holocene/web typecheck` passed; `git diff --check` passed. pnpm emitted existing `NPM_TOKEN` interpolation warnings. Prior initial candidate built successfully and isolated Next route returned HTTP 200, but this repair has not had a new build or live deployment.
+After integrating 105, API and web `typecheck` passed, focused `test:enrollment` passed 6/6, and `heavy pnpm --filter @holocene/web test` passed 306/306 with no cancellations; the new actual-route integration runs in both test paths. `heavy pnpm --filter @holocene/web build` passed and includes dynamic `/auto/enroll`. `git diff --check` passed. pnpm reported existing `NPM_TOKEN` interpolation warnings, and Node warned SQLite is experimental. An intermediate attempt to typecheck direct cross-package test imports failed; the test now loads the owner modules at runtime without importing their types into the Next compiler, and the subsequent checks passed. Build outputs and incremental caches are generated/ignored, not committed.
 
-Phone-browser verification remains open. `liam` and `liam-cli` are absent from PATH and `pnpm exec liam` returned command not found. The available `/home/delorenj/code/liam/server/dist/cli.js --help` only listed server/bridge/setup, no browser-driving commands; it exited 1. No host desktop was used. Previous agent-workspace MCP was unavailable. No real Google/backend integration has been run; all HTTP fixtures are synthetic.
+## Runtime blockers and executable next steps
 
-## Acceptance and owners
+Previous independent review of `4dda3d0` identified missing production web audience, unbounded body/headers, and enrollment tests absent from standard CI. The latter two are repaired; the runtime configuration join is not verified. Do not assume that Traefik's forwarded identity is a Google ID token or weaken either authentication layer.
 
-1. Phone entry: source exists, phone/GIS browser proof missing; web implementation owner must complete isolated browser QA.
-2. Actual approval: blocked on HOLOC-105 owner completing/reviewing/deploying protocol and ingress; successful synthetic responses are not live integration.
-3. Auth: source uses separate Google Identity Services ID token because Traefik session supplies only verified forwarded user, not ID token. End-to-end anonymous/wrong-account/expired-session denial not proven.
-4. Invalid/expired/used and ambiguous: response mapping and bounded stalled-body tests pass; browser and actual backend joins remain unproven.
-5. No parked-only: no web car-mode gate added; native driving proof belongs to HOLOC-107/108.
-6. Credential privacy: approve-only source and no application credential storage; end-to-end browser/network/log proof pending.
-
-**P1 handoff to Holocene platform/runtime and Google OAuth configuration owners:** web `HOLOCENE_AUTO_GOOGLE_AUDIENCE` must be present at runtime as the same non-secret OAuth client ID that HOLOC-105 verifies as its audience; authorize `https://holocene.delo.sh` as a Google Identity Services JavaScript origin for that client, and configure HOLOC-105 `HOLOCENE_AUTO_OPERATOR_ORIGIN` to exactly `https://holocene.delo.sh`, with its explicit operator allowlist. Verify actual environment and configuration under their authority, GIS account selection and token forwarding across edge/Next/API, origin denial, expiration and wrong operator in authorized real-browser integration. Do not weaken edge auth, trust forwarded identity as a substitute for HOLOC-105 auth, provision credentials, alter permissions or activate the blocked backend as part of this checkpoint. No live OAuth/config change was made.
-
-**Next:** prerequisites are independent spec/security-quality review of exact branch HEAD, isolated phone/browser fixture evidence, and accepted HOLOC-105/ingress and owner-authorized runtime/OAuth configuration. Resume:
+1. Reviewer: check exact branch HEAD and latest `origin/main`; independently review protocol/error handling, the single rewrite, transient token/credential boundaries and timeout/no-retry behavior. Re-review any subsequent changes.
+2. Runtime/OAuth owners: verify, under their authority, `HOLOCENE_AUTO_GOOGLE_AUDIENCE` in the **actual web container** matches the API's verifier audience; verify GIS authorized JavaScript origin includes `https://holocene.delo.sh`, and API `HOLOCENE_AUTO_OPERATOR_ORIGIN` is exactly that origin with the intended explicit operator allowlist. Resolve any missing configuration separately; this candidate does not grant authority for credential, OAuth, permission or activation changes.
+3. Browser owner: use an isolated, synthetic fixture and phone-sized browser to exercise input, GIS callback, valid/invalid/expired/used/unconfirmed states and browser network/storage/log privacy. Verify actual Google sign-in, edge/Next/API forwarding, anonymous/wrong-account denial and production results only when separately authorized and prerequisites met; do not activate or enroll live now.
+4. Native owner: prove driving-mode experience with required Honda/Play-trusted evidence, not just absence of a web gate.
 
 ```sh
 cd /home/delorenj/code/33GOD/holocene/.worktrees/holoc-106-enrollment-web
-git status --short --branch
-git show --stat HEAD
+git status --short --branch && git rev-parse HEAD
+pnpm --filter @holocene/api typecheck
+pnpm --filter @holocene/web typecheck
 pnpm --filter @holocene/web test:enrollment
-pnpm --filter @holocene/api typecheck && pnpm --filter @holocene/web typecheck
+heavy pnpm --filter @holocene/web test
+heavy pnpm --filter @holocene/web build
 ```
-
-After fixes, repeat independent review against new exact SHA; merge the duplicate 105 rewrite once only when integration is authorized. No approval or acceptance is implied by this checkpoint.
