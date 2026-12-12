@@ -71,6 +71,8 @@ class MainActivity : Activity() {
     private val microphoneReadiness = MicrophoneReadiness()
     private var microphoneOfferId: String? = null
     private var microphoneOfferGeneration = 0
+    private var microphoneRecoveryScheduled = false
+    private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
     private val spokenActions = SpokenActions()
     private var learnHold = false
@@ -378,11 +380,18 @@ class MainActivity : Activity() {
             return
         }
         if ((d.action == "mic" && d.mic == "idle") ||
-            (d.action == "end" && !d.id.startsWith("microphone-offer:"))) {
-            // Decisions occur inside the arbiter's pump. Recheck after it completes, never preempting its next item.
-            main.post {
-                if (resumed && voice.arbiter.mic == SpeechArbiter.Mic.IDLE && voice.arbiter.current == null &&
-                    voice.arbiter.queued.isEmpty()) refreshMicrophoneReadiness()
+            (d.action in setOf("end", "halt", "drop") && !d.id.startsWith("microphone-offer:"))) {
+            // Coalesce a mutation's terminal decisions. The post observes the final queue, never interrupts its next
+            // item; a subsequent offer failure or lifecycle/input invalidation invalidates the whole pending recovery.
+            microphoneRecoveryGeneration = microphoneOfferGeneration
+            if (!microphoneRecoveryScheduled) {
+                microphoneRecoveryScheduled = true
+                main.post {
+                    microphoneRecoveryScheduled = false
+                    if (microphoneRecoveryGeneration == microphoneOfferGeneration && resumed &&
+                        voice.arbiter.mic == SpeechArbiter.Mic.IDLE && voice.arbiter.current == null &&
+                        voice.arbiter.queued.isEmpty()) refreshMicrophoneReadiness()
+                }
             }
         }
     }

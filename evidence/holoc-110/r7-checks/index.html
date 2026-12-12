@@ -1,0 +1,4 @@
+<!doctype html><html><head><title>HOLOC-110 R7 synthetic focus fixture</title></head><body><h1>Silent reply and focus contender; no agent send</h1><audio id="contender" src="/silence.wav"></audio><script>
+window.__hnHost=()=>{};window.__hnControl=()=>{};
+setTimeout(async()=>{const blob=await (await fetch('/silence.wav')).blob();const reader=new FileReader();reader.onload=()=>{HoloceneNative.playReply('r7-silent-reply',reader.result.split(',')[1],'wav');setTimeout(()=>HoloceneNative.speakUi('Synthetic guidance. This deliberately long guidance is present while another silent audio source requests focus. It should be interrupted before it finishes.'),28000);setTimeout(()=>document.querySelector('#contender').play().catch(()=>{}),53000)};reader.readAsDataURL(blob)},6000);
+</script></body></html>

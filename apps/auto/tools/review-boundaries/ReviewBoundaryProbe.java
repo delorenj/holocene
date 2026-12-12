@@ -751,7 +751,7 @@ public class ReviewBoundaryProbe {
     System.out.println("PASS compiled Activity/arbiter busy and expired offer recover after idle, delivery and Cancel do not repeat");
   }
   static void queuedHandlerRecovery()throws Exception {
-    for(String scenario:List.of("deliver", "restricted", "paused", "granted", "failure")) {
+    for(String scenario:List.of("deliver", "restricted", "paused", "granted", "failure", "focus", "cancel-audio", "failed-audio", "drop-queued", "mic-idle", "invalidate-post")) {
       SpeechHost v=voice(); AgentPadHost p=readyPad(v); MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
       android.os.Handler handler=(android.os.Handler)get(a,"main");handler.queued=true;
       v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
@@ -766,9 +766,22 @@ public class ReviewBoundaryProbe {
       if(scenario.equals("restricted"))put(a,"hostUx",HostUx.Companion.getUNKNOWN());
       if(scenario.equals("paused"))put(a,"resumed",false);
       if(scenario.equals("granted"))a.permission=0;
-      arb.finished("later-r6","");handler.drain();
-      if(!scenario.equals("deliver") && !scenario.equals("failure")){check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && a.requests==0,"stale context retried: "+scenario);continue;}
-      String id=(String)get(a,"microphoneOfferId");check(id!=null && arb.getCurrent()!=null && arb.getCurrent().getId().equals(id),"idle callback did not recover offer");
+      if(scenario.equals("focus")) arb.focusLost("later-r6","audio_focus_loss",false);
+      else if(scenario.equals("cancel-audio")) arb.cancel("later-r6","stopped");
+      else if(scenario.equals("failed-audio")) arb.finished("later-r6","error:focus_denied");
+      else if(scenario.equals("drop-queued")) {
+        arb.recordingStarted(); handler.drain();
+        arb.offer(new Utterance("waiting-drop",SpeechKind.CUE,List.of(new SpeechPart.Say("waiting"))));
+        arb.recordingEnded();handler.drain();
+        arb.cancel("waiting-drop","stopped");
+      } else if(scenario.equals("mic-idle")) {arb.recordingStarted();handler.drain();arb.recordingEnded();}
+      else arb.finished("later-r6","");
+      if(scenario.equals("invalidate-post"))invoke(a,"cancelMicrophoneOffer",new Class[]{});
+      handler.drain();
+      if(scenario.equals("restricted") || scenario.equals("paused") || scenario.equals("granted") || scenario.equals("invalidate-post")){check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && a.requests==0,"stale context retried: "+scenario);continue;}
+      String id=(String)get(a,"microphoneOfferId");check(id!=null,"idle callback did not queue recovery: "+scenario);
+      if(arb.getCurrent()==null){check(arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"recovery lost during halt drain");android.os.SystemClock.now+=1000;arb.tick();handler.drain();}
+      check(arb.getCurrent()!=null && arb.getCurrent().getId().equals(id),"idle callback did not recover offer: "+scenario);
       if(scenario.equals("failure")){arb.finished(id,"error:focus_denied");handler.drain();check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && handler.posted.isEmpty(),"failed offer retried itself");continue;}
       ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();arb.finished(id,"");handler.drain();
       check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"completed offer not active");

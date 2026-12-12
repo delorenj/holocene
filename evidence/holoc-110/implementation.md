@@ -1,5 +1,9 @@
 # HOLOC-110 implementation handoff — candidate, not acceptance
 
+## R7 terminal-edge recovery
+
+Coalesced, generation-bound idle recovery covers non-offer end, halt and drop and mic idle; no own-failure retry or added timer. Compiled Activity/arbiter plus registered callback and queued Handler tests include focus loss, cancel, failure, queued drop, recording release, context invalidation and dismissal. Fresh 17 named tests pass. A final-source Honda QA run observed ordinary recovery and confirmed built/installed APK hash, but the synthetic WebView contender did not cause focus loss; native focus-loss recovery remains unproven. Full logs and limits: https://s3.delo.sh/projects/holocene/2026-12-12/holoc-110-r7-recovery/README.md (seven files verified, receipt `dee3c192-91f1-4767-bcee-3c82d567f4f0`), and tracked `evidence/holoc-110/r7-checks/`. Lease released; independent review remains required.
+
 ## R6 queued-handler recovery
 
 Independent review found that an unrelated cue following an expired offer could consume the reply-end retry edge. Activity now posts an idle recheck after any non-offer speech completion as well as mic release; the posted check waits for an empty arbiter and does not itself cut anything. Owned-offer failure/completion is excluded so focus denial cannot self-retry. Compiled actual Activity/decision/queued Handler regression reproduces the full sequence and covers restricted, paused, granted, failed and Cancel states. Final-source Honda simulator independently exercised the exact reply/expired offer/following cue/recovered offer sequence. The installed APK's own SHA-256 matches the build. Detailed logs, test counts, provenance and limits: `evidence/holoc-110/r6-checks/`, also published and verified (8 files, receipt `f4719d69-c367-42b1-9fa9-1e1e26619705`) at https://s3.delo.sh/projects/holocene/2026-12-12/holoc-110-r6-recovery/README.md . Not physical Honda or genuine Play trust. Lease released.
