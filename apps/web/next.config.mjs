@@ -25,6 +25,10 @@ const nextConfig = {
         destination: `${apiInternalUrl}/api/events/:path*`
       },
       {
+        source: "/api/auto-enrollment/:path*",
+        destination: `${apiInternalUrl}/api/auto-enrollment/:path*`
+      },
+      {
         source: "/api/modules/:path*",
         destination: `${apiInternalUrl}/api/modules/:path*`
       },

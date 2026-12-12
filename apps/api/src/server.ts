@@ -38,6 +38,8 @@ import { registerMobileDeployHubRoutes } from "./mobile-deploy-hub.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
 import { registerHttpPolicy } from "./http-policy.js";
+import { enrollmentSafeRequestLog } from "./auto-enrollment-log.js";
+import { registerConfiguredAutoEnrollment } from "./auto-enrollment-config.js";
 import { registerInvocationControlRoutes } from "./invocation-control.js";
 import {
   getToolingStat,
@@ -57,7 +59,8 @@ import {
 const N8N_WEBHOOK_BASE_URL = (process.env.N8N_WEBHOOK_BASE_URL ?? "https://n8n.delo.sh").replace(/\/$/, "");
 const N8N_WEBHOOK_AUTH_HEADER = process.env.N8N_WEBHOOK_AUTH_HEADER ?? "";
 
-const app = Fastify({ logger: true });
+const app = Fastify({ logger: { serializers: { req: enrollmentSafeRequestLog } } });
+await registerConfiguredAutoEnrollment(app, process.env);
 const eventCollector = createEventCollector(app.log);
 await registerEventRoutes(app, eventCollector);
 registerHookHubRoutes(app, eventCollector);
