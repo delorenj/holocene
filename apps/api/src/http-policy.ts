@@ -14,10 +14,18 @@ export function isFocusRequest(req: FastifyRequest): boolean {
 export function noncanonicalFocusPath(req: FastifyRequest): boolean {
   return req.url.split("?")[0].includes("%");
 }
+export function isEnrollmentPath(url: string): boolean {
+  const prefix = url.split("?")[0].split("/").slice(0, 3).join("/");
+  try { return /^\/api\/auto-enrollment(?:[/?]|$)/iu.test(decodeURIComponent(prefix)); }
+  catch { return /^\/api\/auto-enrollment(?:[/?]|$)/iu.test(url); }
+}
+function isRestricted(req: FastifyRequest): boolean {
+  return isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url);
+}
 /** Shared by the production server and injected route tests, not a test-only CORS approximation. */
 export function registerHttpPolicy(app: FastifyInstance) {
   app.addHook("onRequest", async (req, reply) => {
-    if (isFocusRequest(req)) {
+    if (isRestricted(req)) {
       reply.header("Cache-Control", "no-store");
       // Reject encoded aliases before the global anonymous OPTIONS short circuit, in either hook order.
       if (noncanonicalFocusPath(req)) return reply.code(404).send({ error: "not_found" });
@@ -29,7 +37,7 @@ export function registerHttpPolicy(app: FastifyInstance) {
     if (req.method === "OPTIONS") return reply.status(204).send();
   });
   app.addHook("onSend", async (req, reply, payload) => {
-    if (isFocusRequest(req)) {
+    if (isRestricted(req)) {
       reply.header("Cache-Control", "no-store");
       for (const name of ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"])
         reply.removeHeader(name);
