@@ -1,11 +1,15 @@
 # HOLOC-105 source repair checkpoint — acceptance not claimed
 
+**Latest evidence:** see the final **Review-repair continuation** section below.
+The earlier checkpoint/results are retained as history; they are not the current
+status contract, capacity policy or review-repair verdict.
+
 ## Candidate, authority and scope
 
 - Date: 2026-12-12. Sole replacement implementation carrier; no additional agents.
 - Worktree: `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-105-enrollment`.
-- Branch: `holoc-105-enrollment`; unchanged HEAD
-  `b34d3f5b5d923dbdbf019388a64ae21a981cf4de` (integrated main).
+- Branch: `holoc-105-enrollment`; historical integrated-base HEAD
+  `b34d3f5b5d923dbdbf019388a64ae21a981cf4de` (not this review-repair candidate).
 - Earlier candidate parent: `2274e046eacb162b5be67b9d68d3ba9dbda5a753`.
 - The implementation carrier finished at this integrated base; this document describes
   the subsequent source diff and is preserved in its explicit-path review commit.
@@ -204,3 +208,239 @@ New behavioral tests coexist with them; they do not manufacture independent acce
 Decision basis: `belsky-doctrine` (the same enrollment/recovery path for every
 installation) and `it-behaves-like-it-looks` (actual router/owner usable-bearer proof,
 with no false deletion, remote-quiescence, deployment or acceptance claims).
+
+## Review-repair continuation
+
+### Authority, reviewed candidate and unchanged inputs
+
+Same sole carrier `01a26b35-29cb-7b72-bc3b-76827bf44ace`, 2026-12-12.
+Reviewed starting HEAD (parent of this review-repair source commit):
+`baee525ddb23c73b0bb0312098ee4f3078e4e957`, branch `holoc-105-enrollment`.
+This section describes the review-repair source, not an independent acceptance.
+No additional agents, main landing, native or other-worktree edits, deployment,
+live enrollment/vault/registry/credential/config/permission changes, client sends
+or Plane mutations. Parent owns native contract coordination and review.
+
+Read `runtime/holoc-105-spec-rereview.md`, `runtime/holoc-105-quality-rereview.md`
+and the review-brief addendum without changing them. Their initial RETURN findings
+remain genuine historical evidence:
+
+- Spec: real HTTP returned post-TTL `recovered` without proof and with a wrong key.
+- Quality: 2,048 abandoned beginnings under quota filled capacity in 69 simulated
+  minutes; the next begin got `503 capacity` until 24 hours after expiry.
+- Quality's initial selected run: **25 pass / 1 fail, exit 1**, targeted repeat
+  also failed, subsequent selected rerun **26 pass, exit 0**. Its child diagnostic
+  was unclassified and its historical root cause was not established. Those
+  failures are not erased or retroactively proved to have one particular cause.
+
+Final preservation audit: nine runtime reviews/probes remain byte-identical.
+`runtime/holoc-105-review-brief-addendum.md` was observed to gain coordination
+text during this run, without being edited by this carrier. Its starting SHA was
+`285b51144bd21b133407e4fe053cc51e40703fcdbb3f8ca53ebd4d2ccd46146b`;
+readback SHA is
+`23b663248698941cbcbacee95697c06189e7787ba8686a909846f4c6923d90bb`.
+The added text records coordination and normative-contract custody, consistent
+with the current prompt. It is preserved, not restored or staged. Consequently,
+the complete starting-checksum audit **exited 1** for this one concurrently
+changed addendum; do not claim all ten files unchanged or attribute its write to
+this carrier. The other nine runtime files and external parent probe match.
+The external parent probe `holoc105-capacity.mts` remains unchanged, SHA-256
+`fe7825fba653cb5baed24f59b26cb447321601ba663239b0d59d880693f45163`.
+It was run **before** changing the protocol/capacity behavior: exit 0, reproducing
+`fills:2048`, `simulated_minutes:69`, oldest `expired`, next `503 capacity`, then
+`200` only after the old 24-hour delay. Its old assertions and ID-only status call
+are no longer applicable after this repair; it was not rewritten or rerun as a
+new success oracle. Maintained behavioral tests provide the new oracle.
+
+### Exact status contract
+
+`POST /api/auto-enrollment/status`, JSON `{request_id, proof}`. `proof` is canonical
+unpadded base64url DER ECDSA SHA-256 using the stored per-request P-256 key. Exact
+ASCII bytes, LF separators, no final LF:
+
+```
+holocene-auto-enrollment-v1\nstatus\n<request_id>\n<current_stored_challenge>
+```
+
+Use the begin-returned challenge while `challenged`. Confirmation replaces it;
+thereafter use the confirm-returned challenge in all retained states. Approval,
+redemption, recovery, restart and status do not rotate that challenge. The read
+signature is intentionally replayable until the row is pruned. It is not proof
+of fresh key use for every poll, and a copied signature can be replayed; proof
+privacy/TLS remain necessary. Status does not mutate state or return a bearer.
+Missing, wrong-key, wrong-purpose, old-challenge and cross-request proofs fail with
+`400 invalid_request`; encoded route aliases are refused. Valid status proof has
+no TTL gate for retained effect rows. The real HTTP regression joins successful
+publication/lost socket response, TTL passage, authenticated recovery, SQLite
+reopen, repeated `200 recovered`, and exact owner revocation. Crypto tests cover
+both other purposes, request, challenge, key, canonical encoding and replay.
+Unknown/pruned status remains generic `404 not_found`, never revocation evidence.
+Native code was not edited; the parent owns compatibility delivery.
+
+### Capacity correction and preservation evidence
+
+Only live pre-effect `challenged`/`pending`/`approved` rows reserve the global 2,048
+pending slots. Every valid begin deletes expired pre-effect rows at `expires <= now`
+**only when no effect identity exists**. Cleanup/count/allocation/insert share one
+SQLite immediate transaction and serialize against approval/redemption. A partial
+expiry index supports pending queries. Effect rows, even inconsistent pre-effect
+states with an effect identity, never consume the cap and are never pruned here.
+
+All permanent effect identities, state, key/challenge, reference/progress/fence
+version and fence files are retained. Issuance atomically retires its speakable
+code to internal `retired-<id>`; constructor migration does the same for historical
+rows. This frees historical eight-digit codes without deleting identities or
+making a historical marker approvable. Candidate IDs are checked against both
+request and durable effect tables before insertion. No effect reference is reused.
+
+Maintained tests exercise:
+
+- Actual loopback Fastify HTTP: **2,050 abandoned beginnings** within the existing
+  30/minute quota over 69 simulated minutes; midpoint store close/reopen; another
+  begin at minute 69 succeeds rather than the old 503. Expired reservations are
+  gone promptly, and live reservation count remains at most 300 in this scenario.
+- Preserved metadata for **2,049 effect histories**: one actual router/owner-issued
+  installation plus 2,048 explicitly synthetic history rows, not 2,048 claimed
+  vault enrollments. Histories include issuing/issued progress, redeemed, failed,
+  recovering, recovered and inconsistent pre-effect-with-effect records. Keys,
+  challenges, effect records and the actual installation's lock file remain
+  unchanged; old eight-digit history codes are released. The actual delivered
+  bearer still authorizes after the load and post-TTL status still says redeemed.
+- True cap contention: a synthetic on-disk fixture has 2,047 live reservations and
+  three expired ones, then independent OS processes start actual Fastify begin
+  routes while approval and actual-owner redemption run. Live reservations never
+  exceed 2,048; accepted IDs are unique, expired pre-effects disappear, claimed
+  effect history survives and can subsequently be recovered/revoked.
+
+### Startup diagnosis and bounded repair
+
+There were two distinct diagnostic issues, neither hidden:
+
+1. The old launcher built its error classification **before** awaiting child exit.
+   Later stderr therefore could not update its already-selected `unclassified`
+   result. The replacement waits for exit and uses fixed structured phase/reason
+   IPC. Raw child stderr, error text, environment values and secrets are not
+   printed or retained by the launcher. Unknown failures remain unclassified.
+2. A first scratch stress invocation from the repo root exited 1 at its readiness
+   wait: child `--import tsx` depended on the caller's cwd and could not resolve
+   that package there. A clean root resolution check classified it as
+   `module_unavailable`. The launcher now resolves the absolute tsx loader from
+   its own module. This was a harness/bootstrap error, not evidence of SQLite
+   failure, and its failed log remains preserved.
+
+With startup-phase diagnostics, **30 synchronized rounds of four fresh OS
+processes** against the actual store reproduced **86 failed starts out of 120**,
+all classified `wal/sqlite_busy`, command exit 1 on Node 24.6.0. Only diagnostic
+phase separation had been added at that point; the busy handler was already set
+before WAL. This demonstrates a real fresh-open WAL negotiation race that the
+native busy timeout alone did not resolve in that experiment. It does **not**
+conclusively identify the earlier review's suppressed historical failure.
+
+The correction retries only the idempotent WAL pragma on classified SQLITE_BUSY,
+using a real-clock five-second retry budget and 10ms waits. SQLite's own native
+busy waits remain bounded as well; these are not hard realtime guarantees under
+filesystem/scheduler stalls. Other failures are not blindly retried. Startup
+failure closes the connection and exposes only fixed phase/reason classification.
+The request/expiry test clock cannot extend this startup retry budget.
+
+Dedicated post-fix stress, all exit 0 with no failed starts:
+
+| Node | Fresh-process width | Rounds | Starts |
+| --- | --- | --- | --- |
+| 24.6.0 | 4 | 30 | 120 |
+| 26.5.0 | 4 | 30 | 120 |
+| 24.6.0 | 2 | 10 | 20 |
+| 26.5.0 | 8 | 10 | 80 |
+
+That is **340 successful dedicated starts**, not a single passing rerun. The last
+2/8-width matrix includes the final pending index. The maintained suite additionally
+runs eight synchronized four-process rounds against fresh DBs, checks all outcomes
+and checks that classified diagnostics cannot include a supplied private marker.
+This regression passed in both final focused and full API runs.
+
+### Actual checks, exits and retained evidence
+
+Scratch/evidence root (not a published artifact):
+`/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc105-review-repair.ydPTMw`.
+All test/stress commands used `env -i` with only HOME, PATH and TMPDIR, with TMPDIR
+set to `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch`. Only controlled
+`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` were additionally passed to `heavy`.
+Fixture subprocesses further allowlist HOME/PATH/TMPDIR, and source adapters use
+HOME/PATH only. No inherited secret values or live config/token were used.
+
+Relevant invocations from this repo root (prefixes as above):
+
+```sh
+heavy pnpm -r --filter './packages/**' build
+pnpm --filter @holocene/api typecheck
+pnpm --filter @holocene/web typecheck
+heavy pnpm --filter @holocene/api exec node --import tsx --test \
+  src/auto-enrollment.test.ts src/auto-enrollment-proof.test.ts \
+  src/auto-enrollment-integration.test.ts src/session-focus.test.ts src/test-list.test.ts
+heavy pnpm --filter @holocene/api test
+# Dedicated stress script in the evidence root, not a frozen probe:
+heavy <absolute-node-24.6.0-or-26.5.0> \
+  --import ./apps/api/node_modules/tsx/dist/loader.mjs \
+  <evidence-root>/startup-stress.mts <width> <rounds> <output-json>
+git diff --check
+```
+
+| Check | Actual exit/result | Evidence file(s) |
+| --- | --- | --- |
+| Original frozen capacity probe before changes | 0; reproduced old capacity defect | `capacity-before.log` |
+| Initial root-cwd stress harness | 1; readiness timeout / bootstrap resolution issue | `startup-before-node24.log` |
+| Phase-classified pre-fix synchronized stress | 1; 86/120 WAL BUSY failures | `startup-before-node24-classified.log`, `startup-before-node24.json` |
+| Dedicated post-fix 4-width runs, both Node versions | 0 each; 120/120 each | `startup-after-24.6.0.*`, `startup-after-26.5.0.*` |
+| Final-source 2/8-width matrix | 0 each; 20/20 and 80/80 | `startup-final-24.6.0-width2.*`, `startup-final-26.5.0-width8.*` |
+| Workspace declaration builds, before checks | 0; all seven packages | `declarations.log` |
+| Initial API typecheck | 0 | `typecheck-api-first.log` |
+| Initial focused functional run | 0; 41 passed, none failed/skipped; 60.90 seconds | `focused-first.log` |
+| Final focused run under heavy | 0; **41 passed**, none failed/skipped/cancelled; 63.89 seconds | `focused-final.log` |
+| Final full API run under heavy | 0; **982 total, 980 passed, 2 existing HOLOC-81 skips**, no failures/cancellations; 115.82 seconds | `full-api-final.log` |
+| Final API and web typechecks | 0 each, after final source changes | `typecheck-api-final.log`, `typecheck-web-final.log` |
+| Final diff check | 0 | local `git diff --check` |
+| Supervisor rerun after carrier exit | 0; focused 41 passed, no skips; API and web typechecks exit 0 | direct tool output |
+| Starting frozen-checksum audit | 1; nine runtime files and parent probe match, coordination addendum changed during run | `frozen-before.sha256`; before/after addendum hashes above |
+
+The existing npmrc unresolved `${NPM_TOKEN?}` warning and Node SQLite experimental
+warning remain. `heavy` reported the user systemd manager unavailable and used its
+built-in nice/ionice fallback; no batch.slice execution is claimed. The first
+focused run proved longer than a minute; final focused/full/dedicated post-fix
+stress invocations were run through heavy. Declaration/typecheck build caches
+may have refreshed ignored output; no generated tracked output is in the scope.
+
+### Exact changed files and remaining boundaries
+
+This continuation changes exactly these ten tracked source/doc paths:
+
+- `apps/api/auto-enrollment-checkpoint.md`
+- `apps/api/auto-enrollment-proof.md`
+- `apps/api/src/auto-enrollment-store.ts`
+- `apps/api/src/auto-enrollment-proof.ts`
+- `apps/api/src/auto-enrollment-routes.ts`
+- `apps/api/src/auto-enrollment-fixtures.ts`
+- `apps/api/src/auto-enrollment-process-fixture.ts`
+- `apps/api/src/auto-enrollment-proof.test.ts`
+- `apps/api/src/auto-enrollment.test.ts`
+- `apps/api/src/auto-enrollment-integration.test.ts`
+
+No package/dependency, owner, native, web UI/rewrite, live config or runtime review/
+probe path was edited by this carrier. The separately changed coordination
+addendum is preserved and excluded from this carrier's source scope. The exact original review failure remains historically
+unclassified; the new phase-classified race is directly reproduced and repaired,
+with bounded stress evidence rather than an exhaustive scheduling proof. Same
+local DB/lock directory, exclusive auto-ID publisher and supported SQLite/flock
+filesystem assumptions still apply. Durable effect history grows; this repair
+frees pending capacity/codes, not historical disk space or vault orphan bytes.
+
+The spec rereview accepts non-authorizing quarantine under its supplied AC4;
+physical deletion and remote write quiescence remain **unimplemented and unclaimed**,
+not a new invented blocker for these review repairs. Legacy unfenced effects still
+require separate quiescence/reconciliation. No real Google/JWKS, edge/native TLS
+routing, deployed process, real OpenBao conformance/load, native/Keystore/driving
+or production logging acceptance was performed. Parent owns HOLOC-107 compatibility
+and independent re-review of the eventual checkpoint SHA. No acceptance or ticket
+completion is claimed by these source checks.
+
+Basis: `belsky-doctrine` — correct the shared status, capacity and startup paths for
+all installations, without changing native ownership or widening authority.

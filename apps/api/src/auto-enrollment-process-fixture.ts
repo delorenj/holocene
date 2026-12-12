@@ -1,11 +1,44 @@
 /** Test-only process: crash at actual durable/external boundaries. */
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { EnrollmentStore } from "./auto-enrollment-store.js";
+import { EnrollmentStore, EnrollmentStartupError } from "./auto-enrollment-store.js";
 import { pythonRegistry, routerIssuer } from "./auto-enrollment-adapters.js";
+import Fastify from "fastify";
+import { registerAutoEnrollmentRoutes } from "./auto-enrollment-routes.js";
+import { registerHttpPolicy } from "./http-policy.js";
 
 process.once("message", async (input: any) => {
-  const store = new EnrollmentStore(input.db, () => input.now ?? Date.now());
+  if (input.startTogether) {
+    process.send!({ stage: "startup_ready" });
+    await new Promise<void>(resolve => process.once("message", () => resolve()));
+  }
+  let store: EnrollmentStore;
+  try { store = new EnrollmentStore(input.db, () => input.now ?? Date.now()); }
+  catch (e: any) {
+    const failure = e instanceof EnrollmentStartupError ? { phase: e.phase, reason: e.reason } :
+      { phase: "store_startup", reason: ["ENOENT", "EACCES", "EROFS"].includes(e?.code) ? "filesystem" : "unclassified" };
+    process.send!({ result: "fixture_failed", failure });
+    process.exitCode = 1; setImmediate(() => process.disconnect!()); return;
+  }
+  if (input.startupOnly) {
+    store.close(); process.send!({ result: "ok" }); setImmediate(() => process.disconnect!()); return;
+  }
+  if (input.routeBegins) {
+    const app = Fastify(); registerHttpPolicy(app);
+    try {
+      await registerAutoEnrollmentRoutes(app, { store, issuer: { issue: async () => { throw Error("unused"); } },
+        registry: { enroll: async () => {} }, operatorOrigin: "https://fixture.example",
+        auth: { audience: "fixture", operators: ["operator@example.test"] } });
+      const responses = [];
+      for (let i = 0; i < Math.min(input.requests ?? 1, 20); i++) {
+        const response = await app.inject({ method: "POST", url: "/api/auto-enrollment/begin", payload: { public_key: input.publicKey } });
+        responses.push({ status: response.statusCode, id: response.statusCode === 200 ? response.json().request_id : undefined });
+      }
+      process.send!({ result: "ok", responses });
+    } catch { process.send!({ result: "fixture_failed", failure: { phase: "route_fixture", reason: "unclassified" } }); process.exitCode = 1; }
+    finally { await app.close(); store.close(); setImmediate(() => process.disconnect!()); }
+    return;
+  }
   if (input.limits) {
     let allowed = 0;
     try {

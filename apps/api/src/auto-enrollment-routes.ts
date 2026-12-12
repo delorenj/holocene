@@ -48,7 +48,7 @@ export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options
     };
     scope.post("/api/auto-enrollment/begin", { bodyLimit: 4096 }, handle("create", req => options.store.begin(obj(req.body).public_key)));
     scope.post("/api/auto-enrollment/confirm", { bodyLimit: 4096 }, handle("create", req => { const b = obj(req.body); return options.store.confirm(b.request_id, b.proof); }));
-    scope.post("/api/auto-enrollment/status", { bodyLimit: 4096 }, handle("status", req => options.store.status(obj(req.body).request_id)));
+    scope.post("/api/auto-enrollment/status", { bodyLimit: 4096 }, handle("status", req => { const b = obj(req.body); return options.store.status(b.request_id, b.proof); }));
     scope.post("/api/auto-enrollment/redeem", { bodyLimit: 4096 }, handle("redeem", req => { const b = obj(req.body); return options.store.redeem(b.request_id, b.proof, options.issuer, options.registry); }));
     const requireOrigin = (req: FastifyRequest) => {
       if (!options.operatorOrigin || req.headers.origin !== options.operatorOrigin || (req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") throw new EnrollmentError(403, "forbidden");

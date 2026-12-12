@@ -46,3 +46,21 @@ test("transcript is canonical and cannot inject a second field", () => {
   assert.throws(() => enrollmentTranscript("create", id, challenge + "\n"));
   assert.throws(() => enrollmentTranscript("create", id, "A".repeat(42) + "B"));
 });
+
+test("status proof is canonical DER/base64url and domain/request/challenge/key bound, intentionally replayable", () => {
+  const a = make(), b = make(), challenge = newEnrollmentNonce();
+  assert.equal(enrollmentTranscript("status", id, challenge).toString("ascii"),
+    `holocene-auto-enrollment-v1\nstatus\n${id}\n${challenge}`);
+  const proof = sign("sha256", enrollmentTranscript("status", id, challenge), a.privateKey).toString("base64url");
+  for (let i = 0; i < 3; i++) assert.equal(verifyEnrollmentProof(a.key, "status", id, challenge, proof), true);
+  for (const purpose of ["create", "redeem"] as const) {
+    const wrong = sign("sha256", enrollmentTranscript(purpose, id, challenge), a.privateKey).toString("base64url");
+    assert.equal(verifyEnrollmentProof(a.key, "status", id, challenge, wrong), false);
+    assert.equal(verifyEnrollmentProof(a.key, purpose, id, challenge, proof), false);
+  }
+  assert.equal(verifyEnrollmentProof(a.key, "status", "2".repeat(32), challenge, proof), false);
+  assert.equal(verifyEnrollmentProof(a.key, "status", id, newEnrollmentNonce(), proof), false);
+  assert.equal(verifyEnrollmentProof(b.key, "status", id, challenge, proof), false);
+  assert.equal(verifyEnrollmentProof(a.key, "status", id, challenge, undefined), false);
+  assert.equal(verifyEnrollmentProof(a.key, "status", id, challenge, proof + "="), false);
+});

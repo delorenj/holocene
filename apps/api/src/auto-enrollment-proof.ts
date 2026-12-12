@@ -6,9 +6,9 @@ import { createPublicKey, randomBytes, verify, type KeyObject } from "node:crypt
  */
 const ID = /^[a-f0-9]{32}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
-const PURPOSES = new Set(["create", "redeem"]);
+const PURPOSES = new Set(["create", "redeem", "status"]);
 
-export type ProofPurpose = "create" | "redeem";
+export type ProofPurpose = "create" | "redeem" | "status";
 
 export function newEnrollmentNonce(): string {
   return randomBytes(32).toString("base64url");

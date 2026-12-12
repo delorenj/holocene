@@ -15,6 +15,16 @@ export type EnrollmentRegistry = {
   revokeMatching?: (installId: string, reference: string, fence: EnrollmentFence) => Promise<RegistryDisposition>;
 };
 export class EnrollmentError extends Error { constructor(public readonly status: number, public readonly code: string) { super(code); } }
+/** Startup diagnostics contain only fixed classifications, never SQL/error text. */
+export class EnrollmentStartupError extends Error {
+  readonly reason: "sqlite_busy" | "sqlite_locked" | "unclassified";
+  constructor(readonly phase: "busy_handler" | "wal" | "schema", error: unknown) {
+    super("enrollment_startup_failed");
+    const code = (error as { errcode?: unknown } | null)?.errcode;
+    this.reason = typeof code === "number" && (code & 255) === 5 ? "sqlite_busy" :
+      typeof code === "number" && (code & 255) === 6 ? "sqlite_locked" : "unclassified";
+  }
+}
 const invalid = () => new EnrollmentError(400, "invalid_request");
 const conflict = () => new EnrollmentError(409, "unavailable");
 const ID = /^[a-f0-9]{32}$/;
@@ -34,15 +44,43 @@ export class EnrollmentStore {
     this.db = new DatabaseSync(path); if (path !== ":memory:") chmodSync(path, 0o600);
     if (!this.memory) this.fenceDirectory = `${realpathSync(path)}.effects`;
     // Install the busy handler BEFORE concurrent first-open WAL/schema work.
-    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS enrollment (id TEXT PRIMARY KEY, key TEXT NOT NULL, challenge TEXT NOT NULL, code TEXT NOT NULL UNIQUE, state TEXT NOT NULL, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS enrollment_limits (bucket TEXT PRIMARY KEY, start INTEGER NOT NULL, count INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS enrollment_effects (id TEXT PRIMARY KEY, reference TEXT NOT NULL, progress TEXT NOT NULL);`);
-    this.tx(() => {
-      const columns = this.db.prepare("PRAGMA table_info(enrollment_effects)").all() as { name: string }[];
-      if (!columns.some(c => c.name === "fence_version"))
-        this.db.exec("ALTER TABLE enrollment_effects ADD COLUMN fence_version INTEGER NOT NULL DEFAULT 0");
-    });
+    const init = (phase: "busy_handler" | "wal" | "schema", sql: string) => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        try { this.db.exec(sql); return; }
+        catch (e) {
+          const classified = new EnrollmentStartupError(phase, e);
+          // Concurrent fresh connections can return BUSY during journal-mode
+          // negotiation without waiting on busy_timeout. Retry ONLY that
+          // idempotent pragma, with a real wall-clock bound (not injected TTL).
+          if (phase !== "wal" || classified.reason !== "sqlite_busy" || Date.now() >= deadline) throw classified;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }
+      }
+    };
+    try {
+      init("busy_handler", "PRAGMA busy_timeout=5000");
+      init("wal", "PRAGMA journal_mode=WAL");
+      init("schema", `PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS enrollment (id TEXT PRIMARY KEY, key TEXT NOT NULL, challenge TEXT NOT NULL, code TEXT NOT NULL UNIQUE, state TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS enrollment_pending_expiry ON enrollment(expires) WHERE state IN ('challenged','pending','approved');
+        CREATE TABLE IF NOT EXISTS enrollment_limits (bucket TEXT PRIMARY KEY, start INTEGER NOT NULL, count INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS enrollment_effects (id TEXT PRIMARY KEY, reference TEXT NOT NULL, progress TEXT NOT NULL);`);
+      this.tx(() => {
+        const columns = this.db.prepare("PRAGMA table_info(enrollment_effects)").all() as { name: string }[];
+        if (!columns.some(c => c.name === "fence_version"))
+          this.db.exec("ALTER TABLE enrollment_effects ADD COLUMN fence_version INTEGER NOT NULL DEFAULT 0");
+        // Free the speakable code namespace, without removing historical
+        // identities, keys/challenges or effects. Old histories migrate in place.
+        this.db.exec(`UPDATE enrollment SET code='retired-' || id
+          WHERE code != 'retired-' || id AND
+            (state NOT IN ('challenged','pending','approved')
+             OR EXISTS (SELECT 1 FROM enrollment_effects WHERE enrollment_effects.id=enrollment.id))`);
+      });
+    } catch (e) {
+      this.db.close();
+      throw e instanceof EnrollmentStartupError ? e : new EnrollmentStartupError("schema", e);
+    }
   }
   close() { this.db.close(); if (this.memory) rmSync(this.fenceDirectory, { recursive: true, force: true }); }
   private tx<T>(fn: () => T): T { this.db.exec("BEGIN IMMEDIATE"); try { const result = fn(); this.db.exec("COMMIT"); return result; } catch (e) { this.db.exec("ROLLBACK"); throw e; } }
@@ -62,12 +100,23 @@ export class EnrollmentStore {
     if (!parseEnrollmentPublicKey(key) || typeof key !== "string") throw invalid();
     return this.tx(() => {
       const now = this.clock();
-      this.db.prepare("DELETE FROM enrollment WHERE expires < ? AND state IN ('challenged','pending','approved')").run(now - 86400000);
-      // Recovered requests no longer consume the pending-work budget. Keep their
-      // nonsecret effect identities as permanent fences; never reuse a reference.
-      const count = this.db.prepare("SELECT count(*) AS n FROM enrollment WHERE state != 'recovered'").get() as { n: number };
+      // Expired reservations can be removed immediately, but an effect identity
+      // must survive even a partially migrated/inconsistent pre-effect state.
+      this.db.prepare(`DELETE FROM enrollment WHERE expires <= ? AND state IN ('challenged','pending','approved')
+        AND NOT EXISTS (SELECT 1 FROM enrollment_effects WHERE enrollment_effects.id=enrollment.id)`).run(now);
+      const count = this.db.prepare(`SELECT count(*) AS n FROM enrollment
+        WHERE expires > ? AND state IN ('challenged','pending','approved')
+        AND NOT EXISTS (SELECT 1 FROM enrollment_effects WHERE enrollment_effects.id=enrollment.id)`).get(now) as { n: number };
       if (count.n >= 2048) throw new EnrollmentError(503, "capacity");
-      const id = randomBytes(16).toString("hex"), challenge = newEnrollmentNonce();
+      let id = "";
+      for (let i = 0; i < 20; i++) {
+        const candidate = randomBytes(16).toString("hex");
+        if (!this.db.prepare("SELECT id FROM enrollment WHERE id=? UNION ALL SELECT id FROM enrollment_effects WHERE id=?").get(candidate, candidate)) {
+          id = candidate; break;
+        }
+      }
+      if (!id) throw new EnrollmentError(503, "capacity");
+      const challenge = newEnrollmentNonce();
       let code = "";
       for (let i = 0; i < 20; i++) {
         code = String(randomInt(100000000)).padStart(8, "0");
@@ -100,9 +149,13 @@ export class EnrollmentStore {
       return { status: "approved" };
     });
   }
-  status(id: unknown) {
-    if (typeof id !== "string" || !ID.test(id)) throw invalid();
+  status(id: unknown, proof: unknown) {
+    if (typeof id !== "string" || id.length !== 32 || !ID.test(id)) throw invalid();
     const row = this.row(id); if (!row) throw new EnrollmentError(404, "not_found");
+    const key = parseEnrollmentPublicKey(row.key);
+    // A read is intentionally replayable on the current challenge, including
+    // after TTL for retained effects. It never changes state or returns a bearer.
+    if (!key || !verifyEnrollmentProof(key, "status", id, row.challenge, proof)) throw invalid();
     return { status: row.expires <= this.clock() && ["challenged", "pending", "approved"].includes(row.state) ? "expired" : row.state, expires_at: row.expires };
   }
   private row(id: string): Row | undefined { return this.db.prepare("SELECT * FROM enrollment WHERE id=?").get(id) as Row | undefined; }
@@ -121,7 +174,7 @@ export class EnrollmentStore {
         const row = this.row(id); if (!row || row.state !== "approved" || row.expires <= this.clock()) throw conflict();
         const key = parseEnrollmentPublicKey(row.key);
         if (!key || !verifyEnrollmentProof(key, "redeem", id, row.challenge, proof)) throw invalid();
-        this.db.prepare("UPDATE enrollment SET state='issuing' WHERE id=?").run(id);
+        this.db.prepare("UPDATE enrollment SET state='issuing',code='retired-' || id WHERE id=?").run(id);
         this.db.prepare("INSERT INTO enrollment_effects(id,reference,progress,fence_version) VALUES(?,?,?,1)").run(id, enrollmentReference(id), "intent");
       });
       // No retry after this durable intent: all ambiguous outcomes require operator recovery.

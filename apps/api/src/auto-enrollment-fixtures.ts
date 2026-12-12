@@ -28,10 +28,10 @@ export async function until(predicate: () => boolean | Promise<boolean>) {
 export function approved(store: EnrollmentStore) {
   const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const begin = store.begin(key.publicKey.export({ type: "spki", format: "der" }).toString("base64url"));
-  const proof = (purpose: "create" | "redeem", nonce: string) => sign("sha256",
+  const proof = (purpose: "create" | "redeem" | "status", nonce: string) => sign("sha256",
     enrollmentTranscript(purpose, begin.request_id, nonce), key.privateKey).toString("base64url");
   const confirm = store.confirm(begin.request_id, proof("create", begin.challenge)); store.approve(confirm.code);
-  return { id: begin.request_id, proof: proof("redeem", confirm.challenge) };
+  return { id: begin.request_id, proof: proof("redeem", confirm.challenge), statusProof: proof("status", confirm.challenge) };
 }
 
 export async function syntheticVault() {
@@ -103,21 +103,37 @@ export async function syntheticVault() {
  * synthetic proof/credential material; argv, env, stdout and stderr do not.
  */
 export function launch(home: string, input: Record<string, unknown>) {
-  const child = spawn(process.execPath, ["--import", "tsx", processFixture], {
+  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), processFixture], {
     env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: process.env.TMPDIR! },
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
-  const messages: any[] = []; let errors = "";
-  child.stderr!.on("data", d => { errors += d.toString(); });
+  const messages: any[] = [];
+  // Warnings/stack text may be consumed but are never retained or returned.
+  child.stderr!.resume();
   child.on("message", m => messages.push(m));
   const exited = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
   child.send({ ...input, owner: ownerModule, home });
   return {
     child, messages, exited,
-    async stage(name: string) { await until(() => messages.some(m => m.stage === name)); return messages.find(m => m.stage === name); },
+    async stage(name: string) {
+      await until(() => messages.some(m => m.stage === name) || child.exitCode !== null || child.signalCode !== null);
+      const message = messages.find(m => m.stage === name);
+      assert.ok(message, "fixture exited before requested stage");
+      return message;
+    },
+    go() { child.send({ go: true }); },
+    async outcome() {
+      const exit = await exited;
+      return { exit, message: messages.find(m => m.result) };
+    },
     async result() {
-      const diagnostic = errors.match(/database is locked|database schema is locked|no such column|already exists/)?.[0] ?? "unclassified";
-      assert.equal(await exited, 0, `fixture process failed (${diagnostic}; diagnostic length ${errors.length})`);
+      // Classify AFTER exit: the previous code evaluated diagnostics before
+      // awaiting the child and mislabeled later failures "unclassified".
+      const exit = await exited;
+      const failure = messages.find(m => m.result === "fixture_failed")?.failure;
+      const phase = ["store_startup", "busy_handler", "wal", "schema"].includes(failure?.phase) ? failure.phase : "unknown";
+      const reason = ["sqlite_busy", "sqlite_locked", "filesystem", "unclassified"].includes(failure?.reason) ? failure.reason : "unclassified";
+      assert.equal(exit, 0, `fixture process failed (${phase}/${reason})`);
       const message = messages.find(m => m.result); assert.ok(message); return message;
     },
     async kill() { child.kill("SIGKILL"); await exited; },

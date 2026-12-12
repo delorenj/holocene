@@ -18,14 +18,15 @@ LF separators and **no final LF**:
 holocene-auto-enrollment-v1\ncreate\n<request_id>\n<challenge>
 ```
 
-Confirmation returns `pending`, a unique eight-digit speakable `code`, and a fresh
+Confirmation returns `pending`, an eight-digit speakable `code` unique among live
+reservations, and a fresh
 redemption challenge. Operator `POST /approve` takes `{code}`, a Google ID token in
 `Authorization: Bearer ...`, exact configured Origin and JSON content type. The API
 checks RS256 against Google's pinned JWKS, issuer, audience, expiry, verified email
 and the operator allowlist. Forwarded identity and Origin are not authentication.
 Approval and status never return a credential.
 
-Native `POST /status` takes `{request_id}`. `POST /redeem` takes `{request_id, proof}`
+Native `POST /status` takes `{request_id, proof}` as defined below. `POST /redeem` takes `{request_id, proof}`
 using the second challenge and `redeem` instead of `create` in the transcript. Only
 a still-valid approved request with the stored key's proof receives
 `{status:"redeemed", install_id, credential}`. The bearer has 256 bits of fresh
@@ -35,11 +36,54 @@ are no-store. Native calls must omit Origin. This namespace has no wildcard CORS
 Approval/recovery use the existing same-origin Next rewrite. Native external TLS
 routing/edge-auth exemption has not been verified here.
 
+### Identity-bound, read-only status polling
+
+`POST /api/auto-enrollment/status` requires JSON fields named `request_id` and
+`proof` for this purpose (not `requestId` or `signature` aliases). The proof is a
+canonical **unpadded base64url** encoding of a **DER ECDSA SHA-256** signature made
+by the per-request P-256 private key. Its exact ASCII transcript, with LF
+separators and **no trailing LF**, is:
+
+```
+holocene-auto-enrollment-v1\nstatus\n<request_id>\n<current_stored_challenge>
+```
+
+Before confirmation (`challenged`), use the challenge returned by `/begin`.
+Successful `/confirm` replaces it with the confirm-returned challenge; use that
+challenge for status in `pending`, `approved`, `issuing`, `failed`, `redeemed`,
+`recovering` and `recovered`. Approval, redemption, recovery, status and restarts
+do not rotate it. A proof using the old begin challenge stops working immediately
+after confirmation.
+
+This is intentionally replayable read authentication: repeated polling may reuse
+the same status signature while the key/request/challenge row remains retained.
+It is not a per-poll freshness/liveness claim; a copied status signature can also
+be replayed, hence TLS and proof-log suppression remain necessary. Status never
+updates a challenge/state, issues a credential or redelivers a bearer. Missing,
+wrong-key, wrong-purpose (`create`/`redeem`), wrong-request and old-challenge proofs
+return generic `400 invalid_request`; encoded route aliases are rejected, not
+canonicalized and served. Native Origin and query-string restrictions still apply.
+
+Status proof verification deliberately has no request-TTL gate: retained effect
+rows still acknowledge `issuing`/`failed`/`recovering` and successful `recovered`
+after ten minutes and after reopening SQLite. `expired` or `404 not_found` is
+**not** revocation confirmation. Expired pre-effect rows can be pruned on a later
+begin, after which even an otherwise valid signature gets generic `404 not_found`.
+A lost/damaged private key does not get a status bypass; the separately
+authenticated operator recovery mutation remains available for effect requests.
+Native compatibility is coordinated by the parent; this repair edits no native code.
+
 ## Durable state and inherited cross-process fence
 
 SQLite FULL-synchronous immediate transactions serialize transitions and fixed-size
 minute counters across processes. Its busy handler is installed before first-open
-WAL/schema work. Before any effect, issuance records `issuing`, the deterministic
+WAL/schema work. Concurrent fresh connections were observed to return `BUSY` from
+WAL negotiation despite that handler: only the idempotent WAL pragma now gets an
+explicit real-clock five-second retry budget, with 10ms waits (not the injected
+request clock). SQLite's own native busy wait is also bounded. Persistent
+contention still fails startup with fixed phase/reason diagnostics; errors are not
+blindly retried and contain no raw SQL/error text or environmental values.
+Before any effect, issuance records `issuing`, the deterministic
 reference `op://DeLoSecrets/Holocene Auto auto-<request_id>/credential`, nonsecret
 progress and `fence_version=1`. Enrollment SQLite stores neither signatures nor
 credentials.
@@ -57,9 +101,27 @@ Recovery durably marks `recovering` **before** waiting for the fence. The issuer
 rechecks state before publication; the API rechecks before credential return. If
 publication was already in flight, recovery waits and compensates through the
 owner. Crashes after publication or revocation but before SQLite commit can be
-recovered. Recovered requests no longer consume the 2,048 non-recovered-request
-capacity budget; nonsecret effect identities and lock files remain retained.
-There is no archive/compaction operation in this candidate.
+recovered.
+
+The global 2,048 pending-reservation cap counts **only live, pre-effect**
+`challenged`/`pending`/`approved` rows. Each begin promptly deletes those rows whose
+expiry is `<= now`, but only if no effect identity exists. Cleanup, capacity count,
+ID/code allocation and insertion share one immediate transaction; approval and
+redemption transitions serialize against it. A partial index supports the live
+reservation queries without scanning every retired history for the count.
+Any row with effects, including a legacy/inconsistent pre-effect state, is excluded
+from that cap and never pruned by this cleanup. All issued/redeemed/failed/recovering/
+recovered history, stored key/challenge and effect/fence identity remain retained.
+Their growing nonsecret history is separate from pending capacity; there is no
+history archive/compaction or fence-file deletion in this repair.
+
+On the atomic issuance claim the speakable code is replaced internally by
+`retired-<request_id>`. Constructor migration similarly releases historical codes,
+without modifying historical identity, state, key, challenge or effect metadata.
+These internal markers are never approval codes or wire responses. Permanent
+history therefore cannot consume the eight-digit approval-code namespace.
+New IDs are checked against both request rows and durable effect identities
+before insertion; a retired installation/reference is never allocated again.
 
 Historical effects are not retroactively fenced: schema migration gives old effect
 rows `fence_version=0`. `409 legacy_effects_unfenced` refuses to certify an old child

@@ -74,7 +74,7 @@ test("real HTTP flow refuses a missing owner without invoking issuer", async () 
     const public_key = client.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
     const begin = await post("begin", { public_key }); assert.equal(begin.status, 200);
     const { request_id, challenge } = begin.body;
-    const proof = (purpose: "create" | "redeem", key = client.privateKey, nonce = challenge) => sign("sha256", enrollmentTranscript(purpose, request_id, nonce), key).toString("base64url");
+    const proof = (purpose: "create" | "redeem" | "status", key = client.privateKey, nonce = challenge) => sign("sha256", enrollmentTranscript(purpose, request_id, nonce), key).toString("base64url");
     assert.equal((await post("confirm", { request_id, proof: proof("create", other.privateKey) })).status, 400);
     const confirmed = await post("confirm", { request_id, proof: proof("create") }); assert.equal(confirmed.status, 200);
     const code = confirmed.body.code;
@@ -90,7 +90,7 @@ test("real HTTP flow refuses a missing owner without invoking issuer", async () 
     const [a, b] = await Promise.all([post("redeem", { request_id, proof: sig }), post("redeem", { request_id, proof: sig })]);
     assert.deepEqual([a.status, b.status], [503, 503]); assert.equal(calls, 0);
     assert.equal(a.body.error, "registry_contract_unavailable");
-    assert.equal((await post("status", { request_id })).body.status, "approved");
+    assert.equal((await post("status", { request_id, proof: proof("status", client.privateKey, confirmed.body.challenge) })).body.status, "approved");
     assert.equal(a.headers.get("access-control-allow-origin"), null); assert.equal(a.headers.get("cache-control"), "no-store");
     assert.equal((await post("begin", { public_key }, { origin })).status, 403);
     const encoded = await fetch(root.replace("auto-enrollment/", "%61uto-enrollment/begin"), { method: "OPTIONS", headers: { origin } });
@@ -122,18 +122,19 @@ test("concurrent stores persist issuance intent and refuse retry after registry 
   const first = new EnrollmentStore(path), second = new EnrollmentStore(path);
   const keys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const req = first.begin(keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"));
-  const sig = (purpose: "create" | "redeem", challenge: string) => sign("sha256", enrollmentTranscript(purpose, req.request_id, challenge), keys.privateKey).toString("base64url");
+  const sig = (purpose: "create" | "redeem" | "status", challenge: string) => sign("sha256", enrollmentTranscript(purpose, req.request_id, challenge), keys.privateKey).toString("base64url");
   const confirmed = first.confirm(req.request_id, sig("create", req.challenge)); first.approve(confirmed.code);
   let resume!: () => void; const waiting = new Promise<void>(resolve => { resume = resolve; }); let calls = 0;
   const issuer = { issue: async () => { calls++; await waiting; return { secret: randomBytes(32).toString("base64url"), reference: enrollmentReference(req.request_id) }; } };
   const registry = { ready: async () => {}, enroll: async () => { throw Error("private adapter failure"); } };
   const firstCall = first.redeem(req.request_id, sig("redeem", confirmed.challenge), issuer, registry);
-  while (second.status(req.request_id).status === "approved") await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(second.status(req.request_id).status, "issuing");
+  const statusProof = sig("status", confirmed.challenge);
+  while (second.status(req.request_id, statusProof).status === "approved") await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(second.status(req.request_id, statusProof).status, "issuing");
   await assert.rejects(second.redeem(req.request_id, sig("redeem", confirmed.challenge), issuer, registry));
   resume(); await assert.rejects(firstCall); assert.equal(calls, 1);
   first.close(); second.close(); const reopened = new EnrollmentStore(path);
-  assert.equal(reopened.status(req.request_id).status, "failed"); reopened.close(); rmSync(dir, { recursive: true, force: true });
+  assert.equal(reopened.status(req.request_id, statusProof).status, "failed"); reopened.close(); rmSync(dir, { recursive: true, force: true });
 });
 
 test("operator recovery revokes a lost response without issuing again; mismatched digest fails before publication", async () => {
@@ -204,10 +205,10 @@ test("expiry while issuer is outstanding refuses publication", async () => {
   let now = Date.now(); const store = new EnrollmentStore(":memory:", () => now); let writes = 0;
   const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const req = store.begin(key.publicKey.export({ type: "spki", format: "der" }).toString("base64url"));
-  const signFor = (purpose: "create" | "redeem", challenge: string) => sign("sha256", enrollmentTranscript(purpose, req.request_id, challenge), key.privateKey).toString("base64url");
+  const signFor = (purpose: "create" | "redeem" | "status", challenge: string) => sign("sha256", enrollmentTranscript(purpose, req.request_id, challenge), key.privateKey).toString("base64url");
   const p = store.confirm(req.request_id, signFor("create", req.challenge)); store.approve(p.code);
   await assert.rejects(store.redeem(req.request_id, signFor("redeem", p.challenge), { issue: async () => { now += 600001; return { secret: randomBytes(32).toString("base64url"), reference: enrollmentReference(req.request_id) }; } }, { ready: async () => {}, enroll: async () => { writes++; } }));
-  assert.equal(writes, 0); assert.equal(store.status(req.request_id).status, "failed"); store.close();
+  assert.equal(writes, 0); assert.equal(store.status(req.request_id, signFor("status", p.challenge)).status, "failed"); store.close();
 });
 
 test("expiry, persistent rate limits and issuer failure stay fail closed", async () => {
@@ -219,12 +220,12 @@ test("expiry, persistent rate limits and issuer failure stay fail closed", async
   const confirmed = store.confirm(start.request_id, p); store.approve(confirmed.code);
   const redemption = sign("sha256", enrollmentTranscript("redeem", start.request_id, confirmed.challenge), key.privateKey).toString("base64url");
   await assert.rejects(store.redeem(start.request_id, redemption, { issue: async () => { throw Error("secret fixture"); } }, { ready: async () => {}, enroll: async () => { throw Error("unexpected"); } }));
-  assert.equal(store.status(start.request_id).status, "failed");
+  assert.equal(store.status(start.request_id, sign("sha256", enrollmentTranscript("status", start.request_id, confirmed.challenge), key.privateKey).toString("base64url")).status, "failed");
   await assert.rejects(store.redeem(start.request_id, redemption, { issue: async () => { throw Error("again"); } }, { enroll: async () => {} }));
   for (let i = 0; i < 30; i++) store.limit("approve"); store.close(); store = new EnrollmentStore(path, () => now);
   assert.throws(() => store.limit("approve")); now += 60001; store.limit("approve");
   const exp = store.begin(key.publicKey.export({ format: "der", type: "spki" }).toString("base64url")); now += 600001;
-  assert.equal(store.status(exp.request_id).status, "expired");
+  assert.equal(store.status(exp.request_id, sign("sha256", enrollmentTranscript("status", exp.request_id, exp.challenge), key.privateKey).toString("base64url")).status, "expired");
   assert.throws(() => store.confirm(exp.request_id, sign("sha256", enrollmentTranscript("create", exp.request_id, exp.challenge), key.privateKey).toString("base64url")));
   store.close(); rmSync(dir, { recursive: true, force: true });
 });
