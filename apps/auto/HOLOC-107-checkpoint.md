@@ -1,17 +1,55 @@
-# HOLOC-107 durable checkpoint — status-proof delta awaiting independent review
+# HOLOC-107 source acceptance and historical checkpoint
 
 ## Current superseding checkpoint
 
-The HOLOC-105 status contract is now accepted at immutable
-[49341b28d47b4e01bfe79851aec4f82d00956314](https://github.com/delorenj/holocene/blob/49341b28d47b4e01bfe79851aec4f82d00956314/apps/api/auto-enrollment-proof.md#identity-bound-read-only-status-polling).
-The previous pending-contract blocker below is historical. A replacement supervised
-Hermes worker implemented the status proof on the preserved branch; the previous Codex
-carrier remained failed and did not implement this delta. Final source review remains
-open, not accepted by the old R2 reviews. See the top of
-`HOLOC-107-native-enrollment.md` for exact gates, absolute receipts, failures and limits.
-`origin/main` at 29d6b0fc41592234e271963f0537b35d72d337a7 was merged in this worktree;
-no main landing, board mutation, live credential or deployment was performed. Parent
-must independently review the exact branch candidate and complete its own landing.
+The final native candidate
+[`a2cc92be906a9db1db89a4d8aa2a995e717c5694`](https://github.com/delorenj/holocene/commit/a2cc92be906a9db1db89a4d8aa2a995e717c5694)
+passed independent [specification](reviews/holoc-107/holoc-107-spec-final.md) and
+[quality](reviews/holoc-107/holoc-107-quality-final.md) review against accepted immutable
+[HOLOC-105](https://github.com/delorenj/holocene/blob/49341b28d47b4e01bfe79851aec4f82d00956314/apps/api/auto-enrollment-proof.md#identity-bound-read-only-status-polling).
+The previous contract blocker and waiting instructions below are historical, not
+an active hold. Source is ready for ordinary landing under standing owner authority;
+no mobile release, enrollment activation or credential/permission change is authorized.
+
+### Acceptance evidence
+
+1. The actual native controller and HTTP transport completed enrollment and post-expiry
+   recovery/re-enrollment against the immutable accepted server store, with synthetic
+   issuer, registry and operator fixtures. The worker, both reviewers and PM exercised
+   that composition. Status proofs bind the current request, key and confirmation challenge;
+   old-challenge, cross-purpose, wrong-key, wrong-request and missing proofs were rejected.
+2. Unchanged AndroidKeyStore AES-GCM and signing-key code retains the R2 real Android
+   debug instrumentation proof: seven persist checks, force-stop, then 72 reopen/recovery
+   checks in another app process. The final status-only delta did not repeat that rig.
+3. Both native private clients share enrolled-first credential resolution and admission.
+   Missing/unusable credentials deny requests; transition tests cancel admitted calls and
+   discard stale replies. Already-dispatched bytes cannot be recalled.
+4. Empty-build and synthetic build-injected sideload variants each passed 297 unit tests
+   with zero failures/errors/skips. Enrolled credentials win; only genuinely absent
+   enrollment permits fallback, never damaged or unresolved issuance custody.
+5. Credentials remain native and encrypted; reviewed source introduces no WebView credential
+   bridge or secret-bearing logs/errors. Stored-byte and redaction checks use synthetic
+   secrets, not real credentials or a universal production leak audit.
+6. Lost/malformed redemption replies, failed writes, key loss, expiry and 404 retain
+   fail-closed custody. The joined test proves authoritative recovered status followed by
+   deliberate reset and fresh enrollment without duplicate issuance of the old identity.
+
+The PM independently reran sanitized native unit/lint/debug app and test APK gates,
+API/web typechecks, and the quality reviewer's joined recovery/proof-negative probes;
+all exited 0. Native lint has 20 warnings, zero errors; pnpm retains its existing
+unresolved NPM_TOKEN warning. Final owned source is committed; ordinary landing must
+preserve this exact candidate's ancestry and these frozen review records.
+
+The prior worker and reviewers could not resume across the new dispatch (unknown/not
+retained). One supervised coding replacement and two independent reviewer replacements
+continued the same preserved branch, with no parallel implementation. The earlier Codex
+quota failures remain failures, not successful Codex execution. The earlier notes below
+preserve that history. See `HOLOC-107-native-enrollment.md` for commands and limitations.
+
+HOLOC-108 owns presentation/driving actions, and HOLOC-103 retains live ingress and genuine
+Play/Honda release integration. Neither a mobile release nor live enrollment was performed.
+
+— holocene-pm
 
 ---
 

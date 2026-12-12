@@ -1,11 +1,26 @@
-# HOLOC-107 status-proof delta — independent review pending
+# HOLOC-107 status-proof delta — independently accepted source
 
-2026-12-12. The native status-PoP delta now targets the accepted immutable
+2026-12-12. Independent specification and quality reviews accepted exact candidate
+[`a2cc92be906a9db1db89a4d8aa2a995e717c5694`](https://github.com/delorenj/holocene/commit/a2cc92be906a9db1db89a4d8aa2a995e717c5694).
+Their preserved reports are [specification](reviews/holoc-107/holoc-107-spec-final.md)
+and [quality](reviews/holoc-107/holoc-107-quality-final.md); earlier returned reviews
+remain in the same directory as historical evidence. The PM reran both sanitized
+native variants, unit/lint/debug app and test APK gates, API/web typechecks, and the
+quality reviewer's composed recovery and proof-negative fixtures: all exited 0.
+Each unit variant retained 297 tests with zero failures, errors or skips. Native
+lint retained 20 warnings and zero errors; pnpm emitted the existing unresolved
+NPM_TOKEN configuration warning. Android storage was unchanged, so the real
+AndroidKeyStore distinct-process evidence below is carried forward, not rerun.
+This accepts source delivery, not live enrollment, a mobile release or Play/Honda
+integration. HOLOC-108 owns the native presentation/driving action; HOLOC-103 owns
+the remaining integrated distribution and live-ingress proof.
+
+The native status-PoP delta targets the accepted immutable
 [HOLOC-105 protocol](https://github.com/delorenj/holocene/blob/49341b28d47b4e01bfe79851aec4f82d00956314/apps/api/auto-enrollment-proof.md#identity-bound-read-only-status-polling).
 The earlier blocker below is historical. The native controller signs with its persisted
 request identity and current encrypted challenge; status requires the proof in transport.
 Uncertain issuance remains closed on expiry, 404, signing failure and invalid status;
-only a signed same-request recovered response permits deliberate reset. Repeated status
+only a same-request recovered response to the key-authenticated status call permits deliberate reset. Repeated status
 proofs authenticate reads, not response freshness. The previous Codex carrier failed;
 this is an explicitly authorized replacement Hermes worker, not a successful Codex turn.
 
@@ -32,9 +47,10 @@ this is an explicitly authorized replacement Hermes worker, not a successful Cod
 - Prior API-36 actual AndroidKeyStore persist/reopen evidence remains unchanged; storage
   was not modified or re-exercised. Synthetic fixture is not live ingress, owner registry,
   vault, Google approval, Android network, hardware, Play or Honda evidence. HOLOC-108 UI
-  and HOLOC-103 release integration remain separate. Independent source/spec and quality
-  reviewers must review this exact candidate before parent landing; no deployment or live
-  enrollment was done. The seven runtime reports remain untouched and untracked.
+  and HOLOC-103 release integration remain separate. The exact source candidate passed
+  independent specification and quality review; the PM repeated the final gates above.
+  No mobile deployment or live enrollment was performed. Historical runtime reports
+  are preserved byte-for-byte under `reviews/holoc-107/`.
 
 ---
 
