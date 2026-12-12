@@ -39,9 +39,12 @@ contract files had no local modifications.
    `already_enrolled`, failed, unavailable and pending) cannot currently be read
    from that collection. The existing event facts do not substitute for the
    specified reply states; an already-enrolled confirmation requires the reply.
-   Extending the *shared* collector safely requires a separately reviewed stream
-   ownership, retention, deduplication and replay design; adding a private feed
-   would violate the task.
+   The existing collector does not project replies, but an external-owner blocker
+   is **not proven**: non-destructive, narrowly scoped JetStream direct reads
+   into the existing shared collection may work. Validate stream permissions,
+   retention, gaps, correlation, deduplication and retries in isolation before
+   choosing that design; do not treat workqueue retention as durable replay.
+   A producer-private feed would violate the task.
 4. The hub Discovery contract explicitly excludes live registered resources, so
    already-enrolled retest cannot rely only on rediscovery. Its route also omits
    private QA devices. These are important constraints for the dogfood proof.
@@ -54,11 +57,14 @@ state. Those facts do not supply the missing pre-verification or type seam.
 
 Have mobile-deploy-hub expose a read-only, independently verifiable serial/model
 attestation with clear freshness and a canonical persisted phone/tablet seam in
-the enrollment contract and Registry; coordinate Bloodbank's compatible schema
-and the shared collector's authoritative reply projection. Confirm how an
+the enrollment contract and Registry; coordinate Bloodbank's compatible schema.
+Separately investigate the shared collector reply projection in isolated tests;
+external owner work for that projection is not established. Confirm how an
 already-enrolled identity is selected for a repeat request without exposing
 protected QA identifiers. Do not add a field to the closed payload, publish an
 operation as a verification probe, or mark a discovery snapshot as verified.
+AC4 explicitly authorizes and requires amending `AGENTS.md` and `CLAUDE.md` for
+the fourth command producer; this is not a permission blocker.
 
 ## Checks
 
@@ -73,5 +79,10 @@ operation as a verification probe, or mark a discovery snapshot as verified.
   packages. Initial pre-install attempts failed because dependencies were absent;
   initial post-install attempts failed because the shared package outputs had not
   been built. These are baseline checks, not feature verification.
-- No API/UI feature tests, independent reviews, live enrollment or deploy were
-  performed. A successful feature candidate cannot be asserted from this note.
+- Independent feasibility review of the documentation candidate found the two
+  owner gaps above and corrected the reply-projection overclaim; its pinned hub
+  release and HEAD hermetic tests passed (4/4 enrollment, 3/3 discovery/snapshot
+  each). See `independent-feasibility.md` for methods, evidence and limitations.
+- No API/UI feature tests, feature spec/quality acceptance, live enrollment or
+  deploy were performed. The independent feasibility review is not approval of a
+  feature, because no feature candidate exists.
