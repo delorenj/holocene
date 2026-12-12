@@ -78,8 +78,25 @@ class MainActivity : Activity() {
     private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
     private val spokenActions = SpokenActions()
+    private var enrollmentGuidanceId: String? = null
     private val enrollmentWheel by lazy {
-        EnrollmentWheelCoordinator(spokenActions, { text, heard -> sayReadback(text, heard) }, { recomputeNavigation() })
+        EnrollmentWheelCoordinator(spokenActions, { text, heard ->
+            val id = "enrollment-guidance:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}"
+            enrollmentGuidanceId = id
+            voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS,
+                group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = true) {
+                if (enrollmentGuidanceId == id) enrollmentGuidanceId = null
+                heard()
+            }
+        }, { recomputeNavigation() })
+    }
+    private fun enrollmentCanOwnWheel() = microphoneOfferId == null && !microphoneReadiness.offerOpen
+
+    private fun cancelEnrollmentGuidance() {
+        enrollmentWheel.interrupt()
+        val id = enrollmentGuidanceId
+        enrollmentGuidanceId = null
+        if (id != null) voice.arbiter.cancel(id, "wheel_owner_changed")
     }
     private var learnHold = false
     private var pendingLearn: Pair<Int, DriveAction>? = null
@@ -253,32 +270,33 @@ class MainActivity : Activity() {
                 enrollmentBusy = false
                 if (isFinishing || isDestroyed) return@post
                 val snapshot = nativeAccess.coordinator.snapshot()
-                val eligible = showingPad && tab == initiatedTab && resumed && mode() == PadMode.DRIVING
+                val eligible = showingPad && tab == initiatedTab && resumed && mode() == PadMode.DRIVING && enrollmentCanOwnWheel()
                 enrollmentWheel.completeAfterRefresh(snapshot, showingPad && tab == initiatedTab && tab == PadTab.WINGMAN,
-                    eligible, { refreshPad() }, { sayReadback(it) }) {
+                    eligible, { refreshPad(); if (resumed) refreshMicrophoneReadiness() }, { sayReadback(it) }) {
                     resumed && showingPad && tab == initiatedTab && mode() == PadMode.DRIVING &&
-                        nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+                        nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
                 }
             }
         }
     }
 
     private fun openEnrollmentActions(snapshot: EnrollmentSnapshot = nativeAccess.coordinator.snapshot()) {
+        if (!enrollmentCanOwnWheel()) return
         enrollmentWheel.closeOwned()
         spokenActions.close()
         recomputeNavigation()
         enrollmentWheel.guidance(snapshot) {
             resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
-                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
         }
     }
 
     private fun resumeEnrollmentGuidance() {
-        if (!resumed || !showingPad || tab != PadTab.WINGMAN || mode() != PadMode.DRIVING) return
+        if (!resumed || !showingPad || tab != PadTab.WINGMAN || mode() != PadMode.DRIVING || !enrollmentCanOwnWheel()) return
         val snapshot = nativeAccess.coordinator.snapshot()
         enrollmentWheel.resume(snapshot, !pad.recordingLive()) {
             resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
-                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive()
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
         }
     }
 
@@ -415,12 +433,13 @@ class MainActivity : Activity() {
                 applyMode()
                 enrollmentWheel.closeOwned()
                 refreshPad()
+                // The enrollment surface can reset speech; observe only after that teardown.
+                if (resumed) refreshMicrophoneReadiness()
                 resumeEnrollmentGuidance()
             },
             onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
             onUx = { ux ->
                 hostUx = ux
-                if (resumed) refreshMicrophoneReadiness()
             },
         )
         carHost = host
@@ -469,6 +488,8 @@ class MainActivity : Activity() {
     private fun showMicrophoneNotice(notice: MicrophoneReadiness.Notice) {
         when (notice) {
             MicrophoneReadiness.Notice.PARKED_OFFER -> {
+                cancelEnrollmentGuidance()
+                enrollmentWheel.closeOwned()
                 val generation = ++microphoneOfferGeneration
                 val id = "microphone-offer:$generation"
                 microphoneOfferId = id
