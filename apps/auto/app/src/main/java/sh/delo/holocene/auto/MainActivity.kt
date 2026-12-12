@@ -114,6 +114,7 @@ class MainActivity : Activity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val devUrl = AgentPadPolicy.devPadUrlOrNull(intent.getStringExtra(EXTRA_PAD_URL), debuggable)
         voice = SpeechHost(this)
+        voice.onArbiterDecision = ::onMicrophoneSpeechDecision
         pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
         val loadedMapping = settings.loadMapping()
@@ -362,9 +363,27 @@ class MainActivity : Activity() {
         microphoneOfferGeneration++
         val id = microphoneOfferId
         microphoneOfferId = null
+        if (id != null) microphoneReadiness.failed()
         microphoneReadiness.cancel()
         if (id != null) voice.arbiter.cancel(id, "offer_invalidated")
         recomputeNavigation()
+    }
+
+    private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (d.id == microphoneOfferId && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
+            microphoneOfferId = null
+            microphoneOfferGeneration++
+            microphoneReadiness.failed()
+            // Never immediately retry a failed TTS/focus attempt: wait for a separate state edge or observation.
+            return
+        }
+        if ((d.action == "mic" && d.mic == "idle") || (d.action == "end" && d.kind == "reply")) {
+            // Decisions occur inside the arbiter's pump. Recheck after it completes, never preempting its next item.
+            main.post {
+                if (resumed && voice.arbiter.mic == SpeechArbiter.Mic.IDLE && voice.arbiter.current == null &&
+                    voice.arbiter.queued.isEmpty()) refreshMicrophoneReadiness()
+            }
+        }
     }
 
     private fun showMicrophoneNotice(notice: MicrophoneReadiness.Notice) {
@@ -391,6 +410,7 @@ class MainActivity : Activity() {
         val granted = microphoneGranted()
         val noSetup = hostUxForPermission().noSetup
         if (granted || noSetup) cancelMicrophoneOffer()
+        if (!granted && !noSetup && (voice.arbiter.mic != SpeechArbiter.Mic.IDLE || pad.recordingLive())) return
         showMicrophoneNotice(microphoneReadiness.observe(granted, noSetup))
     }
 

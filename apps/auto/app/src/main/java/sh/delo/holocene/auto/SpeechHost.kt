@@ -41,6 +41,8 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
 
     /** Every arbiter decision as compact JSON (the page posts it as a client event). */
     var onDecision: ((String) -> Unit)? = null
+    /** Native observer; independent of the page's JSON decision stream. */
+    var onArbiterDecision: ((SpeechDecision) -> Unit)? = null
 
     /** Held from arm() until the mic closes: the car pauses other media (the phone's Bluetooth audio, the radio). */
     private val recordingFocus = RecordingFocus(context, main)
@@ -168,6 +170,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
             .put("action", d.action).put("kind", d.kind).put("id", d.id.take(200)).put("seq", d.seq)
             .put("reason", d.reason.take(80)).put("mic", d.mic).put("at", wall).put("mono_ms", d.at)
         d.memoId?.let { o.put("memo_id", it) }
+        onArbiterDecision?.invoke(d)
         onDecision?.invoke(o.toString())
     }
 

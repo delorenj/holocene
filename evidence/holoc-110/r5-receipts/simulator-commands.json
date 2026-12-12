@@ -1,0 +1,368 @@
+[
+  {
+    "label": "fingerprint",
+    "time": 1797113353.4943597,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "getprop",
+      "ro.build.fingerprint"
+    ],
+    "code": 0,
+    "output": "Honda/emu_pub_honda_g_car/emu_pub_honda_g_car:13/ADA1318R1.250312.1/ADA1318R1.250312.1:user/release-keys\n"
+  },
+  {
+    "label": "install",
+    "time": 1797113354.000649,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "install",
+      "-r",
+      "-i",
+      "com.android.vending",
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "code": 0,
+    "output": "Performing Streamed Install\nSuccess\n"
+  },
+  {
+    "label": "revoke",
+    "time": 1797113354.0344222,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "revoke",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110",
+      "android.permission.RECORD_AUDIO"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "reverse",
+    "time": 1797113354.0364165,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "reverse",
+      "tcp:5190",
+      "tcp:5190"
+    ],
+    "code": 0,
+    "output": "5190\n"
+  },
+  {
+    "label": "park-initial",
+    "time": 1797113355.4669173,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 4209381124286\n"
+  },
+  {
+    "label": "launch",
+    "time": 1797113355.4876492,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "start",
+      "--user",
+      "10",
+      "-n",
+      "io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity",
+      "--es",
+      "sh.delo.holocene.extra.PAD_URL",
+      "http://localhost:5190/"
+    ],
+    "code": 0,
+    "output": "Starting: Intent { cmp=io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity (has extras) }\n"
+  },
+  {
+    "label": "drive-refusal",
+    "time": 1797113365.9519353,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 4313764170790\n"
+  },
+  {
+    "label": "record-missing",
+    "time": 1797113367.9735582,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "park-offer",
+    "time": 1797113376.433646,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 4324253243892\n"
+  },
+  {
+    "label": "wheel-cancel",
+    "time": 1797113385.4551597,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "86"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "cancel-top",
+    "time": 1797113389.4694364,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "activity",
+      "activities"
+    ],
+    "code": 0,
+    "output": "    topResumedActivity=ActivityRecord{ae1b36e u10 io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity} t1000413}\n"
+  },
+  {
+    "label": "cancel-permission",
+    "time": 1797113389.480541,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "cancel-audio",
+    "time": 1797113389.4967055,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "drive-again",
+    "time": 1797113390.9160187,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 4338755148026\n"
+  },
+  {
+    "label": "record-missing-again",
+    "time": 1797113392.937162,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "park-again",
+    "time": 1797113402.2829883,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 4349699742759\n"
+  },
+  {
+    "label": "wheel-confirm",
+    "time": 1797113411.4923322,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "dialog-top",
+    "time": 1797113414.8792977,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "activity",
+      "activities"
+    ],
+    "code": 0,
+    "output": "    topResumedActivity=ActivityRecord{f06f98 u10 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity} t1000413}\n"
+  },
+  {
+    "label": "dialog-down",
+    "time": 1797113415.1545706,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "down"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "dialog-grant",
+    "time": 1797113415.4998085,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "center"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "grant-permission",
+    "time": 1797113422.623089,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "grant-idle-audio",
+    "time": 1797113422.662265,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "drive-record",
+    "time": 1797113424.4676979,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 4372125759442\n"
+  },
+  {
+    "label": "explicit-record",
+    "time": 1797113426.5937705,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "record-audio",
+    "time": 1797113438.6588533,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "wheel-discard",
+    "time": 1797113438.7476723,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "86"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "discard-audio",
+    "time": 1797113442.8641098,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "logs",
+    "time": 1797113443.2428782,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe"
+    ],
+    "code": 0,
+    "output": ""
+  }
+]

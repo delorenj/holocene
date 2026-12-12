@@ -33,5 +33,8 @@ class MicrophoneReadiness {
         return request
     }
 
+    /** A cue that never completed may be offered again on a later external readiness edge. */
+    fun failed() { if (!offerOpen) parkedOfferAttempted = false }
+
     fun cancel() { offerOpen = false }
 }

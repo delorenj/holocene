@@ -1,0 +1,61 @@
+         1797113355.348 16987 16987 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797113355.525 16987 16987 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797113355525
+         1797113355.526 16987 16987 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797113355526
+         1797113355.526 16987 16987 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797113361.922 16987 16987 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797113361922
+         1797113364.320 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+         1797113364.342 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+         1797113367.662 16987 16987 I HoloceneSpeech: queued cue id=cue:failed:4317104 memo=- seq=0 mic=idle reason= at=1797113367662
+         1797113367.662 16987 16987 I HoloceneSpeech: start cue id=cue:failed:4317104 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797113367662
+         1797113367.662 16987 16987 I HoloceneWheel: tone ERROR
+         1797113368.337 16987 16987 I HoloceneWheel: tone ERROR out after 664 ms (460 ms long, presented, presented=10143/10143)
+         1797113368.339 16987 16987 I HoloceneWheel: say "Microphone access is off. Nothing recorded. Access will be offered when parked."
+         1797113373.314 16987 16987 I HoloceneSpeech: end cue id=cue:failed:4317104 memo=- seq=0 mic=idle reason= at=1797113373314
+         1797113374.811 16987 16987 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797113374.812 16987 16987 I HoloceneSpeech: queued cue id=microphone-offer:3 memo=- seq=0 mic=idle reason= at=1797113374812
+         1797113374.812 16987 16987 I HoloceneSpeech: start cue id=microphone-offer:3 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797113374812
+         1797113374.812 16987 16987 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797113380.767 16987 16987 I HoloceneSpeech: end cue id=microphone-offer:3 memo=- seq=0 mic=idle reason= at=1797113380767
+         1797113385.135 16987 16987 I HoloceneSpeech: queued cue id=action:4334576:1 memo=- seq=0 mic=idle reason= at=1797113385135
+         1797113385.135 16987 16987 I HoloceneSpeech: start cue id=action:4334576:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797113385135
+         1797113385.135 16987 16987 I HoloceneWheel: say "Microphone offer dismissed. Nothing recorded."
+         1797113388.003 16987 16987 I HoloceneSpeech: end cue id=action:4334576:1 memo=- seq=0 mic=idle reason= at=1797113388003
+         1797113389.310 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+         1797113389.325 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+         1797113392.619 16987 16987 I HoloceneSpeech: queued cue id=cue:failed:4342061 memo=- seq=0 mic=idle reason= at=1797113392619
+         1797113392.619 16987 16987 I HoloceneSpeech: start cue id=cue:failed:4342061 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797113392619
+         1797113392.620 16987 16987 I HoloceneWheel: tone ERROR
+         1797113393.330 16987 16987 I HoloceneWheel: tone ERROR out after 703 ms (460 ms long, presented, presented=10143/10143)
+         1797113393.331 16987 16987 I HoloceneWheel: say "Microphone access is off. Nothing recorded. Access will be offered when parked."
+         1797113398.464 16987 16987 I HoloceneSpeech: end cue id=cue:failed:4342061 memo=- seq=0 mic=idle reason= at=1797113398464
+         1797113400.259 16987 16987 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+         1797113400.274 16987 16987 I HoloceneSpeech: queued cue id=microphone-offer:6 memo=- seq=0 mic=idle reason= at=1797113400274
+         1797113400.336 16987 16987 I HoloceneSpeech: start cue id=microphone-offer:6 memo=- seq=0 mic=idle reason=waited_ms=76 at=1797113400336
+         1797113400.337 16987 16987 I HoloceneWheel: say "Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."
+         1797113407.916 16987 16987 I HoloceneSpeech: end cue id=microphone-offer:6 memo=- seq=0 mic=idle reason= at=1797113407915
+         1797113411.261 16987 16987 I HoloceneProbe: event=cancel t=4360702 gen=1 source=pause was_active=false
+         1797113411.261 16987 16987 I HoloceneProbe: event=released t=4360703 gen=1 reason="Activity paused; capture cancelled"
+         1797113411.263 16987 16987 I HoloceneProbe: Activity paused; capture cancelled
+         1797113415.729 16987 16987 I HoloceneSpeech: queued cue id=ui:4365171:1 memo=- seq=0 mic=idle reason= at=1797113415729
+         1797113415.730 16987 16987 I HoloceneSpeech: start cue id=ui:4365171:1 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797113415730
+         1797113415.736 16987 16987 I HoloceneWheel: say "Microphone granted. Ready; explicitly retry recording."
+         1797113415.841 16987 16987 I HoloceneSpeech: queued cue id=cue:failed:4365282 memo=- seq=0 mic=idle reason=behind_cue at=1797113415841
+         1797113420.055 16987 16987 I HoloceneSpeech: end cue id=ui:4365171:1 memo=- seq=0 mic=idle reason= at=1797113420054
+         1797113420.056 16987 16987 I HoloceneSpeech: start cue id=cue:failed:4365282 memo=- seq=0 mic=idle reason=waited_ms=4216 at=1797113420056
+         1797113420.056 16987 16987 I HoloceneWheel: tone ERROR
+         1797113420.855 16987 16987 I HoloceneWheel: tone ERROR out after 722 ms (460 ms long, presented, presented=10143/10143)
+         1797113420.866 16987 16987 I HoloceneWheel: say "Microphone not granted. Use the microphone access action and retry. Nothing recorded."
+         1797113422.676 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false
+         1797113422.748 16987 16987 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false
+         1797113426.296 16987 16987 I HoloceneSpeech: recording focus request gain=TRANSIENT_EXCLUSIVE usage=ASSISTANT result=1 media_active=false
+         1797113426.296 16987 16987 I HoloceneSpeech: halt cue id=cue:failed:4365282 memo=- seq=0 mic=idle reason=recording at=1797113426296
+         1797113426.308 16987 16987 I HoloceneSpeech: mic  id=arm:4375733 memo=- seq=0 mic=arming reason=arming at=1797113426308
+         1797113426.310 16987 16987 I HoloceneSpeech: deferred arming id=arm:4375733 memo=- seq=0 mic=arming reason=drain at=1797113426310
+         1797113426.651 16987 16987 I HoloceneSpeech: start arming id=arm:4375733 memo=- seq=0 mic=arming reason=arming at=1797113426651
+         1797113426.652 16987 16987 I HoloceneWheel: say "Recording for Synthetic fixture."
+         1797113428.571 16987 16987 I HoloceneWheel: tone START
+         1797113429.123 16987 16987 I HoloceneWheel: tone START out after 475 ms (244 ms long, presented, presented=5401/5401)
+         1797113429.127 16987 16987 I HoloceneSpeech: end arming id=arm:4375733 memo=- seq=0 mic=arming reason= at=1797113429126
+         1797113429.557 16987 16987 I HoloceneSpeech: mic  id= memo=- seq=0 mic=recording reason=recording at=1797113429557
+         1797113438.508 16987 16987 I HoloceneSpeech: mic  id= memo=- seq=0 mic=idle reason=idle at=1797113438508
+         1797113438.512 16987 16987 I HoloceneSpeech: recording focus released

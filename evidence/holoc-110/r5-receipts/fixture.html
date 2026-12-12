@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>HOLOC-110 synthetic microphone fixture</title></head><body><h1>HOLOC-110 silent fixture</h1><p id="status">ready</p><script>
+let n=0, current='';
+window.__hnHost=(state)=>{document.body.dataset.host=JSON.stringify(state)};
+window.__hnControl=(x)=>{document.querySelector('#status').textContent=JSON.stringify(x); if(x.action==='toggle_record'){current='fixture:'+(++n);HoloceneNative.beginCapture(current,'Synthetic fixture')} if(x.action==='cancel' && current) HoloceneNative.cancelCapture(current)};
+window.__hnCaptureStarted=(id,ok,reason)=>{document.querySelector('#status').textContent=JSON.stringify({id,ok,reason}); if(!ok) HoloceneNative.padEvent(JSON.stringify({t:'failed',reason})); else HoloceneNative.padEvent(JSON.stringify({t:'recording'}))};
+window.__hnCapturePermission=(id,state)=>{document.querySelector('#status').textContent=JSON.stringify({id,state})};
+window.__hnCaptureCancelled=(id)=>{document.querySelector('#status').textContent='cancelled '+id};
+</script></body></html>
