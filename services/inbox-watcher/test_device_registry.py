@@ -154,6 +154,97 @@ class RegistryTests(unittest.TestCase):
                 finally:
                     for srv in (relay, bao, jev): srv.shutdown(); srv.server_close()
 
+    def test_real_http_admission_bounds_and_upstream_refresh(self):
+        from concurrent.futures import ThreadPoolExecutor
+        counts = {'device': 0, 'upstream': 0, 'jev': 0, 'active': 0, 'peak': 0}
+        lock = threading.Lock(); gate = threading.Event(); entered = threading.Event()
+        blocking = [False]; upstream_value: list[str | None] = [UP]
+        class Bao(BaseHTTPRequestHandler):
+            def do_GET(self):
+                item = self.path.rsplit('/', 1)[-1]
+                with lock:
+                    if item == 'u' * 26:
+                        counts['upstream'] += 1
+                    else:
+                        counts['device'] += 1
+                    counts['active'] += 1
+                    counts['peak'] = max(counts['peak'], counts['active'])
+                    if blocking[0] and counts['active'] == 2: entered.set()
+                try:
+                    if blocking[0]: gate.wait(1.0)
+                    value = {'a' * 26: A, 'b' * 26: B, 'u' * 26: upstream_value[0]}.get(item)
+                    if value is None:
+                        self.send_response(404); self.end_headers(); return
+                    body = json.dumps({'data': {'data': {'origin': 'native', 'item': {'id': item, 'fields': [{'id': 'credential', 'label': 'credential', 'value': value}]}}, 'metadata': {'version': 1}}}).encode()
+                    self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError): pass
+                finally:
+                    with lock: counts['active'] -= 1
+            def log_message(self, format, *args): pass
+        now = datetime.now(timezone.utc).isoformat()
+        source = dict(agentId='alpha-pm', sourceSessionId='session-1', sourceThreadId='thread-1', sourceEventIds=['event-1'], sourceAt=now, generatedAt=now, asOf=now, status='available', text='Fixture.')
+        class Jev(BaseHTTPRequestHandler):
+            def do_GET(self):
+                with lock: counts['jev'] += 1
+                body = json.dumps(source).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+            def log_message(self, format, *args): pass
+        class Desk:
+            def voice_choice(self, *args, **kwargs): return {'effective_voice': 'fixture', 'source': 'profile'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); f = SourceFixture(root)
+            registry.revoke_device(f.registry, 'install-a')
+            bao = ThreadingHTTPServer(('127.0.0.1', 0), Bao); jev = ThreadingHTTPServer(('127.0.0.1', 0), Jev)
+            for srv in (bao, jev): threading.Thread(target=srv.serve_forever, daemon=True).start()
+            token = root / 'token'; token.write_text('synthetic')
+            cfg = root / 'router.json'; cfg.write_text(json.dumps({'mode': 'primary', 'bao_addr': f'http://127.0.0.1:{bao.server_port}', 'token_file': str(token)}))
+            with patch.dict(os.environ, {'OP_ROUTER_CONFIG': str(cfg), 'XDG_STATE_HOME': str(root / 'state')}):
+                consumer = pad_digest.Consumer({}, Desk(), lambda *args: b'audio', jev_url=f'http://127.0.0.1:{jev.server_port}', route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU)
+                relay = pad_digest.server(consumer, 0); threading.Thread(target=relay.serve_forever, daemon=True).start()
+                base = f'http://127.0.0.1:{relay.server_port}'
+                path = '/v1/pad-digest?agentId=alpha-pm'
+                def request(header=None, target=path):
+                    req = urllib.request.Request(base + target, headers={'Authorization': header} if header else {})
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as response: return response.status, json.load(response)
+                    except urllib.error.HTTPError as error:
+                        with error: return error.code, json.load(error)
+                try:
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        self.assertEqual(list(pool.map(lambda _: request()[0], range(6))), [401] * 6)
+                    self.assertEqual(request('Bearer bad')[0], 401)
+                    self.assertEqual(request('Bearer ' + ('x' * 40))[0], 401)
+                    self.assertEqual(request('Bearer ' + A)[0], 401)
+                    self.assertEqual(request('Bearer ' + B, '/invalid')[0], 400)
+                    self.assertEqual((counts['device'], counts['upstream'], counts['jev']), (0, 0, 0))
+                    blocking[0] = True
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        first = [pool.submit(request, 'Bearer ' + B) for _ in range(2)]
+                        self.assertTrue(entered.wait(3))
+                        self.assertEqual(request('Bearer ' + B)[0], 503)
+                        self.assertEqual(counts['upstream'], 0)
+                        gate.set()
+                        self.assertEqual([future.result()[0] for future in first], [200, 200])
+                    blocking[0] = False
+                    self.assertLessEqual(counts['peak'], 2)
+                    digest = request('Bearer ' + B)[1]
+                    summary = '/v1/pad-summary?agentId=alpha-pm&sourceSessionId=session-1&digestId=' + digest['digestId']
+                    for replacement in (None, 'rotated-' + 'r' * 40):
+                        upstream_value[0] = UP
+                        def render(*args):
+                            upstream_value[0] = replacement
+                            return b'audio'
+                        consumer.render = render
+                        before = (counts['upstream'], counts['jev'])
+                        self.assertEqual(request('Bearer ' + B, summary)[0], 503)
+                        self.assertEqual(counts['upstream'] - before[0], 2)
+                        self.assertEqual(counts['jev'] - before[1], 1)
+                    upstream_value[0] = UP; consumer.render = lambda *args: b'audio'
+                    self.assertEqual(request('Bearer ' + B, summary)[0], 200)
+                finally:
+                    gate.set()
+                    for srv in (relay, bao, jev): srv.shutdown(); srv.server_close()
+
     def test_many_revoked_identities_do_not_exhaust_active_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'devices.json'

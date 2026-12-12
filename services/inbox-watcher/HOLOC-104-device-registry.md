@@ -51,9 +51,10 @@ Unknown, revoked, malformed, inaccessible or unresolvable matching entries fail 
 an unavailable revoked or unrelated active reference does not block a healthy entry.
 A changed active source value fails closed, including a duplicate of another bearer.
 Each router lookup has a 1.35-second budget; focus also has a 2.5-second subprocess
-bound. Registry-mode digest starts a 4.2-second total budget, resolves authentication
-and explicit Jev delegation concurrently, reserves time for final authentication and
-bounds upstream HTTP to 1.2 seconds. Summary mode uses a 28-second budget; synthesis
+bound. Registry-mode digest starts a 4.2-second total budget, validates the request,
+acquires one of two work slots, authenticates the installation, then resolves explicit
+Jev delegation. It reserves time for final authentication and bounds upstream HTTP to
+1.2 seconds. Summary mode uses a 28-second budget; synthesis
 and filesystem operations retain their existing separate limits. These are operational
 bounds, not guarantees under hostile filesystem stalls or scheduler overload. Focus
 checks at request admission, not after a sidecar call has started, so revocation cannot
@@ -78,7 +79,8 @@ Errors and responses must not include credentials or references.
 `HOLOCENE_JEV_UPSTREAM_REF` must explicitly name a currently Jev-accepted
 `op://DeLoSecrets/<item>/<field>` reference. After local enrollment authentication,
 the digest consumer resolves it through the same sole-mode source for each Jev fetch;
-no arbitrary installation secret is chosen automatically. Missing, invalid or
+a summary resolves it again after rendering and fails closed if it has changed or is
+unavailable before a second fetch. No arbitrary installation secret is chosen automatically. Missing, invalid or
 unresolvable upstream reference returns generic 503; failed local authentication
 returns 401. Revocation is rechecked before returning a digest, after synthesis and
 before returning summary audio. No in-flight operation can retroactively cancel a

@@ -13,7 +13,6 @@ import os
 import re
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
 import time
 import urllib.parse
 from datetime import datetime
@@ -157,19 +156,12 @@ class Consumer:
     def read(self, path, header):
         summary_request = urllib.parse.urlsplit(path).path == "/v1/pad-summary"
         deadline = time.monotonic() + (28 if summary_request else 4.2) if self.registry_path is not None else None
-        upstream = None
-        if self.registry_path is not None and self.upstream_ref:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                auth = pool.submit(self.authorized, header, deadline)
-                delegation = pool.submit(self.upstream_bearer, header, deadline)
-                if not auth.result():
-                    return 401, {"error": "unauthorized"}
-                try:
-                    upstream = delegation.result()
-                except Exception:
-                    return 503, {"error": "unavailable"}
-        elif not self.authorized(header, deadline):
+        if not isinstance(header, str) or len(header) > 4096 or not header.startswith("Bearer ") or not header[7:]:
             return 401, {"error": "unauthorized"}
+        if self.registry_path is not None:
+            from device_registry import valid_secret
+            if not valid_secret(header[7:]):
+                return 401, {"error": "unauthorized"}
         url = urllib.parse.urlsplit(path)
         q = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         summary = url.path == "/v1/pad-summary"
@@ -185,8 +177,10 @@ class Consumer:
         if not self.slots.acquire(blocking=False):
             return 503, {"error": "unavailable"}
         try:
+            if not self.authorized(header, deadline):
+                return 401, {"error": "unauthorized"}
             query = urllib.parse.urlencode({"agentId": agent, **({"sourceSessionId": session} if session else {})})
-            upstream = upstream if upstream is not None else self.upstream_bearer(header, deadline)
+            upstream = self.upstream_bearer(header, deadline)
             target = f"{self.jev_url}/v1/agent-session-digest?{query}"
             remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
             if remaining <= 0:
@@ -212,6 +206,10 @@ class Consumer:
             # Render latency must not turn a once-fresh digest into eligible speech.
             if not self.authorized(header, deadline):
                 return 401, {"error": "unauthorized"}
+            fresh_upstream = self.upstream_bearer(header, deadline)
+            if not hmac.compare_digest(fresh_upstream, upstream):
+                raise ValueError("upstream changed")
+            upstream = fresh_upstream
             remaining = 5 if deadline is None else min(1.2, deadline - time.monotonic() - 1.4)
             if remaining <= 0:
                 raise TimeoutError("summary deadline")
