@@ -7,22 +7,37 @@ const obj = (body: unknown): Record<string, unknown> => body && typeof body === 
 
 /** Mount only when all production dependencies are explicitly configured. */
 export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options: Options) {
+  let verifying = 0;
   await app.register(async scope => {
     scope.setErrorHandler((_error, _req, reply) => reply.code(400).send({ error: "invalid_request" }));
     // Count before body parsing so malformed JSON and oversized attempts cannot evade limits.
     scope.addHook("onRequest", async (req, reply) => {
       const path = req.url.split("?")[0];
-      const action = path.endsWith("/approve") ? "approve" : path.endsWith("/redeem") ? "redeem" : path.endsWith("/status") ? "status" : "create";
+      if (path.endsWith("/approve") || path.endsWith("/recover")) {
+        if (!req.headers.authorization?.startsWith("Bearer ")) {
+          try { options.store.limit("approve_anonymous"); } catch { return reply.code(429).send({ error: "rate_limited" }); }
+          return reply.code(403).send({ error: "forbidden" });
+        }
+        if (verifying >= 8) return reply.code(503).send({ error: "unavailable" });
+        verifying++;
+        let authorized = false;
+        try { authorized = await googleOperator(req.headers.authorization.slice(7), options.auth); } finally { verifying--; }
+        try { options.store.limit(authorized ? (path.endsWith("/recover") ? "recover" : "approve") : "approve_anonymous"); }
+        catch { return reply.code(429).send({ error: "rate_limited" }); }
+        if (!authorized) return reply.code(403).send({ error: "forbidden" });
+        return;
+      }
+      const action = path.endsWith("/redeem") ? "redeem" : path.endsWith("/status") ? "status" : "create";
       try { options.store.limit(action); } catch (e) {
         if (e instanceof EnrollmentError) return reply.code(e.status).send({ error: e.code });
         return reply.code(503).send({ error: "unavailable" });
       }
     });
-    const handle = (action: "create" | "approve" | "redeem" | "status", fn: (req: FastifyRequest) => unknown | Promise<unknown>) => async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
+    const handle = (action: "create" | "approve" | "recover" | "redeem" | "status", fn: (req: FastifyRequest) => unknown | Promise<unknown>) => async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
       reply.header("Cache-Control", "no-store");
       try {
         if (req.url.includes("?")) throw new EnrollmentError(400, "invalid_request");
-        if (action !== "approve" && req.headers.origin !== undefined) throw new EnrollmentError(403, "origin_forbidden");
+        if (action !== "approve" && action !== "recover" && req.headers.origin !== undefined) throw new EnrollmentError(403, "origin_forbidden");
         return await fn(req);
       } catch (e) {
         if (e instanceof EnrollmentError) return reply.code(e.status).send({ error: e.code });
@@ -33,11 +48,16 @@ export async function registerAutoEnrollmentRoutes(app: FastifyInstance, options
     scope.post("/api/auto-enrollment/confirm", { bodyLimit: 4096 }, handle("create", req => { const b = obj(req.body); return options.store.confirm(b.request_id, b.proof); }));
     scope.post("/api/auto-enrollment/status", { bodyLimit: 4096 }, handle("status", req => options.store.status(obj(req.body).request_id)));
     scope.post("/api/auto-enrollment/redeem", { bodyLimit: 4096 }, handle("redeem", req => { const b = obj(req.body); return options.store.redeem(b.request_id, b.proof, options.issuer, options.registry); }));
-    scope.post("/api/auto-enrollment/approve", { bodyLimit: 4096 }, handle("approve", async req => {
+    const requireOrigin = (req: FastifyRequest) => {
       if (!options.operatorOrigin || req.headers.origin !== options.operatorOrigin || (req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase() !== "application/json") throw new EnrollmentError(403, "forbidden");
-      const authorization = req.headers.authorization;
-      if (!authorization?.startsWith("Bearer ") || !await googleOperator(authorization.slice(7), options.auth)) throw new EnrollmentError(403, "forbidden");
+    };
+    scope.post("/api/auto-enrollment/approve", { bodyLimit: 4096 }, handle("approve", async req => {
+      requireOrigin(req);
       return options.store.approve(obj(req.body).code);
+    }));
+    scope.post("/api/auto-enrollment/recover", { bodyLimit: 4096 }, handle("recover", async req => {
+      requireOrigin(req);
+      return options.store.recover(obj(req.body).request_id, options.registry);
     }));
   });
 }

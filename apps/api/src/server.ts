@@ -37,10 +37,9 @@ import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobi
 import { registerMobileDeployHubRoutes } from "./mobile-deploy-hub.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
-import { registerHttpPolicy, isEnrollmentPath } from "./http-policy.js";
-import { EnrollmentStore } from "./auto-enrollment-store.js";
-import { registerAutoEnrollmentRoutes } from "./auto-enrollment-routes.js";
-import { pythonRegistry, routerIssuer } from "./auto-enrollment-adapters.js";
+import { registerHttpPolicy } from "./http-policy.js";
+import { enrollmentSafeRequestLog } from "./auto-enrollment-log.js";
+import { registerConfiguredAutoEnrollment } from "./auto-enrollment-config.js";
 import { registerInvocationControlRoutes } from "./invocation-control.js";
 import {
   getToolingStat,
@@ -60,25 +59,8 @@ import {
 const N8N_WEBHOOK_BASE_URL = (process.env.N8N_WEBHOOK_BASE_URL ?? "https://n8n.delo.sh").replace(/\/$/, "");
 const N8N_WEBHOOK_AUTH_HEADER = process.env.N8N_WEBHOOK_AUTH_HEADER ?? "";
 
-const app = Fastify({ logger: { serializers: { req(req) {
-  if (isEnrollmentPath(req.url ?? "") || (req.url ?? "").includes("%")) return { method: req.method, url: "[redacted]" };
-  return { method: req.method, url: (req.url ?? "").split("?")[0], hostname: req.hostname, remoteAddress: req.ip, remotePort: req.socket?.remotePort };
-} } } });
-// Opt-in configuration is fail-closed. No configuration or credential is created here.
-const enrollmentConfig = {
-  db: process.env.HOLOCENE_AUTO_ENROLLMENT_DB,
-  module: process.env.HOLOCENE_AUTO_REGISTRY_MODULE,
-  registry: process.env.HOLOCENE_DEVICE_REGISTRY,
-  audience: process.env.HOLOCENE_AUTO_GOOGLE_AUDIENCE,
-  operator: process.env.HOLOCENE_AUTO_OPERATOR_EMAIL,
-  origin: process.env.HOLOCENE_AUTO_OPERATOR_ORIGIN,
-};
-if (Object.values(enrollmentConfig).every(Boolean)) {
-  const store = new EnrollmentStore(enrollmentConfig.db!);
-  await registerAutoEnrollmentRoutes(app, { store, issuer: routerIssuer(), registry: pythonRegistry(enrollmentConfig.module!, enrollmentConfig.registry!),
-    auth: { audience: enrollmentConfig.audience!, operators: [enrollmentConfig.operator!] }, operatorOrigin: enrollmentConfig.origin! });
-  app.addHook("onClose", async () => store.close());
-}
+const app = Fastify({ logger: { serializers: { req: enrollmentSafeRequestLog } } });
+await registerConfiguredAutoEnrollment(app, process.env);
 const eventCollector = createEventCollector(app.log);
 await registerEventRoutes(app, eventCollector);
 registerHookHubRoutes(app, eventCollector);

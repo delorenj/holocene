@@ -17,10 +17,20 @@ function child(program: string, args: string[], input: string): Promise<void> {
 
 /** Runs the actual HOLOC-104 module. Missing/unlanded module or registry is denial. */
 export function pythonRegistry(modulePath: string, registryPath: string): EnrollmentRegistry {
-  return { async enroll(id, reference) {
-    const script = "import importlib.util,json,sys\ns=importlib.util.spec_from_file_location('device_registry',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nr=json.load(sys.stdin);m.put_device(sys.argv[2],r['id'],r['ref'])";
-    await child("/usr/bin/python3", ["-I", "-B", "-c", script, modulePath, registryPath], JSON.stringify({ id, ref: reference }));
-  } };
+  return {
+    async ready() {
+      const script = "import importlib.util,inspect,sys\ns=importlib.util.spec_from_file_location('device_registry',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nassert 'expected_digest' in inspect.signature(m.put_device).parameters\nassert callable(getattr(m,'revoke_matching',None))";
+      await child("/usr/bin/python3", ["-I", "-B", "-c", script, modulePath], "");
+    },
+    async enroll(id, reference, expectedDigest) {
+      const script = "import importlib.util,json,sys\ns=importlib.util.spec_from_file_location('device_registry',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nr=json.load(sys.stdin);m.put_device(sys.argv[2],r['id'],r['ref'],expected_digest=r['digest'])";
+      await child("/usr/bin/python3", ["-I", "-B", "-c", script, modulePath, registryPath], JSON.stringify({ id, ref: reference, digest: expectedDigest }));
+    },
+    async revokeMatching(id, reference) {
+      const script = "import importlib.util,json,sys\ns=importlib.util.spec_from_file_location('device_registry',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nr=json.load(sys.stdin);m.revoke_matching(sys.argv[2],r['id'],r['ref'])";
+      await child("/usr/bin/python3", ["-I", "-B", "-c", script, modulePath, registryPath], JSON.stringify({ id, ref: reference }));
+    },
+  };
 }
 
 /** Production source adapter: sole-mode router via a memfd config, never command-line secret. */

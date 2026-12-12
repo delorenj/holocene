@@ -4,7 +4,17 @@ const GOOGLE_JWKS = "https://www.googleapis.com/oauth2/v3/certs";
 export type GoogleAuthConfig = { audience: string; operators: readonly string[]; keys?: () => Promise<unknown>; now?: () => number };
 
 /** Fetch only the pinned Google key endpoint. Refuse redirects, large responses and long stalls. */
+let keysCache: { until: number; value: unknown } | undefined;
+let keysPending: Promise<unknown> | undefined;
 export async function googleKeys(): Promise<unknown> {
+  if (keysCache && keysCache.until > Date.now()) return keysCache.value;
+  if (keysPending) return keysPending;
+  keysPending = fetchGoogleKeys();
+  try {
+    const value = await keysPending; keysCache = { value, until: Date.now() + 300000 }; return value;
+  } finally { keysPending = undefined; }
+}
+async function fetchGoogleKeys(): Promise<unknown> {
   const response = await fetch(GOOGLE_JWKS, { redirect: "error", signal: AbortSignal.timeout(3000) });
   if (!response.ok || !response.body) throw new Error("keys unavailable");
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
