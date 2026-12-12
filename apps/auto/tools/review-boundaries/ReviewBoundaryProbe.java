@@ -9,7 +9,14 @@ import sh.delo.holocene.auto.*;
 public class ReviewBoundaryProbe {
   static Unsafe U;
   static { try { var f=Unsafe.class.getDeclaredField("theUnsafe"); f.setAccessible(true); U=(Unsafe)f.get(null); } catch(Exception e){throw new RuntimeException(e);} }
-  static Object alloc(Class<?> c)throws Exception{Object o=U.allocateInstance(c);if(c==MainActivity.class)put(o,"microphoneReadiness",new MicrophoneReadiness());return o;}
+  static Object alloc(Class<?> c)throws Exception{Object o=U.allocateInstance(c);if(c==MainActivity.class){put(o,"microphoneReadiness",new MicrophoneReadiness());put(o,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->{try{return fixtureNativeAccess();}catch(Exception e){throw new RuntimeException(e);}}));put(o,"enrollmentWheel$delegate",kotlin.LazyKt.lazy(()->{try{var ctor=Class.forName("sh.delo.holocene.auto.EnrollmentWheelCoordinator").getDeclaredConstructors()[0];ctor.setAccessible(true);return ctor.newInstance(get(o,"spokenActions"),(kotlin.jvm.functions.Function2<String,kotlin.jvm.functions.Function0<Unit>,Unit>)(text,heard)->Unit.INSTANCE,(kotlin.jvm.functions.Function0<Unit>)()->Unit.INSTANCE);}catch(Exception e){throw new RuntimeException(e);}}));}return o;}
+  static Object fixtureNativeAccess()throws Exception {
+    Object access=alloc(Class.forName("sh.delo.holocene.auto.AutoNativeAccess"));Object coordinator=alloc(Class.forName("sh.delo.holocene.auto.EnrollmentCoordinator"));Object controller=alloc(Class.forName("sh.delo.holocene.auto.AutoEnrollmentController"));
+    Class<?> view=Class.forName("sh.delo.holocene.auto.EnrollmentView"),phase=Class.forName("sh.delo.holocene.auto.EnrollmentPhase"),resolver=Class.forName("sh.delo.holocene.auto.CredentialResolver");
+    var ctor=view.getDeclaredConstructors()[0];ctor.setAccessible(true);put(controller,"view",ctor.newInstance(Enum.valueOf((Class)phase,"IDLE"),null));
+    var credential=DeviceCredential.class.getDeclaredConstructor(String.class,String.class);credential.setAccessible(true);Object fake=credential.newInstance("fixture","synthetic");
+    put(coordinator,"resolver",Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{resolver},(p,m,a)->fake));put(coordinator,"controller",controller);put(access,"coordinator",coordinator);return access;
+  }
   static void put(Object o,String n,Object v)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);f.set(o,v);}
   static Object get(Object o,String n)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
   static Object invoke(Object o,String n,Class<?>[] t,Object...a)throws Exception{var m=o.getClass().getDeclaredMethod(n,t);m.setAccessible(true);return m.invoke(o,a);}

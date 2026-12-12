@@ -1,0 +1,7 @@
+[deploy] $ ref="$(sed -n 's#^ *uses: delorenj/mobile-deploy-hub/\.github/workflows/mobile-deploy\.yml@\([A-Za-z0-9._/-]*\)$#\1#p' .github/workflows/deploy.yml)"
+DEPLOY_WARNING local HEAD e596f353 is not main on GitHub (96b1c98d); the deploy builds main, not this checkout
+DEPLOY_NOTE Android target res-holocene-auto: no S26 preflight; the gate verifies the policy-selected device
+DEPLOY_DISPATCH delorenj/holocene dry run bump=patch platform=both metered=auto main=96b1c98d hub=v1 (newest earlier run: 49031528734)
+DEPLOY_RUN 49035962778 https://github.com/delorenj/holocene/actions/runs/49035962778
+DEPLOY_WATCH run 49035962778: in_progress (0 min)
+DEPLOY_GREEN run 49035962778 dry run https://github.com/delorenj/holocene/actions/runs/49035962778
