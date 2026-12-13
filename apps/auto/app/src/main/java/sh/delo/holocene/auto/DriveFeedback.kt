@@ -59,6 +59,9 @@ class DriveFeedback(context: Context) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
+    /** Only already-initialized TTS can deliver a moment-bound result without a delayed startup queue. */
+    fun readyNow(): Boolean = ready && !failed
+
     /** Warm up the engine so the first phrase is not delayed by TTS initialisation. */
     fun prepare() {
         if (tts != null || failed) return

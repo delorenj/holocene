@@ -425,11 +425,7 @@ data class PadEvent(val type: String, val id: String = "", val name: String = ""
 object DriveSpeech {
     enum class Tone { START, STOP, SENT, ERROR }
 
-    /**
-     * Spoken once when the permission dialog is answered with a grant. The host speaks it natively when the grant reaches the
-     * page that asked ([AgentPadHost]); the page's own `ready` event carries the same words, so [MainActivity] drops that
-     * second copy when the native one was spoken (HOLOC-95 SR-1), and keeps it when it was not.
-     */
+    /** Explicit result wording; its one immediate-only owner is the Android permission callback. */
     const val MIC_GRANTED_RETRY = "Microphone granted. Ready; explicitly retry recording."
     const val PERMISSION_PENDING = "permission_pending_retry"
     const val MIC_PERMISSION_PENDING = "Microphone permission is awaiting an answer. Retry explicitly after it closes."

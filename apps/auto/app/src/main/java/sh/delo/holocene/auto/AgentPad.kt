@@ -232,7 +232,7 @@ class AgentPadHost(
 
     /** Selection / recording / send events from the page, for spoken and audible feedback. */
     var onPadEvent: ((PadEvent) -> Unit)? = null
-    internal var onNativeGrantCue: (() -> Unit)? = null
+    internal var onMicrophoneResult: ((String) -> Unit)? = null
     internal var onEnrollmentNeeded: (() -> Unit)? = null
 
     /**
@@ -490,7 +490,6 @@ class AgentPadHost(
         nativePermissionAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        if (granted) onNativeGrantCue?.invoke()
         startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
 
@@ -515,8 +514,15 @@ class AgentPadHost(
             val wanted = focusPending && answered.owner == focusPermissionOwner && answered.owner == digestPageNonce
             focusPending = false
             focusPermissionOwner = null
-            if (ok && wanted && web != null && surface == AgentPadPolicy.SURFACE_WINGMAN && AgentPadPolicy.isPadUrl(web?.url, devUrl)) focusCaptureState("Microphone granted. Ready; explicitly retry spoken capture.")
-            else if (wanted) focusCaptureState("Capture permission denied or page no longer available.")
+            if (ok && wanted && web != null && surface == AgentPadPolicy.SURFACE_WINGMAN && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                val message = "Microphone granted. Ready; explicitly retry spoken capture."
+                onMicrophoneResult?.invoke(message)
+                focusCaptureState(message, alreadySpoken = true)
+            } else if (wanted) {
+                val message = "Capture permission denied or page no longer available."
+                onMicrophoneResult?.invoke(message)
+                focusCaptureState(message, alreadySpoken = true)
+            }
             return
         }
         if (requestCode == REQUEST_NATIVE_MIC) {
@@ -528,6 +534,7 @@ class AgentPadHost(
                 if (nativePermissionAttempt == answered.owner) nativePermissionAttempt = null
                 return
             }
+            if (visible || consentPaused) onMicrophoneResult?.invoke(if (ok) DriveSpeech.MIC_GRANTED_RETRY else "Microphone permission denied. Nothing recorded.")
             if (visible) completeNativeConsent(answered, ok)
             else if (consentPaused) deferredConsent = answered to ok
             else captureAttempt?.let { cancelNativeAttempt(it) }
@@ -542,7 +549,7 @@ class AgentPadHost(
         heldOwner = null
         // Permission consent never grants a waiting getUserMedia request: the page must retry.
         request.deny()
-        if (granted) speakUi(DriveSpeech.MIC_GRANTED_RETRY)
+        onMicrophoneResult?.invoke(if (granted) DriveSpeech.MIC_GRANTED_RETRY else "Microphone permission denied. Nothing recorded.")
     }
 
     private fun resolve(request: PermissionRequest, micGranted: Boolean, padAlive: Boolean = visible && web != null) {

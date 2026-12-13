@@ -164,6 +164,14 @@ Updated Pad refuses native capture on an older/unsupported/incomplete v2 host ra
 uncorrelated recording. Parent delivery must pair the reviewed Pad and hub native candidate. This is a
 coordinated source-delivery requirement, **not proof of installed parity**, and authorizes no manual install.
 
+Explicit Android microphone grant and denial results share one immediate-only speech policy across
+Activity, native note, WebView and Wingman focus: they may be spoken only when the Activity's
+`speaking()` context predicate is false. When it is true, suppress the result, without interrupting
+or queueing it. Even when false, drop it if speech, queued work, capture or a speaker tail prevents
+immediate playback, including while the TTS engine is not ready. The result is not replayed on resume or by the page; existing page/status and
+permission outcomes remain unchanged. This predicate describes driving/feedback context, not whether
+audio is currently playing.
+
 The existing `/upload/operator` and `/upload/events` observer now has one shared owner for Pad and Wingman,
 using the unchanged `callhold.ts` trust, fail-open and car-presence policy. Private focus/original/mention/
 project/monitoring text and spoken action labels wait for boot observation and are not handed to playback
@@ -222,7 +230,7 @@ testing on a device or the sim:
   parked. Moving with no grant is the platform-blocked NO_SETUP case: one spoken refusal, no dialog.
 - `auto:dev --grant-mic` and `pm grant` still work for debug runs, but they hide that first-use path: do not use them for
   the first-use cases, and do not count a run that did as proof of it.
-- The grant cue is spoken once ("Microphone granted. Ready; explicitly retry recording."). A grant never records.
+- A grant result may be spoken once under the immediate-only policy above; a grant never records.
 - While the system dialog is open the Pad's 20 s start watchdog is suspended (up to a 120 s ceiling) by the host's
   `__hnCapturePermission(attempt, 'pending')` signal. The host still ends the attempt on the answer, on Cancel, on
   teardown and on a real background.
