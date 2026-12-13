@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Compile/run actual candidate bytecode probes with narrow framework effects stubbed. No device calls."""
-import os, pathlib, subprocess, tempfile
+import argparse, os, pathlib, subprocess, tempfile
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--grant-cues-only', action='store_true', help='Run the independent permission grant reset/focus/expiry probes only')
+args = parser.parse_args()
 root = pathlib.Path(__file__).resolve().parents[3]
 scratch = pathlib.Path(os.environ['TMPDIR']).resolve()
 if 'holocene-pm/cache/scratch' not in str(scratch):
     raise SystemExit('TMPDIR must be profile scratch, never /tmp')
 work = pathlib.Path(tempfile.mkdtemp(prefix='native-boundaries-', dir=scratch))
 stubs = {
-'android/os/SystemClock.java': 'package android.os; public final class SystemClock { public static long now=1000; public static long elapsedRealtime(){return now;} public static long uptimeMillis(){return now;} }',
+'android/os/SystemClock.java': 'package android.os; public final class SystemClock { public static long now=1000; public static boolean advance; public static long elapsedRealtime(){long t=now;if(advance)now++;return t;} public static long uptimeMillis(){return now;} }',
 'android/os/Looper.java': 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
 'android/os/Handler.java': 'package android.os; public class Handler { public Handler(){} public Handler(Looper l){} public boolean queued=false; public final java.util.List<Runnable> posted=new java.util.ArrayList<>(),delayed=new java.util.ArrayList<>(); public boolean post(Runnable r){if(queued)posted.add(r);else r.run();return true;} public void drain(){int n=0;while(!posted.isEmpty()){if(++n>100)throw new AssertionError("post loop");posted.remove(0).run();}} public boolean postDelayed(Runnable r,long ms){delayed.add(r);return true;} public void removeCallbacks(Runnable r){posted.remove(r);delayed.remove(r);} public void removeCallbacksAndMessages(Object t){posted.clear();delayed.clear();} }',
 'android/util/Log.java': 'package android.util; public class Log {public static final java.util.List<String> lines=new java.util.ArrayList<>(); public static int i(String t,String m){lines.add(m);return 0;} public static int w(String t,String m){return 0;} }',
@@ -42,7 +45,7 @@ stubs = {
 'android/util/Base64.java': 'package android.util; public class Base64 {public static String encodeToString(byte[] b,int f){return java.util.Base64.getEncoder().encodeToString(b);} }',
 'android/media/AudioAttributes.java': 'package android.media; public class AudioAttributes { public static class Builder {public Builder setUsage(int x){return this;} public Builder setContentType(int x){return this;} public AudioAttributes build(){return new AudioAttributes();}} }',
 'android/speech/SpeechRecognizer.java': 'package android.speech; public class SpeechRecognizer { public boolean cancelled,destroyed,listening; public static boolean isRecognitionAvailable(android.content.Context c){return true;} public static SpeechRecognizer createSpeechRecognizer(android.content.Context c){return new SpeechRecognizer();} public void cancel(){cancelled=true;} public void destroy(){destroyed=true;} public void setRecognitionListener(RecognitionListener r){} public void startListening(android.content.Intent i){listening=true;} public void stopListening(){} }',
-'android/media/AudioManager.java': 'package android.media; public class AudioManager {public interface OnAudioFocusChangeListener {void onAudioFocusChange(int c);} public boolean isMusicActive(){return false;} public int requestAudioFocus(AudioFocusRequest r){return 1;} public int abandonAudioFocusRequest(AudioFocusRequest r){return 1;} }',
+'android/media/AudioManager.java': 'package android.media; public class AudioManager {public interface OnAudioFocusChangeListener {void onAudioFocusChange(int c);} public int requestResult=1,requests; public boolean isMusicActive(){return false;} public int requestAudioFocus(AudioFocusRequest r){requests++;return requestResult;} public int abandonAudioFocusRequest(AudioFocusRequest r){return 1;} }',
 'android/media/AudioFocusRequest.java': 'package android.media; public class AudioFocusRequest { public static class Builder { public Builder(int g){} public Builder setAudioAttributes(AudioAttributes a){return this;} public Builder setOnAudioFocusChangeListener(AudioManager.OnAudioFocusChangeListener l,android.os.Handler h){return this;} public AudioFocusRequest build(){return new AudioFocusRequest();} } }',
 'android/speech/tts/TextToSpeech.java': 'package android.speech.tts; public class TextToSpeech {public final java.util.List<String> spoken=new java.util.ArrayList<>(); public boolean stopped,speaking=true; public int speak(CharSequence t,int q,android.os.Bundle b,String id){spoken.add(t.toString());return 0;} public boolean isSpeaking(){return speaking;} public int stop(){stopped=true;return 0;} }',
 'org/json/JSONObject.java': 'package org.json; public class JSONObject {public static String quote(String s){return "\\\""+s+"\\\"";} public JSONObject put(String k,Object v){return this;} public JSONObject put(String k,int v){return this;} public JSONObject put(String k,long v){return this;} }',
@@ -55,4 +58,4 @@ classes=root/'apps/auto/app/build/tmp/kotlin-classes/debug'
 cp=os.pathsep.join(map(str,[classes,sdk,kotlin]))
 env={k:os.environ[k] for k in ('PATH','HOME','USER','LANG','TMPDIR','JAVA_HOME') if k in os.environ}
 subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],str(root/'apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java')],check=True,env=env)
-subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'ReviewBoundaryProbe'],check=True,env=env)
+subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'ReviewBoundaryProbe',*(['--grant-cues-only'] if args.grant_cues_only else [])],check=True,env=env)

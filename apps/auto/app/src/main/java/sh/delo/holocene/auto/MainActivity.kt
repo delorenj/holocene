@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     // Pending is not delivered: only a completed, still-current grant cue owns the epoch.
     private var permissionGrantCueReported = false
     private var permissionGrantCuePending: String? = null
+    private var permissionGrantCuePendingAt = 0L
     private var permissionGrantCueGeneration = 0
     private val spokenActions = SpokenActions()
     private var enrollmentGuidanceId: String? = null
@@ -472,6 +473,7 @@ class MainActivity : Activity() {
             permissionGrantCueReported = false
             val pending = permissionGrantCuePending
             permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
             permissionGrantCueGeneration++
             if (pending != null) voice.arbiter.cancel(pending, "grant_revoked")
         }
@@ -479,13 +481,25 @@ class MainActivity : Activity() {
     }
 
     private fun offerGrantCue(text: String) {
-        if (!speaking() || !microphoneGranted() || permissionGrantCueReported || permissionGrantCuePending != null) return
+        if (!speaking() || !microphoneGranted() || permissionGrantCueReported) return
+        val pending = permissionGrantCuePending
+        if (pending != null) {
+            // The arbiter prunes waiting speech only when idle. A long reply must not make an expired grant
+            // own this epoch forever. Cancel only that waiting id, never the reply or a grant already speaking.
+            if (!voice.arbiter.queuedWaitExpired(pending)) return
+            permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
+            permissionGrantCueGeneration++ // invalidate its heard callback before cancel emits a decision
+            voice.arbiter.cancel(pending, "grant_expired")
+        }
         val generation = ++permissionGrantCueGeneration
         val id = "permission-grant:$generation"
         permissionGrantCuePending = id
+        permissionGrantCuePendingAt = SystemClock.elapsedRealtime()
         voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS, deferrable = false, readback = true) {
             if (generation == permissionGrantCueGeneration && permissionGrantCuePending == id && microphoneGranted()) {
                 permissionGrantCuePending = null
+                permissionGrantCuePendingAt = 0L
                 permissionGrantCueReported = true
             }
         }
@@ -502,8 +516,10 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (d.id == permissionGrantCuePending && d.at < permissionGrantCuePendingAt) return
         if (d.id == permissionGrantCuePending && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
             permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
             permissionGrantCueGeneration++
             return // A later explicit event may retry; failed speech never retries itself.
         }
