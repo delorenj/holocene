@@ -173,8 +173,6 @@ class AgentPadHost(
     private data class ConsentPage(val request: MicrophoneConsent.Request, val page: WebView, val nonce: String)
     private var nativeConsentPage: ConsentPage? = null
     private var consentPaused = false
-    /** The grant cue was said natively for the attempt that is waiting for its page `ready` event (see [takeGrantCueSpoken]). */
-    private var grantCueSpoken = false
     private var deferredConsent: Pair<MicrophoneConsent.Request, Boolean>? = null
     private val cancelledAttempts = LinkedHashSet<String>()
     private var announcing = false
@@ -234,6 +232,7 @@ class AgentPadHost(
 
     /** Selection / recording / send events from the page, for spoken and audible feedback. */
     var onPadEvent: ((PadEvent) -> Unit)? = null
+    internal var onNativeGrantCue: (() -> Unit)? = null
     internal var onEnrollmentNeeded: (() -> Unit)? = null
 
     /**
@@ -394,7 +393,6 @@ class AgentPadHost(
         captureAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        grantCueSpoken = false
         deferredConsent = null
         announcing = false
         state.reset()
@@ -492,16 +490,9 @@ class AgentPadHost(
         nativePermissionAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        if (granted) { grantCueSpoken = true; speakUi(DriveSpeech.MIC_GRANTED_RETRY) }
+        if (granted) onNativeGrantCue?.invoke()
         startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
-
-    /**
-     * True once if the native grant cue was already said for the page's `ready / permission_granted_retry` event, so the
-     * activity speaks that cue exactly once (HOLOC-95 SR-1). False when the page route is the only one that spoke: then the
-     * activity says it, so the grant stays audible on either path.
-     */
-    fun takeGrantCueSpoken(): Boolean { val was = grantCueSpoken; grantCueSpoken = false; return was }
 
     fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
 
@@ -656,7 +647,6 @@ class AgentPadHost(
         }
         captureAttempt = attempt
         correlatedCapture = correlated
-        grantCueSpoken = false
         capture.cancel("recording")
         digestBridge.interrupt()
         speech.stopSummary()
