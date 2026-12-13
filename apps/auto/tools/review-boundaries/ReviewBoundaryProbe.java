@@ -827,9 +827,20 @@ public class ReviewBoundaryProbe {
       String enrollment=(String)get(a,"enrollmentGuidanceId");
       check(enrollment!=null,"unavailable enrollment did not offer driving guidance");
       kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(enrollment);
+      if(scenario.equals("overlap")) {
+        DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
+        DriveResult record=wheel.onCommand(Keys.MEDIA_PLAY_PAUSE,android.os.SystemClock.now+100);
+        invoke(a,"perform",new Class[]{DriveResult.class},record);h.drain();
+        android.os.SystemClock.now+=1000;arb.tick();h.drain();
+        check(arb.getCurrent()!=null && text(arb.getCurrent()).contains("Microphone access is off"),"pre-heard unavailable page did not refuse missing microphone");
+        check(a.requests==0&&!p.recordingLive(),"pre-heard record prompted or captured");
+        arb.finished(arb.getCurrent().getId(),"");h.drain();
+      }
       host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
       String mic=(String)get(a,"microphoneOfferId");
       check(mic!=null,"park transition lost offer after enrollment teardown: "+scenario);
+      host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
+      check(mic.equals(get(a,"microphoneOfferId")),"duplicate unchanged host callback replaced offer");
       check(ds.stream().noneMatch(d->d.getId().equals(mic)&&d.getAction().equals("halt")&&d.getReason().equals("reset")),"park teardown reset newly started offer");
       stale.invoke();
       check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"stale enrollment guidance took microphone wheel");
@@ -844,7 +855,22 @@ public class ReviewBoundaryProbe {
       check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"heard offer not armed");
       if(scenario.equals("overlap")){invoke(a,"resumeEnrollmentGuidance",new Class[]{});check(!((SpokenActions)get(a,"spokenActions")).getOpen()&&get(a,"enrollmentGuidanceId")==null,"enrollment guidance overlapped microphone owner");}
       DriveAction action=scenario.equals("confirm")||scenario.equals("denial")?DriveAction.TOGGLE_RECORD:DriveAction.CANCEL;
-      invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,action,null));h.drain();
+      if(scenario.equals("confirm") || scenario.equals("cancel")) {
+        DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
+        long now=android.os.SystemClock.now+1000;
+        DriveResult down=wheel.onKeyDown(Keys.MEDIA_PLAY_PAUSE,0,now);
+        invoke(a,"perform",new Class[]{DriveResult.class},down);
+        check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"swallowed DOWN stole offer");
+        if(scenario.equals("cancel")) {
+          DriveResult hold=wheel.onKeyDown(Keys.MEDIA_PLAY_PAUSE,1,now+800);
+          check(hold.getAction()==DriveAction.CANCEL,"hold did not cancel");invoke(a,"perform",new Class[]{DriveResult.class},hold);
+          invoke(a,"perform",new Class[]{DriveResult.class},wheel.onKeyUp(Keys.MEDIA_PLAY_PAUSE,now+810));
+        } else {
+          DriveResult up=wheel.onKeyUp(Keys.MEDIA_PLAY_PAUSE,now+100);
+          check(up.getAction()==DriveAction.TOGGLE_RECORD,"short UP did not confirm");invoke(a,"perform",new Class[]{DriveResult.class},up);
+        }
+      } else invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,action,null));
+      h.drain();
       check(a.requests==(action==DriveAction.TOGGLE_RECORD?1:0),"wrong consent owner: "+scenario);
       check(!p.recordingLive()&&arb.getMic()==SpeechArbiter.Mic.IDLE,"offer action captured audio");
       if(scenario.equals("denial")){a.onRequestPermissionsResult(4,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});h.drain();check(a.requests==1&&!p.recordingLive(),"denial retried or captured");}

@@ -430,24 +430,33 @@ class MainActivity : Activity() {
         host.connect(this, main)
     }
 
-    private fun createCarHost() = CarHost(
+    private fun createCarHost(): CarHost {
+        var first = true
+        var modeChanged = true
+        return CarHost(
             onUnrestrictedChange = { free ->
                 unrestricted = free
-                // A UX transition changes modality, not consent, identity, or an active capture.
-                // Diagnostics is rendered by applyMode when visible; a hidden diagnostics tree
-                // need not be rebuilt while the pad owns the screen.
                 applyMode()
-                enrollmentWheel.closeOwned()
-                refreshPad()
-                // The enrollment surface can reset speech; observe only after that teardown.
+                if (first || modeChanged) {
+                    enrollmentWheel.closeOwned()
+                    refreshPad()
+                } else if (showingPad) {
+                    // Limits still reach the page; do not tear down the same enrollment surface.
+                    pad.setHost(mode(), hostUx)
+                }
+                first = false
+                // Reread OS consent for every host callback, after any necessary teardown.
                 if (resumed) refreshMicrophoneReadiness()
-                resumeEnrollmentGuidance()
+                if (modeChanged) resumeEnrollmentGuidance()
             },
             onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
             onUx = { ux ->
+                val before = mode()
                 hostUx = ux
+                modeChanged = first || before != mode()
             },
         )
+    }
 
     private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
 
@@ -929,9 +938,16 @@ class MainActivity : Activity() {
                 return
             }
             if (!showingPad) { openDiagnostics(); return }
+            if (action == DriveAction.TOGGLE_RECORD && tab == PadTab.WINGMAN &&
+                nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                if (!microphoneGranted() && hostUxForPermission().noSetup) microphoneRefused()
+                else sayAction("Wingman is not enrolled. Nothing recorded.")
+                return
+            }
             pad.control(action, "wheel")
             return
         }
+        if (r.refusal == null) return // A consumed DOWN/repeat awaiting its UP is not an input decision.
         if (microphoneOfferId != null || microphoneReadiness.offerOpen) cancelMicrophoneOffer()
         if (r.refusal == Refusal.NOT_RECORDING && speaking()) {
             // A held Cancel with no note, menu or capture open used to vanish; the driver hears that nothing was cancelled.
