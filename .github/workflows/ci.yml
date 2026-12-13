@@ -36,8 +36,15 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # Fixtures refuse an implicit /tmp (apps/api/src/auto-enrollment-fixtures.ts);
+      # give every test step the runner's per-job temp dir. (runner.* is not
+      # available in job-level env, so it is set per step.)
       - name: Test
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: pnpm test
 
       - name: Test public stream checker
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: node --test tools/public-stream/*.test.mjs

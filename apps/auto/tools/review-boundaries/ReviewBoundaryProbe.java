@@ -611,6 +611,44 @@ public class ReviewBoundaryProbe {
     }
     System.out.println("PASS actual Activity/SpeechHost/arbiter grant cue reset, focus, error, expiry, recording: later explicit retry, completion dedupe, stale callback and revoke/regrant");
   }
+  /** Constructor-owned arbiter and output; only Android framework edges are fixtures. */
+  static final class RealGrantFixture {
+    final android.content.Context context=new android.content.Context();
+    final SpeechHost voice=new SpeechHost(context);
+    final AgentPadHost pad;
+    final MainActivity activity;
+    final List<SpeechDecision> decisions=new ArrayList<>();
+    final android.speech.tts.TextToSpeech tts;
+    RealGrantFixture()throws Exception {
+      pad=readyPad(voice); activity=pauseActivity(voice,pad); activity.permission=0;
+      put(activity,"resumed",true); ((android.os.Handler)get(activity,"main")).queued=true;
+      voice.setOnArbiterDecision(d->{decisions.add(d);try{invoke(activity,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      voice.getFeedback().prepare(); tts=android.speech.tts.TextToSpeech.latest; tts.initialized();
+    }
+    String offer()throws Exception {grantEvent(activity);String pending=(String)get(activity,"permissionGrantCuePending");if(pending!=null)return pending;return decisions.stream().filter(d->d.getId().startsWith("permission-grant:")&&d.getAction().equals("queued")).findFirst().orElseThrow(()->new AssertionError("grant offer missing: "+decisions)).getId();}
+    void terminal(String id,String action,String reason)throws Exception {
+      check(decisions.stream().anyMatch(d->d.getId().equals(id)&&d.getAction().equals(action)&&d.getReason().equals(reason)),"Activity observer missed "+action+"/"+reason+" for "+id+": "+decisions);
+      check(get(activity,"permissionGrantCuePending")==null&&(long)get(activity,"permissionGrantCuePendingAt")==0&&!(boolean)get(activity,"permissionGrantCueReported"),"Activity retained failed grant "+action+"/"+reason);
+      check(!((Map<?,?>)get(voice,"heardCallbacks")).containsKey(id),"host retained terminal callback");
+    }
+  }
+  /** Observe actual constructor wiring for every terminal class, including playback focus refusal. */
+  static void realGrantBoundaries()throws Exception {
+    for(String scenario:List.of("reset-halt","reset-drop","expiry","focus-denied")) {
+      android.os.SystemClock.now=700000;
+      RealGrantFixture f=new RealGrantFixture();SpeechArbiter arb=f.voice.getArbiter();
+      Utterance reply=new Utterance("real-long-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("Long reply")));
+      if(scenario.equals("reset-drop")||scenario.equals("expiry"))arb.offer(reply);
+      if(scenario.equals("focus-denied"))f.context.fixtureAudio.requestResult=0;
+      String id=f.offer();
+      if(scenario.equals("reset-halt")){check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(id),"grant did not start");f.voice.reset();f.terminal(id,"halt","reset");}
+      if(scenario.equals("reset-drop")){check(arb.getCurrent()==reply&&arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"grant not queued behind reply");f.voice.reset();f.terminal(id,"drop","reset");}
+      if(scenario.equals("expiry")){check(arb.getCurrent()==reply,"reply not playing");android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;arb.finished(reply.getId(),"");f.terminal(id,"drop","expired");}
+      if(scenario.equals("focus-denied")){check(f.context.fixtureAudio.requests>=1&&f.tts.spoken.isEmpty(),"real focus request not denied: requests="+f.context.fixtureAudio.requests+" spoken="+f.tts.spoken);f.terminal(id,"end","error:readback_incomplete");}
+      check(f.activity.requests==0&&!f.pad.recordingLive(),"probe requested permission or opened mic");
+      System.out.println("PASS HOLOC-116 real constructor arbiter/output -> SpeechHost -> Activity observer: "+scenario);
+    }
+  }
   static void observeGrantDecisions(SpeechHost v,MainActivity a)throws Exception {
     put(a,"resumed",true);
     ((android.os.Handler)get(a,"main")).queued=true;
@@ -1087,5 +1125,5 @@ public class ReviewBoundaryProbe {
     }
     System.out.println("PASS Activity CarHost.apply actual callback order, unavailable enrollment, registered speech callback and FIFO Handler: microphone/enrollment ownership, heard, Cancel, Confirm, denial, restricted/pause/grant stale callbacks, no focus-denial loop");
   }
-  public static void main(String[]args)throws Exception{if(args.length==1&&args[0].equals("--grant-cues-only")){grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();return;}integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();permissionEventTruth();grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  public static void main(String[]args)throws Exception{realGrantBoundaries();if(args.length==1&&args[0].equals("--grant-cues-only")){grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();return;}integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();permissionEventTruth();grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }
