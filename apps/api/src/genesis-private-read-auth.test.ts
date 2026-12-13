@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { test } from "node:test";
+import { request as httpRequest } from "node:http";
+import Fastify from "fastify";
+import { registerHttpPolicy } from "./http-policy.js";
+import { genesisPrivateReadGuard, isCanonicalGenesisPrivateRead } from "./genesis-private-read-auth.js";
+
+const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const now = 1_800_000_000;
+const key = { ...rsa.publicKey.export({ format: "jwk" }), kid: "fixture", alg: "RS256", use: "sig" };
+const origin = "https://operator.example";
+const token = (claims: Record<string, unknown> = {}) => {
+  const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const data = `${encode({ alg: "RS256", kid: "fixture" })}.${encode({ iss: "https://accounts.google.com", aud: "fixture-audience", exp: now + 100, iat: now, email_verified: true, email: "operator@example.test", ...claims })}`;
+  return `${data}.${sign("RSA-SHA256", Buffer.from(data), rsa.privateKey).toString("base64url")}`;
+};
+const config = { origin, auth: { audience: "fixture-audience", operators: ["operator@example.test"], keys: async () => ({ keys: [key] }), now: () => now * 1000 } };
+const path = "/api/modules/genesis/roster";
+
+test("canonical raw targets are bounded to the two GET identities", () => {
+  for (const target of [path, "/api/modules/genesis/clients/A:3-_.z/context"]) assert.equal(isCanonicalGenesisPrivateRead("GET", target), true, target);
+  for (const target of [path + "?", path + "/", "/api/modules/genesis/%72oster", "/api/modules/genesis/clients/a%3Ab/context", "/api/modules/genesis/clients//context", "/api/modules/genesis/clients/" + "x".repeat(161) + "/context"]) assert.equal(isCanonicalGenesisPrivateRead("GET", target), false, target);
+  assert.equal(isCanonicalGenesisPrivateRead("HEAD", path), false);
+});
+
+test("production global policy and guarded fixture deny before protected work in either registration order", async () => {
+  for (const policyFirst of [true, false]) {
+    const app = Fastify(); let reads = 0;
+    if (policyFirst) registerHttpPolicy(app);
+    const guard = genesisPrivateReadGuard(config);
+    app.get(path, { onRequest: guard }, async () => { reads++; return { synthetic: true }; });
+    app.get("/api/modules/genesis/clients/:clientId/context", { onRequest: guard }, async () => { reads++; return { synthetic: true }; });
+    if (!policyFirst) registerHttpPolicy(app);
+    const valid = { origin, authorization: `Bearer ${token()}` };
+    const denied = [
+      { url: path, headers: {} },
+      { url: path, headers: { origin, "x-forwarded-user": "operator@example.test" } },
+      { url: path, headers: { ...valid, authorization: "Bearer invalid" } },
+      ...[token({ exp: now }), token({ aud: "wrong" }), token({ email: "other@example.test" }), token({ email_verified: false })].map(t => ({ url: path, headers: { origin, authorization: `Bearer ${t}` } })),
+      { url: path, headers: { ...valid, origin: "null" } },
+      { url: path, headers: { ...valid, origin: "https://evil.example" } },
+      { url: path, headers: { authorization: valid.authorization } },
+      { url: path + "?x=1", headers: valid },
+      { url: "/api/modules/genesis/clients/a%3Ab/context", headers: valid },
+      { url: path, method: "HEAD" as const, headers: valid },
+      { url: path, method: "OPTIONS" as const, headers: valid },
+    ];
+    for (const request of denied) {
+      const res = await app.inject(request);
+      assert.notEqual(res.statusCode, 200, JSON.stringify(request));
+      assert.equal(res.headers["access-control-allow-origin"], undefined, JSON.stringify(request));
+      assert.match(String(res.headers["cache-control"]), /no-store/);
+      assert.equal(reads, 0);
+    }
+    for (const url of [path, "/api/modules/genesis/clients/a:b/context"]) {
+      const res = await app.inject({ url, headers: valid });
+      assert.equal(res.statusCode, 200, res.body); assert.match(String(res.headers["cache-control"]), /no-store/);
+      assert.equal(res.headers["access-control-allow-origin"], undefined);
+    }
+    assert.equal(reads, 2); await app.close();
+  }
+});
+
+test("empty query delimiter reaches the guard over a real socket", async () => {
+  const app = Fastify(); registerHttpPolicy(app); let reads = 0;
+  app.get(path, { onRequest: genesisPrivateReadGuard(config) }, async () => { reads++; return {}; });
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(address, { method: "GET", path: path + "?", headers: { origin, authorization: `Bearer ${token()}` } }, res => { res.resume(); resolve(res.statusCode ?? 0); });
+      req.on("error", reject); req.end();
+    });
+    assert.equal(status, 404); assert.equal(reads, 0);
+  } finally { await app.close(); }
+});
+
+test("missing configuration fails closed", async () => {
+  const app = Fastify(); registerHttpPolicy(app); let reads = 0;
+  app.get(path, { onRequest: genesisPrivateReadGuard(undefined) }, async () => { reads++; });
+  const response = await app.inject({ url: path, headers: { origin, authorization: `Bearer ${token()}` } });
+  assert.equal(response.statusCode, 403); assert.equal(reads, 0); await app.close();
+});

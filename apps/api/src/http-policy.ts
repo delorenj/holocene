@@ -19,8 +19,16 @@ export function isEnrollmentPath(url: string): boolean {
   try { return /^\/api\/auto-enrollment(?:[/?]|$)/iu.test(decodeURIComponent(prefix)); }
   catch { return /^\/api\/auto-enrollment(?:[/?]|$)/iu.test(url); }
 }
+export function isGenesisPrivatePath(url: string): boolean {
+  // Protect the entire affected namespace, including encoded/case aliases and missing routes.
+  const path = url.split("?")[0];
+  let decoded = path;
+  try { decoded = decodeURIComponent(path); } catch { /* raw check below */ }
+  return [path, decoded].some(value => /^\/api\/modules\/genesis\/(?:roster(?:\/|$)|clients\/[^/]+\/context(?:\/|$))/i.test(value));
+}
 function isRestricted(req: FastifyRequest): boolean {
-  return isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url);
+  return isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
+    isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url);
 }
 /** Shared by the production server and injected route tests, not a test-only CORS approximation. */
 export function registerHttpPolicy(app: FastifyInstance) {
