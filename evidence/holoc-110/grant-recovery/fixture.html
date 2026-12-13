@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><title>HOLOC-110 synthetic microphone fixture</title></head><body><h1>HOLOC-110 synthetic fixture</h1><p id="status">ready</p><script>
+// Bounded test page, not production Agent Pad: mirrors the v2 attempt identity and retry semantics.
+let n=0, current=null, phase='idle', cancelling=false;
+const status=(s)=>{phase=s; document.querySelector('#status').textContent=s};
+const emit=(event)=>HoloceneNative.padEvent(JSON.stringify(event));
+window.__hnHost=(state)=>{document.body.dataset.host=JSON.stringify(state)};
+window.__hnControl=({action})=>{
+  if(action==='toggle_record' && current===null){current='fixture:'+(++n);cancelling=false;status('arming');HoloceneNative.beginCapture(current,'Synthetic fixture')}
+  else if(action==='cancel' && current!==null){cancelling=true;HoloceneNative.cancelCapture(current)}
+};
+window.__hnCapturePermission=(id,state)=>{if(id===current && !cancelling && state==='pending') status('waiting for permission')};
+window.__hnCaptureStarted=(id,ok,reason)=>{
+  if(id!==current || cancelling)return;
+  if(!ok){current=null;if(reason==='permission_granted_retry'){status('idle: microphone granted; ready to retry recording');emit({t:'ready',reason:'permission_granted_retry'});return}
+    if(reason==='interrupted'){status('idle: interrupted');return}status('error: '+reason);emit({t:'failed',reason:reason||'mic'});return}
+  status('recording');emit({t:'recording',id:'fixture',name:'Synthetic fixture'});
+};
+window.__hnCaptureCancelled=(id)=>{if(id!==current)return;current=null;cancelling=false;status('cancelled');emit({t:'cancelled',name:'Synthetic fixture'})};
+</script></body></html>
