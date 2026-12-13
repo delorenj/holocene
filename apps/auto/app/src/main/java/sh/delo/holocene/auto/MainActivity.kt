@@ -77,6 +77,7 @@ class MainActivity : Activity() {
     private var microphoneRecoveryScheduled = false
     private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
+    private var pendingMicrophoneResult: String? = null
     private val spokenActions = SpokenActions()
     private var enrollmentGuidanceId: String? = null
     private val enrollmentWheel by lazy {
@@ -1337,6 +1338,7 @@ class MainActivity : Activity() {
             permissionResultBeforeResume = false
         }
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
+        pendingMicrophoneResult?.let { result -> pendingMicrophoneResult = null; sayAction(result) }
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
         resumeEnrollmentGuidance()
@@ -1367,8 +1369,11 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (!resumed && microphoneConsent.pending?.code == requestCode) permissionResultBeforeResume = true
         pad.onPermissionsResult(requestCode, grantResults)
-        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-            "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available.")
+        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) {
+            val result = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+                "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available."
+            if (resumed) sayAction(result) else pendingMicrophoneResult = result
+        }
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.
