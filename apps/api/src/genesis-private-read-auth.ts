@@ -3,6 +3,16 @@ import { googleOperator, type GoogleAuthConfig } from "./auto-enrollment-auth.js
 
 export type PrivateReadAuth = { auth: GoogleAuthConfig; origin: string };
 
+export function configuredPrivateReadAuth(env: NodeJS.ProcessEnv): PrivateReadAuth | undefined {
+  const audience = env.HOLOCENE_AUTO_GOOGLE_AUDIENCE;
+  const operator = env.HOLOCENE_AUTO_OPERATOR_EMAIL;
+  const origin = env.HOLOCENE_AUTO_OPERATOR_ORIGIN;
+  if (!audience?.trim() || !operator?.trim() || !origin?.trim()) return undefined;
+  try { const u = new URL(origin); if (u.origin !== origin || !["https:", "http:"].includes(u.protocol)) return undefined; }
+  catch { return undefined; }
+  return { auth: { audience, operators: [operator] }, origin };
+}
+
 /** Match the raw request target, not a decoded router parameter or URL object. */
 export function isCanonicalGenesisPrivateRead(method: string, target: string): boolean {
   return method === "GET" && (target === "/api/modules/genesis/roster" ||

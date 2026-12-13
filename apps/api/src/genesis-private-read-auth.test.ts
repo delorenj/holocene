@@ -3,8 +3,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 import { request as httpRequest } from "node:http";
 import Fastify from "fastify";
-import { registerHttpPolicy } from "./http-policy.js";
-import { genesisPrivateReadGuard, isCanonicalGenesisPrivateRead } from "./genesis-private-read-auth.js";
+import { isGenesisPrivatePath, registerHttpPolicy } from "./http-policy.js";
+import { configuredPrivateReadAuth, genesisPrivateReadGuard, isCanonicalGenesisPrivateRead } from "./genesis-private-read-auth.js";
 
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const now = 1_800_000_000;
@@ -62,6 +62,18 @@ test("production global policy and guarded fixture deny before protected work in
   }
 });
 
+test("malformed and encoded aliases remain inside restricted CORS scope", async () => {
+  const aliases = ["/api/modules/%67enesis/clients/%zz/context", "/api/modules/genesis/clients/a/%63ontext", "/api/modules/genesis/%72oster/", "/%61pi/modules/genesis/clients/a/context"];
+  for (const alias of aliases) assert.equal(isGenesisPrivatePath(alias), true, alias);
+  assert.equal(isGenesisPrivatePath("/api/modules/genesis/clients/a/reply"), false);
+  const app = Fastify(); registerHttpPolicy(app);
+  for (const alias of aliases) {
+    const res = await app.inject({ method: "OPTIONS", url: alias, headers: { origin: "https://evil.example" } });
+    assert.notEqual(res.statusCode, 204); assert.equal(res.headers["access-control-allow-origin"], undefined); assert.match(String(res.headers["cache-control"]), /no-store/);
+  }
+  await app.close();
+});
+
 test("empty query delimiter reaches the guard over a real socket", async () => {
   const app = Fastify(); registerHttpPolicy(app); let reads = 0;
   app.get(path, { onRequest: genesisPrivateReadGuard(config) }, async () => { reads++; return {}; });
@@ -76,6 +88,9 @@ test("empty query delimiter reaches the guard over a real socket", async () => {
 });
 
 test("missing configuration fails closed", async () => {
+  assert.equal(configuredPrivateReadAuth({}), undefined);
+  assert.deepEqual(configuredPrivateReadAuth({ HOLOCENE_AUTO_GOOGLE_AUDIENCE: "aud", HOLOCENE_AUTO_OPERATOR_EMAIL: "operator@example.test", HOLOCENE_AUTO_OPERATOR_ORIGIN: origin }), { auth: { audience: "aud", operators: ["operator@example.test"] }, origin });
+  assert.equal(configuredPrivateReadAuth({ HOLOCENE_AUTO_GOOGLE_AUDIENCE: "aud", HOLOCENE_AUTO_OPERATOR_EMAIL: "operator@example.test", HOLOCENE_AUTO_OPERATOR_ORIGIN: origin + "/" }), undefined);
   const app = Fastify(); registerHttpPolicy(app); let reads = 0;
   app.get(path, { onRequest: genesisPrivateReadGuard(undefined) }, async () => { reads++; });
   const response = await app.inject({ url: path, headers: { origin, authorization: `Bearer ${token()}` } });

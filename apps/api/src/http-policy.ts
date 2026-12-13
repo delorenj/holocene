@@ -22,8 +22,9 @@ export function isEnrollmentPath(url: string): boolean {
 export function isGenesisPrivatePath(url: string): boolean {
   // Protect the entire affected namespace, including encoded/case aliases and missing routes.
   const path = url.split("?")[0];
-  let decoded = path;
-  try { decoded = decodeURIComponent(path); } catch { /* raw check below */ }
+  // Decode valid ASCII escapes even if an unrelated escape is malformed; a malformed
+  // client id must not cause an encoded static prefix to escape CORS protection.
+  const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   return [path, decoded].some(value => /^\/api\/modules\/genesis\/(?:roster(?:\/|$)|clients\/[^/]+\/context(?:\/|$))/i.test(value));
 }
 function isRestricted(req: FastifyRequest): boolean {
