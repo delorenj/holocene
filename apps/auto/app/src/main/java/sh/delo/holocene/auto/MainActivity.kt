@@ -486,8 +486,7 @@ class MainActivity : Activity() {
         if (pending != null) {
             // The arbiter prunes waiting speech only when idle. A long reply must not make an expired grant
             // own this epoch forever. Cancel only that waiting id, never the reply or a grant already speaking.
-            if (voice.arbiter.current?.id == pending ||
-                SystemClock.elapsedRealtime() - permissionGrantCuePendingAt <= SpeechArbiter.CUE_WAIT_MS) return
+            if (!voice.arbiter.queuedWaitExpired(pending)) return
             permissionGrantCuePending = null
             permissionGrantCuePendingAt = 0L
             permissionGrantCueGeneration++ // invalidate its heard callback before cancel emits a decision

@@ -7,10 +7,43 @@ merge, board operation, enrollment change, credential operation,
 simulator/device operation or deployment was performed.
 
 The starting base is `1f567d103fb780ae2fcd5c105a21f944a9bd8d95`.
-The candidate SHA is the commit containing this report, obtainable with
-`git log -1 --format=%H -- docs/reviews/holoc-114-implementation.md`;
+The first implementation candidate was `b3f927534aaf37ef057184612f60a86731ad4a73`.
+The latest candidate SHA is the commit containing the latest version of this
+report, obtainable with `git log -1 --format=%H -- docs/reviews/holoc-114-implementation.md`;
 a commit cannot contain its own SHA. The supervisor supplies the exact SHA
 in the handoff.
+
+## Independent quality-review repair
+
+Independent spec review accepted the first candidate; quality review found a
+P2 timing boundary defect. The original Activity timestamp preceded arbiter
+admission, so it could cancel an entry at exactly its still-unexpired queue
+age. The Activity now asks `SpeechArbiter.queuedWaitExpired(id)`, which uses
+that entry's authoritative admission time, wait budget and the same strict
+`>` predicate as `pump()`. Active or absent IDs return false, preserving active
+speech and synchronous decision ownership. The Activity's original timestamp
+remains solely for filtering predating decisions; it is not an expiry deadline.
+No grant/deny `speaking()` policy changed.
+
+The permanent `grantCueAdmissionClock` bytecode probe advances the clock
+between Activity sampling and arbiter admission, asserts the old cue survives
+at the exact arbiter deadline, and asserts replacement one tick later while
+the same reply remains active. It is included in both boundary runner modes.
+
+Repair checks were sequential, with no Gradle build running during probes:
+
+- `ANDROID_HOME=/home/delorenj/Android/Sdk TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch heavy ./gradlew testDebugUnitTest --no-daemon --max-workers=2 --console=plain -Djava.io.tmpdir="$TMPDIR"` from `apps/auto`, after unsetting the two native device variables: exit 0, BUILD SUCCESSFUL, 37 XML suites, 318 tests, 0 failures/errors/skips.
+- `python3 -B apps/auto/tools/check_review_boundaries.py`: exit 0, 39 PASS groups.
+- `python3 -B apps/auto/tools/check_review_boundaries.py --grant-cues-only`: twice, exit 0, 5 PASS groups each.
+- `pnpm --filter @holocene/api typecheck` and `pnpm --filter @holocene/web typecheck`: exit 0 each; existing home npm token-placeholder warning.
+- `git diff --check`: exit 0. Probe compilation emitted four existing Unsafe warnings.
+- Initial scoped `git add` returned exit 1 because the `/docs` ignore rule matched the report; retried with `git add -f` for that exact report path only.
+
+The quality review's initial concurrent-build probe failure and subsequent
+successful retry are recorded in its artifact; the prior candidate's passing
+checks below remain historical, not evidence for the repair. The following
+original implementation description is superseded where it describes the
+Activity timestamp as the expiry clock or says SpeechArbiter was unchanged.
 
 Decision basis: `belsky-doctrine` — recover the shared permission-family grant
 cue, not just one native or page notification. All existing callers of
@@ -174,10 +207,11 @@ git diff --check
 ## Owned paths for supervisor checkpoint
 
 1. `apps/auto/app/src/main/java/sh/delo/holocene/auto/MainActivity.kt`
-2. `apps/auto/app/src/test/java/sh/delo/holocene/auto/GrantCueQueueTest.kt`
-3. `apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java`
-4. `apps/auto/tools/check_review_boundaries.py`
-5. `docs/reviews/holoc-114-implementation.md`
+2. `apps/auto/app/src/main/java/sh/delo/holocene/auto/SpeechArbiter.kt` (quality-review repair)
+3. `apps/auto/app/src/test/java/sh/delo/holocene/auto/GrantCueQueueTest.kt`
+4. `apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java`
+5. `apps/auto/tools/check_review_boundaries.py`
+6. `docs/reviews/holoc-114-implementation.md`
 
 **Checkpoint note:** `.gitignore:39` contains `/docs`, so the report was
 explicitly added with `git add -f`; the ignore rule remains unchanged.

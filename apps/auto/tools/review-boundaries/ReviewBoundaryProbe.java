@@ -255,7 +255,7 @@ public class ReviewBoundaryProbe {
     SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(p,m,args)->{
       if(m.getName().equals("play"))starts.add((Utterance)args[0]);
       if(m.getName().equals("decision")){SpeechDecision d=(SpeechDecision)args[0];decisions.add(d);v.decision(d);}return null;});
-    put(v,"arbiter",new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now));return v;
+    put(v,"arbiter",new SpeechArbiter(()->android.os.SystemClock.elapsedRealtime(),out,()->android.os.SystemClock.now));return v;
   }
   static String text(Utterance u){return u.getParts().stream().filter(x->x instanceof SpeechPart.Say).map(x->((SpeechPart.Say)x).getText()).reduce("",String::concat);}
   static MainActivity activity(SpeechHost v,AgentPadHost p)throws Exception {
@@ -684,6 +684,31 @@ public class ReviewBoundaryProbe {
     check(ds.stream().noneMatch(d->d.getId().equals(reply.getId())&&d.getAction().equals("halt"))&&a.requests==0&&!p.recordingLive(),"grant recovery halted reply, requested permission or opened mic");
     System.out.println("PASS HOLOC-114 long reply: exact-deadline dedupe, expired pending cancellation via SpeechHost, fresh eligible cue, stale/reordered decisions, active reply/grant untouched, real heard completion");
   }
+  /** Distinct clock reads must not expire a grant before the arbiter's own admission deadline. */
+  static void grantCueAdmissionClock()throws Exception {
+    android.os.SystemClock.now=500000;
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> ds=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,ds);AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+    observeGrantDecisions(v,a);SpeechArbiter arb=v.getArbiter();
+    Utterance reply=new Utterance("clock-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply")));arb.offer(reply);
+    put(a,"lastWheelAt",android.os.SystemClock.now);
+    android.os.SystemClock.advance=true;
+    try { invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY); }
+    finally { android.os.SystemClock.advance=false; }
+    String old=(String)get(a,"permissionGrantCuePending");long offered=(long)get(a,"permissionGrantCuePendingAt");
+    SpeechDecision queued=ds.stream().filter(d->d.getId().equals(old)&&d.getAction().equals("queued")).findFirst().orElseThrow();
+    // Under this deterministic clock, queue insertion is the read immediately before the queued decision.
+    long admitted=queued.getAt()-1;
+    check(admitted>offered,"fixture did not advance between Activity offer and arbiter admission");
+    android.os.SystemClock.now=admitted+SpeechArbiter.CUE_WAIT_MS;grantEvent(a);
+    check(old.equals(get(a,"permissionGrantCuePending"))&&grantCues(v)==1&&!arb.queuedWaitExpired(old),"grant replaced at exact arbiter deadline");
+    check(ds.stream().noneMatch(d->d.getId().equals(old)&&d.getReason().equals("grant_expired")),"unexpired grant cancelled");
+    android.os.SystemClock.now++;grantEvent(a);String fresh=(String)get(a,"permissionGrantCuePending");
+    check(fresh!=null&&!fresh.equals(old)&&grantCues(v)==1,"expired grant not replaced after arbiter deadline");
+    check(arb.getCurrent()==reply&&starts.equals(List.of(reply))&&ds.stream().noneMatch(d->d.getId().equals(reply.getId())&&d.getAction().equals("halt")),"clock recovery disrupted reply");
+    check(ds.stream().anyMatch(d->d.getId().equals(old)&&d.getReason().equals("grant_expired")),"expired grant lacked host cancellation decision");
+    System.out.println("PASS HOLOC-114 distinct offer/admission clock: exact queue deadline dedupes; next tick replaces without halting reply");
+  }
   /** HOLOC-114: actual focus request refusal traverses DriveFeedback -> SpeechHost -> Activity, not a fabricated end. */
   static void grantCueDeniedFocus()throws Exception {
     android.os.SystemClock.now=600000;
@@ -1062,5 +1087,5 @@ public class ReviewBoundaryProbe {
     }
     System.out.println("PASS Activity CarHost.apply actual callback order, unavailable enrollment, registered speech callback and FIFO Handler: microphone/enrollment ownership, heard, Cancel, Confirm, denial, restricted/pause/grant stale callbacks, no focus-denial loop");
   }
-  public static void main(String[]args)throws Exception{if(args.length==1&&args[0].equals("--grant-cues-only")){grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();return;}integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();permissionEventTruth();grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  public static void main(String[]args)throws Exception{if(args.length==1&&args[0].equals("--grant-cues-only")){grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();return;}integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();permissionEventTruth();grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }
