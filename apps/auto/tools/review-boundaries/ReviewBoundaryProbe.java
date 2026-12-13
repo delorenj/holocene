@@ -810,8 +810,12 @@ public class ReviewBoundaryProbe {
     factory.setAccessible(true);
     put(a,"enrollmentWheel$delegate",kotlin.LazyKt.lazy(()->{try{return factory.invoke(null,a);}catch(Exception e){throw new RuntimeException(e);}}));
   }
+  static void sessionPress(WheelSession session,int code,int action,int repeat)throws Exception {
+    android.view.KeyEvent event=new android.view.KeyEvent(action,code,repeat);
+    check(android.media.session.MediaSession.latest.callback.onMediaButtonEvent(new android.content.Intent().putExtra(android.content.Intent.EXTRA_KEY_EVENT,event)),"session key not consumed");
+  }
   static void integratedCarHost()throws Exception {
-    for(String scenario:List.of("cancel","confirm","denial","restriction","pause","grant","no-loop","overlap")) {
+    for(String scenario:List.of("cancel","confirm","session-short","session-hold","custom-short","custom-hold","custom-activity-short","custom-activity-hold","unheard","denial","restriction","pause","grant","no-loop","overlap")) {
       SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);put(a,"showingPad",true);put(a,"tab",PadTab.WINGMAN);
       Object access=unavailableAccess();put(a,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->access));productionEnrollmentWheel(a);
       put(a,"tabs",new android.widget.LinearLayout(a));put(p,"container",new android.widget.FrameLayout());
@@ -836,39 +840,51 @@ public class ReviewBoundaryProbe {
         check(a.requests==0&&!p.recordingLive(),"pre-heard record prompted or captured");
         arb.finished(arb.getCurrent().getId(),"");h.drain();
       }
+      int drivingReads=a.permissionReads;
+      host.apply(new android.car.drivingstate.CarUxRestrictions(true,HostUx.NO_SETUP | HostUx.NO_VIDEO));h.drain();
+      check(a.permissionReads>drivingReads && a.requests==0,"changed driving restriction skipped grant reread or prompted");
       host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
       String mic=(String)get(a,"microphoneOfferId");
       check(mic!=null,"park transition lost offer after enrollment teardown: "+scenario);
+      int reads=a.permissionReads;
       host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
+      check(a.permissionReads>reads,"unchanged UX callback skipped grant reread");
       check(mic.equals(get(a,"microphoneOfferId")),"duplicate unchanged host callback replaced offer");
+      reads=a.permissionReads;
+      android.car.drivingstate.CarUxRestrictions changed=new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0);changed.maxLength=17;host.apply(changed);h.drain();
+      check(a.permissionReads>reads,"changed UX callback skipped grant reread");
+      check(mic.equals(get(a,"microphoneOfferId")),"changed limits with same mode replaced offer");
       check(ds.stream().noneMatch(d->d.getId().equals(mic)&&d.getAction().equals("halt")&&d.getReason().equals("reset")),"park teardown reset newly started offer");
       stale.invoke();
       check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"stale enrollment guidance took microphone wheel");
       if(arb.getCurrent()==null){android.os.SystemClock.now+=1000;arb.tick();h.drain();}
       check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(mic),"mic offer not current after park: "+scenario);
       kotlin.jvm.functions.Function0<?> heard=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(mic);
-      if(scenario.equals("restriction")){host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"restricted stale callback prompted");continue;}
-      if(scenario.equals("pause")){put(a,"resumed",false);invoke(a,"cancelMicrophoneOffer",new Class[]{});heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"paused stale callback prompted");continue;}
-      if(scenario.equals("grant")){a.permission=0;heard.invoke();h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0&&!p.recordingLive(),"grant opened offer or started capture");continue;}
+      DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
+      KeyInspector inspector=(KeyInspector)alloc(KeyInspector.class);put(inspector,"buffer",new KeyLogBuffer(200));put(inspector,"dedupe",new KeyRouteDedupe());put(inspector,"io",(java.util.concurrent.ExecutorService)java.lang.reflect.Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{java.util.concurrent.ExecutorService.class},(pr,method,args)->null));put(a,"inspector",inspector);put(a,"learnSwallowed",new HashSet<Integer>());
+      if(scenario.equals("unheard")){a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(a.requests==0&&!p.recordingLive(),"unheard Confirm requested consent or recorded");continue;}
+      if(scenario.equals("restriction")){host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"restricted stale callback prompted");continue;}
+      if(scenario.equals("pause")){put(a,"resumed",false);invoke(a,"cancelMicrophoneOffer",new Class[]{});heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"paused stale callback prompted");continue;}
+      if(scenario.equals("grant")){a.permission=0;heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0&&!p.recordingLive(),"grant opened offer or started capture");continue;}
       if(scenario.equals("no-loop")){arb.finished(mic,"error:focus_denied");h.drain();check(get(a,"microphoneOfferId")==null&&h.posted.isEmpty()&&a.requests==0,"denied focus retried itself");continue;}
       heard.invoke();arb.finished(mic,"");h.drain();
       check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"heard offer not armed");
       if(scenario.equals("overlap")){invoke(a,"resumeEnrollmentGuidance",new Class[]{});check(!((SpokenActions)get(a,"spokenActions")).getOpen()&&get(a,"enrollmentGuidanceId")==null,"enrollment guidance overlapped microphone owner");}
-      DriveAction action=scenario.equals("confirm")||scenario.equals("denial")?DriveAction.TOGGLE_RECORD:DriveAction.CANCEL;
-      if(scenario.equals("confirm") || scenario.equals("cancel")) {
-        DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
-        long now=android.os.SystemClock.now+1000;
-        DriveResult down=wheel.onKeyDown(Keys.MEDIA_PLAY_PAUSE,0,now);
-        invoke(a,"perform",new Class[]{DriveResult.class},down);
-        check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"swallowed DOWN stole offer");
-        if(scenario.equals("cancel")) {
-          DriveResult hold=wheel.onKeyDown(Keys.MEDIA_PLAY_PAUSE,1,now+800);
-          check(hold.getAction()==DriveAction.CANCEL,"hold did not cancel");invoke(a,"perform",new Class[]{DriveResult.class},hold);
-          invoke(a,"perform",new Class[]{DriveResult.class},wheel.onKeyUp(Keys.MEDIA_PLAY_PAUSE,now+810));
-        } else {
-          DriveResult up=wheel.onKeyUp(Keys.MEDIA_PLAY_PAUSE,now+100);
-          check(up.getAction()==DriveAction.TOGGLE_RECORD,"short UP did not confirm");invoke(a,"perform",new Class[]{DriveResult.class},up);
-        }
+      boolean doConfirm=scenario.equals("confirm")||scenario.equals("denial")||scenario.endsWith("short");
+      DriveAction action=doConfirm?DriveAction.TOGGLE_RECORD:DriveAction.CANCEL;
+      if(scenario.equals("confirm") || scenario.equals("cancel") || scenario.startsWith("session-") || scenario.startsWith("custom-")) {
+        boolean sessionRoute=scenario.startsWith("session-")||(scenario.startsWith("custom-")&&!scenario.startsWith("custom-activity-"));
+        boolean hold=scenario.equals("cancel")||scenario.endsWith("hold");
+        int key=scenario.startsWith("custom-")?Keys.F7:Keys.MEDIA_PLAY_PAUSE;
+        if(scenario.startsWith("custom-")) wheel.setMapping(KeyMapping.Companion.getDEFAULT().bind(key,DriveAction.TOGGLE_RECORD,false).bind(key,DriveAction.CANCEL,true));
+        WheelSession session=null;
+        if(sessionRoute){session=new WheelSession(a,(code,act,rep,ev)->{try{return (Boolean)invoke(a,"sessionKey",new Class[]{int.class,int.class,int.class,android.view.KeyEvent.class},code,act,rep,ev);}catch(Exception e){throw new RuntimeException(e);}},(name,code)->Unit.INSTANCE);session.acquire();}
+        android.os.SystemClock.now+=1000;
+        if(sessionRoute)sessionPress(session,key,0,0);else check(a.dispatchKeyEvent(new android.view.KeyEvent(0,key,0)),"activity down not consumed");
+        check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"DOWN stole offer");
+        if(hold){android.os.SystemClock.now+=800;if(sessionRoute)sessionPress(session,key,0,1);else check(a.dispatchKeyEvent(new android.view.KeyEvent(0,key,1)),"activity repeat not consumed");}
+        else android.os.SystemClock.now+=100;
+        if(sessionRoute){sessionPress(session,key,1,0);session.release();}else check(a.dispatchKeyEvent(new android.view.KeyEvent(1,key,0)),"activity up not consumed");
       } else invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,action,null));
       h.drain();
       check(a.requests==(action==DriveAction.TOGGLE_RECORD?1:0),"wrong consent owner: "+scenario);
