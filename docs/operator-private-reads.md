@@ -4,7 +4,7 @@ This is a source integration seam, not activation of the Genesis roster. The cur
 
 ## Boundary
 
-`operatorSignIn` in `apps/web/app/operator-auth/operator-auth.ts` loads only `https://accounts.google.com/gsi/client`, initializes GIS with the public client ID, and renders one button with a random state. Its callback consumes one matching attempt; cancellation invalidates late responses. The caller owns token lifetime: retain it only in component memory, clear on unmount/sign-out and never put it in storage, URLs, logs, server props or analytics. GIS is a global singleton: do not mount competing sign-in components concurrently. Enrollment can use the same helper with its existing one-use code/state lifecycle; its candidate needs explicit integration on its own branch.
+`operatorSignIn` in `apps/web/app/operator-auth/operator-auth.ts` loads only `https://accounts.google.com/gsi/client`, initializes GIS with the public client ID, and renders one button with a random state. Pass an `AbortSignal` created before calling it; abort on unmount even while the GIS script is still loading. Its callback consumes one matching attempt; cancellation invalidates late responses and cleanup clears only its own button. The caller owns token lifetime: retain it only in component memory, clear on unmount/sign-out and never put it in storage, URLs, logs, server props or analytics. GIS is a global singleton: do not mount competing sign-in components concurrently. Enrollment can use the same helper with its existing one-use code/state lifecycle; its candidate needs explicit integration on its own branch.
 
 `readGenesisPrivate(path, token)` posts JSON to the fixed same-origin Next route `/api/operator-private-read` with the ID token in Authorization. This controlled POST supplies a browser Origin, unlike a same-origin GET, which may omit it. Next demands the exact configured origin, JSON content type and one bounded `path` field, then issues the selected GET with the bearer and the configured Origin to the internal API. Next never accepts forwarded email, does not resolve Genesis credentials and does not authenticate the bearer; the API independently validates the Google issuer, RS256 signature against pinned Google JWKS, audience, expiry, verified email and operator allowlist. Origin is a browser cross-site guard, not a cryptographic identity: a nonbrowser can forge Origin, but cannot pass without a valid operator token. A stolen valid ID token remains a bearer credential until expiry; this is not proof-of-possession.
 
@@ -24,12 +24,23 @@ In the preserved candidate's `registerGenesisRoutes`, construct `genesisPrivateR
 From `apps/api` after offline `pnpm install --offline --frozen-lockfile --ignore-scripts` and package builds:
 
 ```sh
-PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
-CHROMIUM_PATH=/absolute/path/to/chromium \
+PLAYWRIGHT_MODULE=/home/delorenj/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs \
+CHROMIUM_PATH=/home/delorenj/.local/bin/google-chrome \
 TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch \
 node --import tsx verification/holoc-112-browser.ts
 ```
 
 The harness generates an ephemeral RSA key in memory, starts a loopback fixture Fastify and a real Next server, isolates a fresh headless browser, and intercepts only the GIS URL with a fixture button. It transpiles the production helper for the test page and executes its actual state-bound GIS callback. Next forwards to the real API verifier with injected fixture keys; fixture handlers expose only synthetic projections and count reads. The harness checks successful roster and literal-colon context, missing Origin on direct same-origin GET, altered semantic paths and invalid/expired/wrong-audience/nonoperator tokens. No real Google session, production credentials, real Genesis transport or client records are used. Test-only injected keys are not selected by production environment configuration.
 
-Next/API focused tests add missing/wrong/null Origin, forwarded-only identity, methods, query, aliases, no config and hook order. Independent spec and quality reviews, landing/deploy and authorized live nonclient proof remain separate gates; a redirect to Google is not live proof.
+## Source verification results
+
+For the repaired candidate: both workspace typechecks passed; the focused API command below passed 58 tests, and `pnpm --filter @holocene/web test` passed 302 tests, with no failures or cancellations. The browser harness command above exited 0 and printed `PASS: Next socket method denials and incomplete body deadline, no API requests`, `Raw socket encoded endpoint + canonical semantic target: HTTP 404`, and `PASS: GIS callback -> browser POST -> Next -> independent API verifier -> synthetic roster; GET lacked Origin and denied; colon context succeeded`.
+
+```sh
+cd apps/api
+node --import tsx --test src/genesis-private-read-auth.test.ts src/genesis.test.ts src/session-focus.test.ts src/auto-enrollment.test.ts src/auto-enrollment-proof.test.ts src/auto-enrollment-integration.test.ts src/test-list.test.ts
+```
+
+The live configuration and actual Genesis client projection remain unverified; the synthetic fixture counters are not evidence of 101's eventual secret-provider ordering.
+
+Next/API focused tests add missing/wrong/null Origin, forwarded-only identity, methods, query, aliases, no config and hook order. Real Next socket checks verify private no-store 405 responses for GET, HEAD, PUT, PATCH, DELETE and OPTIONS, and an incomplete request body times out without reaching Fastify. The input deadline is two seconds and 512 bytes; successful API responses must be valid UTF-8 JSON under 1 MiB and finish within ten seconds. Request cancellation is passed to both reads and upstream fetch. The harness creates ignored `.next` files inside this worktree; it does not use host browser profiles. The fixture read counter proves only fixture-handler isolation, not the future HOLOC-101 secret-provider/transport boundary. Independent spec and quality reviews, landing/deploy and authorized live nonclient proof remain separate gates; a redirect to Google is not live proof.

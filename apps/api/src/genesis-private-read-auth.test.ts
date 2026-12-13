@@ -50,12 +50,12 @@ test("production global policy and guarded fixture deny before protected work in
       const res = await app.inject(request);
       assert.notEqual(res.statusCode, 200, JSON.stringify(request));
       assert.equal(res.headers["access-control-allow-origin"], undefined, JSON.stringify(request));
-      assert.match(String(res.headers["cache-control"]), /no-store/);
+      assert.equal(String(res.headers["cache-control"]), "private, no-store");
       assert.equal(reads, 0);
     }
     for (const url of [path, "/api/modules/genesis/clients/a:b/context"]) {
       const res = await app.inject({ url, headers: valid });
-      assert.equal(res.statusCode, 200, res.body); assert.match(String(res.headers["cache-control"]), /no-store/);
+      assert.equal(res.statusCode, 200, res.body); assert.equal(String(res.headers["cache-control"]), "private, no-store");
       assert.equal(res.headers["access-control-allow-origin"], undefined);
     }
     assert.equal(reads, 2); await app.close();
@@ -63,15 +63,34 @@ test("production global policy and guarded fixture deny before protected work in
 });
 
 test("malformed and encoded aliases remain inside restricted CORS scope", async () => {
-  const aliases = ["/api/modules/%67enesis/clients/%zz/context", "/api/modules/genesis/clients/a/%63ontext", "/api/modules/genesis/%72oster/", "/%61pi/modules/genesis/clients/a/context"];
+  const aliases = ["/api/modules/%67enesis/clients/%zz/context", "/api/modules/genesis/clients/a/%63ontext", "/api/modules/genesis/%72oster/", "/%61pi/modules/genesis/clients/a/context", "/api/modules/genesis/clients/a%2fb/context"];
   for (const alias of aliases) assert.equal(isGenesisPrivatePath(alias), true, alias);
   assert.equal(isGenesisPrivatePath("/api/modules/genesis/clients/a/reply"), false);
   const app = Fastify(); registerHttpPolicy(app);
   for (const alias of aliases) {
     const res = await app.inject({ method: "OPTIONS", url: alias, headers: { origin: "https://evil.example" } });
-    assert.notEqual(res.statusCode, 204); assert.equal(res.headers["access-control-allow-origin"], undefined); assert.match(String(res.headers["cache-control"]), /no-store/);
+    assert.notEqual(res.statusCode, 204); assert.equal(res.headers["access-control-allow-origin"], undefined); assert.equal(String(res.headers["cache-control"]), "private, no-store");
   }
   await app.close();
+});
+
+test("empty context ID never receives wildcard CORS, including real socket methods and hook orders", async () => {
+  for (const first of [true, false]) {
+    const app = Fastify(); let reads = 0;
+    if (first) registerHttpPolicy(app);
+    app.get("/api/modules/genesis/clients/:clientId/context", { onRequest: genesisPrivateReadGuard(config) }, async () => { reads++; return {}; });
+    if (!first) registerHttpPolicy(app);
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      for (const method of ["GET", "HEAD", "OPTIONS"]) {
+        const res = await new Promise<{ status: number; cache: string | undefined; cors: string | undefined }>((resolve, reject) => {
+          const req = httpRequest(address, { method, path: "/api/modules/genesis/clients//context", headers: { origin: "https://evil.example" } }, r => { r.resume(); resolve({ status: r.statusCode ?? 0, cache: r.headers["cache-control"], cors: r.headers["access-control-allow-origin"] }); });
+          req.on("error", reject); req.end();
+        });
+        assert.equal(res.status, 404); assert.equal(res.cache, "private, no-store"); assert.equal(res.cors, undefined); assert.equal(reads, 0);
+      }
+    } finally { await app.close(); }
+  }
 });
 
 test("empty query delimiter reaches the guard over a real socket", async () => {

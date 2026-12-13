@@ -23,10 +23,10 @@ const tokenFor = (claims: Record<string, unknown> = {}) => {
   return `${data}.${sign("RSA-SHA256", Buffer.from(data), rsa.privateKey).toString("base64url")}`;
 };
 const token = tokenFor();
-const app = Fastify(); let reads = 0; const observed: Array<{ origin?: string; url: string }> = [];
+const app = Fastify(); let reads = 0; let apiRequests = 0; const observed: Array<{ origin?: string; url: string }> = [];
 registerHttpPolicy(app);
 const guard = genesisPrivateReadGuard({ origin, auth: { audience: "fixture-audience", operators: ["operator@example.test"], keys: async () => ({ keys: [key] }) } });
-app.addHook("onRequest", async req => { observed.push({ origin: req.headers.origin, url: req.raw.url ?? "" }); });
+app.addHook("onRequest", async req => { apiRequests++; observed.push({ origin: req.headers.origin, url: req.raw.url ?? "" }); });
 app.get("/api/modules/genesis/roster", { onRequest: guard }, async () => { reads++; return { clients: [{ id: "synthetic" }] }; });
 app.get("/api/modules/genesis/clients/:clientId/context", { onRequest: guard }, async req => { reads++; return { client_id: (req.params as { clientId: string }).clientId }; });
 const api = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -34,6 +34,19 @@ const web = spawn("./node_modules/.bin/next", ["dev", "--hostname", "127.0.0.1",
 let webOutput = ""; web.stdout.on("data", b => { webOutput += b; }); web.stderr.on("data", b => { webOutput += b; });
 try {
   for (let i = 0; ; i++) { if (web.exitCode !== null) throw new Error(`Next exited: ${webOutput}`); try { await fetch(origin); break; } catch { if (i === 100) throw new Error(`Next timeout: ${webOutput}`); await delay(300); } }
+  for (const method of ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+    const result = await new Promise<{ status: number; cache: string | undefined; cors: string | undefined }>((resolve, reject) => {
+      const req = httpRequest(origin, { method, path: "/api/operator-private-read", headers: { origin } }, res => { res.resume(); resolve({ status: res.statusCode ?? 0, cache: res.headers["cache-control"], cors: res.headers["access-control-allow-origin"] }); });
+      req.on("error", reject); req.end();
+    });
+    assert.equal(result.status, 405, method); assert.equal(result.cache, "private, no-store"); assert.equal(result.cors, undefined); assert.equal(apiRequests, 0);
+  }
+  const slow = await new Promise<{ status: number; cache: string | undefined }>((resolve, reject) => {
+    const req = httpRequest(origin, { method: "POST", path: "/api/operator-private-read", headers: { origin, authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": "100" } }, res => { res.resume(); resolve({ status: res.statusCode ?? 0, cache: res.headers["cache-control"] }); req.destroy(); });
+    req.on("error", reject); req.write("{");
+  });
+  assert.equal(slow.status, 503); assert.equal(slow.cache, "private, no-store"); assert.equal(apiRequests, 0);
+  console.log("PASS: Next socket method denials and incomplete body deadline, no API requests");
   const socketPost = (target: string, requestedPath: string) => new Promise<number>((resolve, reject) => {
     const body = JSON.stringify({ path: requestedPath });
     const req = httpRequest(origin, { method: "POST", path: target, headers: { origin, authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, res => { res.resume(); resolve(res.statusCode ?? 0); });
@@ -52,7 +65,7 @@ try {
     page.on("request", (req: { url(): string; headers(): Record<string, string> }) => { if (req.url() === `${origin}/api/operator-private-read`) browserOrigin = req.headers().origin; });
     await page.route("**/*", async (route: any) => {
       const url = route.request().url();
-      if (url === `${origin}/fixture`) return route.fulfill({ contentType: "text/html", body: `<div id="gis"></div><output id="result">waiting</output><script type="module">import {operatorSignIn,readGenesisPrivate} from '/fixture-helper.js'; await operatorSignIn(document.querySelector('#gis'),'fixture-audience',async token=>{const r=await readGenesisPrivate('/api/modules/genesis/roster',token); document.querySelector('#result').textContent=JSON.stringify({status:r.status,body:await r.json()});},()=>document.querySelector('#result').textContent='failed');</script>` });
+      if (url === `${origin}/fixture`) return route.fulfill({ contentType: "text/html", body: `<div id="gis"></div><output id="result">waiting</output><script type="module">import {operatorSignIn,readGenesisPrivate} from '/fixture-helper.js'; await operatorSignIn(document.querySelector('#gis'),'fixture-audience',async token=>{const r=await readGenesisPrivate('/api/modules/genesis/roster',token); document.querySelector('#result').textContent=JSON.stringify({status:r.status,body:await r.json()});},()=>document.querySelector('#result').textContent='failed',new AbortController().signal);</script>` });
       if (url === `${origin}/fixture-helper.js`) return route.fulfill({ contentType: "text/javascript", body: js });
       if (url === "https://accounts.google.com/gsi/client") return route.fulfill({ contentType: "text/javascript", body: `window.google={accounts:{id:{initialize(o){window.gisCallback=o.callback},renderButton(el,o){let b=document.createElement('button');b.textContent='Synthetic Google sign-in';b.onclick=()=>window.gisCallback({state:o.state,credential:${JSON.stringify(token)}});el.append(b)}}}}` });
       if (url.startsWith(origin + "/")) return route.continue();

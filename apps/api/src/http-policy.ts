@@ -25,7 +25,7 @@ export function isGenesisPrivatePath(url: string): boolean {
   // Decode valid ASCII escapes even if an unrelated escape is malformed; a malformed
   // client id must not cause an encoded static prefix to escape CORS protection.
   const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  return [path, decoded].some(value => /^\/api\/modules\/genesis\/(?:roster(?:\/|$)|clients\/[^/]+\/context(?:\/|$))/i.test(value));
+  return [path, decoded].some(value => /^\/api\/modules\/genesis\/(?:roster(?:\/|$)|clients\/.*\/context(?:\/|$))/i.test(value));
 }
 function isRestricted(req: FastifyRequest): boolean {
   return isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
@@ -35,7 +35,7 @@ function isRestricted(req: FastifyRequest): boolean {
 export function registerHttpPolicy(app: FastifyInstance) {
   app.addHook("onRequest", async (req, reply) => {
     if (isRestricted(req)) {
-      reply.header("Cache-Control", "no-store");
+      reply.header("Cache-Control", isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url) ? "private, no-store" : "no-store");
       // Reject encoded aliases before the global anonymous OPTIONS short circuit, in either hook order.
       if (noncanonicalFocusPath(req)) return reply.code(404).send({ error: "not_found" });
       return;
@@ -47,7 +47,7 @@ export function registerHttpPolicy(app: FastifyInstance) {
   });
   app.addHook("onSend", async (req, reply, payload) => {
     if (isRestricted(req)) {
-      reply.header("Cache-Control", "no-store");
+      reply.header("Cache-Control", isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url) ? "private, no-store" : "no-store");
       for (const name of ["Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"])
         reply.removeHeader(name);
     }

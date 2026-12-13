@@ -17,6 +17,23 @@ test("forwarder has an exact origin, body and semantic path boundary before upst
     }
     const result = await forwardPrivateRead(make({ path }));
     assert.equal(result.status, 200); assert.equal(calls, 1); assert.equal(destination, `http://127.0.0.1:1${path}`); assert.equal((forwarded?.headers as Record<string, string>).origin, origin);
+    for (const media of ["application/jsonp", "application/json-anything", "text/html"]) {
+      globalThis.fetch = (async () => new Response("html", { headers: { "content-type": media } })) as typeof fetch;
+      assert.equal((await forwardPrivateRead(make({ path }))).status, 503);
+    }
+    globalThis.fetch = (async () => new Response('{"ok":true}', { headers: { "content-type": "application/json; charset=utf-8" } })) as typeof fetch;
+    assert.equal((await forwardPrivateRead(make({ path }))).status, 200);
+    globalThis.fetch = (async () => new Response("not json", { headers: { "content-type": "application/json" } })) as typeof fetch;
+    assert.equal((await forwardPrivateRead(make({ path }))).status, 503);
+    globalThis.fetch = (async () => new Response(" ".repeat(1048577), { headers: { "content-type": "application/json" } })) as typeof fetch;
+    assert.equal((await forwardPrivateRead(make({ path }))).status, 503);
+    let effects = 0, cancelled = false;
+    globalThis.fetch = (async () => { effects++; return Response.json({}); }) as typeof fetch;
+    const controller = new AbortController();
+    const body = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("{")); }, cancel() { cancelled = true; } });
+    const request = new Request(`${origin}/api/operator-private-read`, { method: "POST", headers: { origin, "content-type": "application/json", authorization: "Bearer fixture" }, body, signal: controller.signal, duplex: "half" } as RequestInit);
+    const pending = forwardPrivateRead(request); controller.abort(); await pending;
+    assert.equal(effects, 0); assert.equal(cancelled, true);
     delete process.env.HOLOCENE_AUTO_OPERATOR_EMAIL;
     assert.equal((await forwardPrivateRead(make({ path }))).status, 503); assert.equal(calls, 1);
   } finally { process.env = originalEnv; globalThis.fetch = originalFetch; }
