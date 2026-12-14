@@ -1,3 +1,7 @@
+## Current integrated candidate (supersedes historical statements below)
+
+The candidate merges `origin/main` `2c3e5a90ee9127499b0f82f06dd3c1773669a840` and uses the shared HOLOC-112 `operatorSignIn` helper, preserving a captured code, synchronous duplicate guard and cancellation on Change code or unmount. Enrollment retains its own HOLOC-105 approval rewrite: the private-read bridge must not be extended to writes. The standard web suite retains main's operator-auth, private-read and Genesis tests alongside enrollment. An isolated phone-sized Chromium run drives actual Next, the shared helper, a synthetic GIS script and the actual Fastify enrollment routes/verifier/in-memory store; it is synthetic, not live Google acceptance. See `apps/web/app/auto/enroll/browser-proof.ts`. New source and integrated main require independent review. Previous source approval applies only to `b7c319d`.
+
 # HOLOC-106 source checkpoint — source reviewed, runtime acceptance incomplete
 
 Independent spec/correctness re-review accepted source candidate `b7c319d1655426b57748fcb13602309c4cf01315` after the stale Google callback repair; no further actionable source finding. Reviewer independently reran seven focused tests, all 307 web tests, web typecheck, clean-archive production build and diff check successfully. Parent reran the focused tests and both typechecks successfully on that exact candidate. Review record is retained in the owning checkout at `runtime/holoc-106-resume-independent-review.md`; full acceptance is not granted.

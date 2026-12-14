@@ -1,16 +1,10 @@
 "use client";
 
-import Script from "next/script";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Brand, ThemeToggle, useTheme } from "../../hub/hub-app";
 import { HubShell } from "../../hub/hub-shell";
+import { operatorSignIn } from "../../operator-auth/operator-auth";
 import { approveCode, type ApprovalResult } from "./approval";
-
-type GoogleIdentity = {
-  initialize: (options: { client_id: string; callback: (response: { credential?: string; state?: string }) => void }) => void;
-  renderButton: (element: HTMLElement, options: { theme: string; size: string; text: string; width: number; state: string }) => void;
-};
-declare global { interface Window { google?: { accounts: { id: GoogleIdentity } } } }
 
 const messages: Record<Exclude<ApprovalResult, "approved">, string> = {
   invalid: "That code is invalid, expired or already used. Get a new code from the installation and try again.",
@@ -24,62 +18,43 @@ export function EnrollmentApp({ clientId }: { clientId: string }) {
   const [code, setCode] = useState("");
   const [state, setState] = useState<"enter" | "identity" | "sending" | "approved">("enter");
   const [message, setMessage] = useState("");
-  const [scriptReady, setScriptReady] = useState(false);
-  const [scriptFailed, setScriptFailed] = useState(false);
   const button = useRef<HTMLDivElement>(null);
-  const pending = useRef<{ code: string; state: string } | null>(null);
+  const attempt = useRef<AbortController | null>(null);
   const submitting = useRef(false);
   const mounted = useRef(false);
-  const initialized = useRef<{ google: GoogleIdentity; clientId: string } | null>(null);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; pending.current = null; };
+    return () => { mounted.current = false; attempt.current?.abort(); };
   }, []);
 
   useEffect(() => {
-    if (!scriptReady || !clientId || !window.google) return;
-    const google = window.google.accounts.id;
-    if (initialized.current?.google === google && initialized.current.clientId === clientId) return;
-    initialized.current = { google, clientId };
-    google.initialize({ client_id: clientId, callback: async ({ credential, state: responseState }) => {
-      const attempt = pending.current;
-      if (!mounted.current || !attempt || !responseState || responseState !== attempt.state || submitting.current) return;
-      if (!credential) { setMessage(messages["sign-in"]); return; }
+    if (state !== "identity" || !clientId || !button.current) return;
+    const controller = new AbortController();
+    const selectedCode = code;
+    attempt.current = controller;
+    const fail = () => { if (!controller.signal.aborted) setMessage("Google sign-in could not load. Check your connection and try again."); };
+    void operatorSignIn(button.current, clientId, async credential => {
+      if (controller.signal.aborted || submitting.current || !mounted.current) return;
       submitting.current = true;
-      pending.current = null;
+      controller.abort();
       setState("sending");
-      const result = await approveCode(attempt.code, credential);
+      const result = await approveCode(selectedCode, credential);
       submitting.current = false;
       if (!mounted.current) return;
       if (result === "approved") { setCode(""); setState("approved"); setMessage(""); }
       else { setState("enter"); setMessage(messages[result]); }
-    } });
-  }, [scriptReady, clientId]);
-
-  useEffect(() => {
-    if (state !== "identity" || !scriptReady || !clientId || !button.current || !window.google || !pending.current) return;
-    const attempt = pending.current;
-    button.current.replaceChildren();
-    window.google.accounts.id.renderButton(button.current, { theme: "outline", size: "large", text: "continue_with", width: 280, state: attempt.state });
-  }, [state, scriptReady, clientId]);
+    }, fail, controller.signal).catch(fail);
+    return () => { controller.abort(); if (attempt.current === controller) attempt.current = null; };
+  }, [state, clientId, code]);
 
   function begin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!/^\d{8}$/.test(code)) { setMessage("Enter the eight-digit code shown by the installation."); return; }
-    try {
-      const random = new Uint8Array(16);
-      window.crypto.getRandomValues(random);
-      pending.current = { code, state: Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("") };
-    } catch {
-      pending.current = null;
-      setMessage("Secure sign-in is unavailable. Check your browser and try again.");
-      return;
-    }
     setMessage("");
     setState("identity");
   }
-  function back() { pending.current = null; setMessage(""); setState("enter"); }
+  function back() { attempt.current?.abort(); setMessage(""); setState("enter"); }
 
   return <div className="hub-root" data-theme={theme}>
     <HubShell current="auto-enroll"><Brand /><ThemeToggle theme={theme} onToggle={toggleTheme} /></HubShell>
@@ -100,12 +75,7 @@ export function EnrollmentApp({ clientId }: { clientId: string }) {
         </form>}
         {state === "identity" && <section className="enrollment-status">
           <h2>Confirm it’s you</h2><p>Continue with the operator’s Google account to approve this code. Google sign-in is separate from your Holocene session.</p>
-          {!clientId ? <p role="alert">Approval sign-in is not configured. Contact the Holocene operator.</p> : <>
-            <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onReady={() => setScriptReady(true)} onError={() => setScriptFailed(true)} />
-            {scriptFailed && <p role="alert">Google sign-in could not load. Check your connection and reload this page.</p>}
-            {!scriptReady && !scriptFailed && <p role="status">Loading Google sign-in…</p>}
-            <div ref={button} />
-          </>}
+          {!clientId ? <p role="alert">Approval sign-in is not configured. Contact the Holocene operator.</p> : <div ref={button} />}
           <button type="button" onClick={back}>Change code</button>
         </section>}
         {state === "sending" && <p className="enrollment-status" role="status">Checking and sending approval…</p>}

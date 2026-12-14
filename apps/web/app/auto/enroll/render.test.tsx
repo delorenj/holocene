@@ -4,7 +4,6 @@ import { webcrypto } from "node:crypto";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import Script from "next/script";
 import { EnrollmentApp } from "./enrollment-app";
 
 test("initial approval surface exposes a labeled numeric code and explicit action", () => {
@@ -49,7 +48,6 @@ test("mounted GIS buttons reject callbacks from prior attempts and after unmount
       await act(async () => { root().findByType("form").props.onSubmit({ preventDefault() {} }); });
     };
     await enter("11111111");
-    await act(async () => { root().findByType(Script).props.onReady(); });
     assert.equal(buttonStates.length, 1);
     const firstCallback = callbacks.at(-1)!;
     const firstState = buttonStates[0];
