@@ -80,6 +80,8 @@ data class Utterance @JvmOverloads constructor(
     val privateReadback: Boolean = false,
     /** A public readback the driver relies on hearing whole (host text, bindings, results): its lost end is "Readback incomplete" (HOLOC-95 F1). */
     val readback: Boolean = false,
+    /** Rechecked immediately before queued playback, for state-bound one-shot cues. */
+    val stillValid: (() -> Boolean)? = null,
 )
 
 data class SpeechDecision(
@@ -615,6 +617,11 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
             ?: return
         queue.removeAt(next.index)
         val u = next.value.u
+        if (u.stillValid?.invoke() == false) {
+            log("drop", u, "stale")
+            pump()
+            return
+        }
         current = u
         log("start", u, "waited_ms=${t - next.value.at}")
         begin(u)

@@ -33,7 +33,7 @@ public class ReviewBoundaryProbe {
     AgentPadHost p=(AgentPadHost)alloc(AgentPadHost.class);
     android.app.Activity activity=(android.app.Activity)alloc(android.app.Activity.class);activity.ui=new ArrayList<>();put(p,"activity",activity);put(p,"speech",speech);
     put(p,"state",new PadState());put(p,"capture",alloc(FocusCapture.class));
-    put(p,"cancelledAttempts",new LinkedHashSet<String>());put(p,"microphoneConsent",new MicrophoneConsent());put(p,"digestPageNonce","fixture-page");
+    put(p,"cancelledAttempts",new LinkedHashSet<String>());put(p,"webPermissionResults",new LinkedHashSet<String>());put(p,"microphoneConsent",new MicrophoneConsent());put(p,"digestPageNonce","fixture-page");
     NativeRecorder rec=(NativeRecorder)alloc(NativeRecorder.class);put(rec,"handler",new android.os.Handler());put(p,"recorder",rec);
     return p;
   }

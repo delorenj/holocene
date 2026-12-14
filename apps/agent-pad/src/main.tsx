@@ -1800,6 +1800,8 @@ function App() {
     }
     let stream: MediaStream
     const kBrowser = mk('webm')
+    const webAttempt = `${epoch}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    try { (window as any).HoloceneNative?.beginWebCapture?.(webAttempt) } catch { /* older host */ }
     // Arming from here until the recorder runs: nothing may (re)start a reply or a progress clip in the audio element
     // while getUserMedia is pending (a few hundred ms, seconds on a first permission prompt) - pump() checks this.
     arming.current = true
@@ -1819,7 +1821,7 @@ function App() {
     } catch (e) {
       if (epoch !== captureEpoch.current) return
       disarm('error')
-      emitHost({ t: 'failed', reason: (e as Error).name })
+      emitHost({ t: 'failed', id: webAttempt, reason: (e as Error).name })
       setStatus(`mic unavailable: ${(e as Error).name}`)
       clientEvent({ event: 'record_failed', key: kBrowser, error: `getUserMedia: ${(e as Error).name}`, code: 'mic_unavailable', retryable: false })
       return

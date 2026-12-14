@@ -164,13 +164,12 @@ Updated Pad refuses native capture on an older/unsupported/incomplete v2 host ra
 uncorrelated recording. Parent delivery must pair the reviewed Pad and hub native candidate. This is a
 coordinated source-delivery requirement, **not proof of installed parity**, and authorizes no manual install.
 
-Explicit Android microphone grant and denial results share one immediate-only speech policy across
-Activity, native note, WebView and Wingman focus: they may be spoken only when the Activity's
-`speaking()` context predicate is false. When it is true, suppress the result, without interrupting
-or queueing it. Even when false, drop it if speech, queued work, capture or a speaker tail prevents
-immediate playback, including while the TTS engine is not ready. The result is not replayed on resume or by the page; existing page/status and
-permission outcomes remain unchanged. This predicate describes driving/feedback context, not whether
-audio is currently playing.
+Explicit Android microphone grant and denial results share one policy across Activity, native note,
+WebView and Wingman focus. `speaking()` means driving or spoken feedback enabled, not audio busy:
+true permits a one-shot result cue; false suppresses speech while preserving visual and permission outcomes.
+The existing arbiter queues a non-interrupting cue behind ongoing audio for at most 30 seconds, dropping it
+on expiry, halt or microphone capture; stale results are cancelled on changed permission or newer result.
+Browser follow-up failures are correlated by capture attempt, so unrelated failures retain their feedback.
 
 The existing `/upload/operator` and `/upload/events` observer now has one shared owner for Pad and Wingman,
 using the unchanged `callhold.ts` trust, fail-open and car-presence policy. Private focus/original/mention/

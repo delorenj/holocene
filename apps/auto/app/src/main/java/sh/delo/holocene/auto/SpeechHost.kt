@@ -180,10 +180,10 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
      * [heard] runs once, when every part of this cue has been played to its end. A cue that is dropped, replaced, cut or never
      * started never runs it, so a caller that must not lose what it said (the mapping repair notice) can say it again later.
      */
-    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false, readback: Boolean = false, heard: (() -> Unit)? = null) {
+    fun cue(id: String, kind: SpeechKind, parts: List<SpeechPart>, maxWaitMs: Long, group: String? = null, deferrable: Boolean = true, note: String? = null, replaceCurrentGroup: Boolean = false, readback: Boolean = false, stillValid: (() -> Boolean)? = null, heard: (() -> Unit)? = null) {
         if (parts.isEmpty()) return
         if (heard != null) heardCallbacks[id] = heard
-        val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note, readback = readback)
+        val u = Utterance(id, kind, parts, group = group, maxWaitMs = maxWaitMs, deferrable = deferrable, note = note, readback = readback, stillValid = stillValid)
         if (replaceCurrentGroup) arbiter.offerReplacingCue(u) else arbiter.offer(u)
     }
 

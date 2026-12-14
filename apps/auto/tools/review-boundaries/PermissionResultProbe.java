@@ -16,6 +16,7 @@ public class PermissionResultProbe {
     DriveFeedback f=(DriveFeedback)ReviewBoundaryProbe.alloc(DriveFeedback.class); ReviewBoundaryProbe.feedbackWith(f,voice,new android.speech.tts.TextToSpeech(),new android.os.Handler()); put(f,"ready",ready);
     put(pad,"activity",a); put(pad,"onMicrophoneResult",(kotlin.jvm.functions.Function1<String,Unit>)text->{try{call(a,"speakMicrophoneResult",new Class[]{String.class},text);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
     pad.setOnPadEvent(ev->{try{call(a,"onPadEvent",new Class[]{PadEvent.class},ev);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+    voice.setOnArbiterDecision(d->{try{call(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
     check((boolean)call(a,"speaking",new Class[]{})==context,"context fixture"); return a;
   }
   static void finish(SpeechHost voice) { if(voice.getArbiter().getCurrent()!=null)voice.getArbiter().finished(voice.getArbiter().getCurrent().getId(),""); android.os.SystemClock.now+=1000;voice.getArbiter().tick(); }
@@ -29,14 +30,21 @@ public class PermissionResultProbe {
       default: throw new AssertionError(owner);
     }
   }
-  static void matrix(String owner,int result,boolean context,boolean ready,boolean busy)throws Exception {
-    android.os.SystemClock.now=100000; List<Utterance> starts=new ArrayList<>(); SpeechHost voice=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>()); AgentPadHost pad=ReviewBoundaryProbe.readyPad(voice); MainActivity a=setup(voice,pad,context,ready);
+  static void matrix(String owner,int result,boolean context,boolean busy,boolean expired)throws Exception {
+    android.os.SystemClock.now=100000; List<Utterance> starts=new ArrayList<>(); SpeechHost voice=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>()); AgentPadHost pad=ReviewBoundaryProbe.readyPad(voice); MainActivity a=setup(voice,pad,context,true);
     int code=start(owner,a,pad); check(a.requests==1&&a.requestCode==code,"request "+owner);
     if(owner.equals("pregrant")){voice.dropFeedback();starts.clear();android.os.SystemClock.now+=1000;voice.getArbiter().tick();}
     if(busy) voice.getArbiter().offer(new Utterance("reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
     int before=starts.size();a.permission=result;a.onRequestPermissionsResult(code,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});
-    int expected=(!context&&ready&&!busy)?1:0;check(starts.size()-before==expected,"answer "+owner+" "+result+" "+context+" ready="+ready+" busy="+busy);
-    check(voice.getArbiter().getQueued().isEmpty(),"result queued "+owner); int after=starts.size();finish(voice);check(starts.size()==after,"late result "+owner);
+    check(starts.size()-before==((context&&!busy)?1:0),"answer "+owner+" "+result+" "+context+" busy="+busy);
+    check(voice.getArbiter().getQueued().size()==((context&&busy)?1:0),"queue "+owner);
+    if(busy && expired) android.os.SystemClock.now+=30001;
+    if(busy) finish(voice);
+    int expected=context && (!busy || !expired) ? 1:0;
+    long count=starts.stream().filter(u->u.getId().startsWith("permission-result:")).count();
+    check(count==expected,"delivery "+owner+" context="+context+" busy="+busy+" expiry="+expired+" count="+count);
+    finish(voice);finish(voice);
+    check(starts.stream().filter(u->u.getId().startsWith("permission-result:")).count()==expected,"replayed "+owner);
   }
   static void paused(int result,boolean context)throws Exception {
     android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,context,true);
@@ -44,11 +52,11 @@ public class PermissionResultProbe {
     start("native",a,p);call(a,"onPause",new Class[]{});a.permission=result;a.onRequestPermissionsResult(3,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});int count=starts.size();call(a,"onResume",new Class[]{});finish(v);check(starts.size()==count,"pause replay");check(ReviewBoundaryProbe.scripts(p).toString().contains(result==0?"permission_granted_retry":"permission_denied"),"resume status missing");
   }
   static void webFollow(int result,boolean initial,boolean changed,boolean busy)throws Exception {
-    android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,initial,true);android.webkit.PermissionRequest req=new android.webkit.PermissionRequest();call(p,"requestWebAudio",new Class[]{android.webkit.PermissionRequest.class},req);a.permission=result;a.onRequestPermissionsResult(2,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});check(req.denied&&!req.granted,"web outcome changed");
+    android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,initial,true);Object bridge=ReviewBoundaryProbe.bridge(p);call(bridge,"beginWebCapture",new Class[]{String.class},"web-A");android.webkit.PermissionRequest req=new android.webkit.PermissionRequest();call(p,"requestWebAudio",new Class[]{android.webkit.PermissionRequest.class},req);a.permission=result;a.onRequestPermissionsResult(2,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});check(req.denied&&!req.granted,"web outcome changed");
     if(changed){finish(v);put(a,"carHost",ReviewBoundaryProbe.alloc(CarHost.class));}
     if(busy && v.getArbiter().getCurrent()==null)v.getArbiter().offer(new Utterance("reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
     DriveControls controls=(DriveControls)get(a,"controls");controls.setActive(true);controls.onCommand(Keys.ENTER,android.os.SystemClock.now);check(controls.locked(android.os.SystemClock.now+1),"test lock missing");
-    int count=starts.size();Object page=get(p,"web");String nonce=(String)get(p,"digestPageNonce");call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","","","NotAllowedError"),page,nonce);
+    int count=starts.size();Object page=get(p,"web");String nonce=(String)get(p,"digestPageNonce");call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","web-A","","NotAllowedError"),page,nonce);
     check(!controls.locked(android.os.SystemClock.now+1),"followup did not release lock");
     if(initial||changed) check(starts.stream().skip(count).anyMatch(u->u.getParts().stream().anyMatch(x->x instanceof SpeechPart.Tone)) || v.getArbiter().getQueued().stream().anyMatch(u->u.getParts().stream().anyMatch(x->x instanceof SpeechPart.Tone)),"error tone missing");
     for(Utterance u:v.getArbiter().getQueued())check(ReviewBoundaryProbe.text(u).isEmpty(),"followup queued speech");
@@ -56,8 +64,31 @@ public class PermissionResultProbe {
     finish(v);finish(v);for(int i=count;i<starts.size();i++)check(ReviewBoundaryProbe.text(starts.get(i)).isEmpty(),"late followup speech");
     put(a,"carHost",ReviewBoundaryProbe.alloc(CarHost.class));call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","","","NotAllowedError"),page,nonce);finish(v);check(starts.stream().anyMatch(u->ReviewBoundaryProbe.text(u).contains("Microphone unavailable")),"later unrelated failure suppressed");
   }
+  static void staleAndHalt(String owner,int result,boolean halt)throws Exception {
+    android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,true,true);
+    int code=start(owner,a,p);if(owner.equals("pregrant")){v.dropFeedback();starts.clear();android.os.SystemClock.now+=1000;v.getArbiter().tick();}
+    v.getArbiter().offer(new Utterance("reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));a.permission=result;a.onRequestPermissionsResult(code,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});
+    check(v.getArbiter().getQueued().size()==1,"result missing before invalidation");
+    if(halt)v.dropFeedback();else a.permission=result==0?-1:0;
+    finish(v);finish(v);check(starts.stream().noneMatch(u->u.getId().startsWith("permission-result:")),"stale/halted result played "+owner);
+  }
+  static void newerResult()throws Exception {
+    android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,true,true);
+    int code=start("pregrant",a,p);v.dropFeedback();starts.clear();android.os.SystemClock.now+=1000;v.getArbiter().tick();v.getArbiter().offer(new Utterance("reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+    a.permission=-1;a.onRequestPermissionsResult(code,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});check(v.getArbiter().getQueued().size()==1,"denial did not queue");
+    start("pregrant",a,p);a.permission=0;a.onRequestPermissionsResult(code,new String[]{"android.permission.RECORD_AUDIO"},new int[]{0});check(v.getArbiter().getQueued().stream().filter(u->u.getId().startsWith("permission-result:")).count()==1,"new grant did not replace denial");finish(v);finish(v);finish(v);
+    List<String> result=starts.stream().filter(u->u.getId().startsWith("permission-result:")).map(ReviewBoundaryProbe::text).toList();check(result.size()==1&&result.get(0).contains("granted"),"stale denial after newer grant: "+result);
+  }
+  static void reordered()throws Exception {
+    android.os.SystemClock.now=100000;List<Utterance> starts=new ArrayList<>();SpeechHost v=ReviewBoundaryProbe.observedVoice(starts,new ArrayList<>());AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,true,true);Object b=ReviewBoundaryProbe.bridge(p),page=get(p,"web");String nonce=(String)get(p,"digestPageNonce");
+    call(b,"beginWebCapture",new Class[]{String.class},"A");call(p,"requestWebAudio",new Class[]{android.webkit.PermissionRequest.class},new android.webkit.PermissionRequest());a.permission=-1;a.onRequestPermissionsResult(2,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});finish(v);
+    call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","unrelated","","NotAllowedError"),page,nonce);finish(v);check(starts.stream().anyMatch(u->ReviewBoundaryProbe.text(u).contains("Microphone unavailable")),"unrelated failure suppressed");
+    int count=starts.size();call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","A","","NotAllowedError"),page,nonce);finish(v);check(starts.stream().skip(count).allMatch(u->ReviewBoundaryProbe.text(u).isEmpty()),"correlated A spoke after unrelated error");
+  }
   public static void main(String[] args)throws Exception {
-    for(String owner:List.of("pregrant","native","focus","web"))for(int result:List.of(-1,0))for(boolean context:List.of(false,true)){matrix(owner,result,context,true,false);matrix(owner,result,context,false,false);matrix(owner,result,context,true,true);}
+    for(String owner:List.of("pregrant","native","focus","web"))for(int result:List.of(-1,0))for(boolean context:List.of(false,true)){matrix(owner,result,context,false,false);matrix(owner,result,context,true,false);matrix(owner,result,context,true,true);}
+    for(String owner:List.of("pregrant","native","focus","web"))for(int result:List.of(-1,0)){staleAndHalt(owner,result,false);staleAndHalt(owner,result,true);}
+    reordered();newerResult();
     for(int result:List.of(-1,0))for(boolean context:List.of(false,true)){paused(result,context);webFollow(result,context,false,true);}for(int result:List.of(-1,0))webFollow(result,false,true,false);
     System.out.println("PASS actual permission callbacks: four owners, both results/contexts, busy/cold, pause/resume and WebView follow-up");
   }

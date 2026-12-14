@@ -77,6 +77,8 @@ class MainActivity : Activity() {
     private var microphoneRecoveryScheduled = false
     private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
+    private var permissionResultId: String? = null
+    private var permissionResultGranted = false
     // Pending is not delivered: only a completed, still-current grant cue owns the epoch.
     private var permissionGrantCueReported = false
     private var permissionGrantCuePending: String? = null
@@ -471,6 +473,7 @@ class MainActivity : Activity() {
 
     private fun microphoneGranted(): Boolean {
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (permissionResultId != null && permissionResultGranted != granted) cancelPermissionResult()
         if (!granted) {
             permissionGrantCueReported = false
             val pending = permissionGrantCuePending
@@ -483,7 +486,7 @@ class MainActivity : Activity() {
     }
 
     private fun offerGrantCue(text: String) {
-        if (!speaking() || !microphoneGranted() || permissionGrantCueReported) return
+        if (!speaking() || !microphoneGranted() || permissionGrantCueReported || permissionResultId != null) return
         val pending = permissionGrantCuePending
         if (pending != null) {
             // The arbiter prunes waiting speech only when idle. A long reply must not make an expired grant
@@ -507,11 +510,30 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cancelPermissionResult() {
+        val id = permissionResultId ?: return
+        permissionResultId = null
+        voice.arbiter.cancel(id, "permission_changed")
+    }
+
     private fun speakMicrophoneResult(text: String) {
-        MicrophoneResultSpeech.offer(speaking(), voice.feedback.readyNow(), voice.arbiter) {
-            voice.cue("permission-result:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE,
-                listOf(SpeechPart.Say(text)), 0L, deferrable = false)
+        cancelPermissionResult()
+        permissionGrantCuePending?.let {
+            permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
+            permissionGrantCueGeneration++
+            voice.arbiter.cancel(it, "explicit_result")
         }
+        if (!speaking()) return // speaking() is the driving/feedback preference, not audio activity.
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val id = "permission-result:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}"
+        permissionResultId = id
+        permissionResultGranted = granted
+        voice.cue(id, SpeechKind.CUE, listOf(SpeechPart.Say(text)), SpeechArbiter.CUE_WAIT_MS,
+            deferrable = false, stillValid = {
+                permissionResultId == id && speaking() &&
+                    (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) == granted
+            })
     }
 
     private fun cancelMicrophoneOffer() {
@@ -525,6 +547,11 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (d.id == permissionResultId && d.action in setOf("end", "drop", "halt")) {
+            permissionResultId = null
+            if (d.action == "end" && d.reason.isEmpty() && permissionResultGranted) permissionGrantCueReported = true
+            return
+        }
         if (d.id == permissionGrantCuePending && d.at < permissionGrantCuePendingAt) return
         if (d.id == permissionGrantCuePending && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
             permissionGrantCuePending = null

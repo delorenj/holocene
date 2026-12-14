@@ -160,8 +160,10 @@ class AgentPadHost(
     private var web: WebView? = null
     private var held: PermissionRequest? = null
     private var heldOwner: String? = null
-    // One browser rejection belongs to the held request explicitly denied after Android answers.
-    private var webPermissionResultPage: String? = null
+    // Browser starts carry an attempt id across the asynchronous permission and failure callbacks.
+    @Volatile private var webCaptureAttempt: String? = null
+    private var heldWebAttempt: String? = null
+    private val webPermissionResults = mutableSetOf<String>()
     private var focusPermissionOwner: String? = null
     private var visible = false
     private var hostJson = AgentPadPolicy.hostJson(PadMode.PARKED, HostUx.PARKED)
@@ -383,7 +385,9 @@ class AgentPadHost(
     }
 
     fun teardown() {
-        webPermissionResultPage = null
+        webCaptureAttempt = null
+        heldWebAttempt = null
+        webPermissionResults.clear()
         visible = false
         dropMenuReport()
         speech.clearPrivate()
@@ -438,7 +442,9 @@ class AgentPadHost(
      */
     private fun pageStarted(view: WebView) {
         if (view !== web) return
-        webPermissionResultPage = null
+        webCaptureAttempt = null
+        heldWebAttempt = null
+        webPermissionResults.clear()
         dropMenuReport()
         captureAttempt?.let { cancelNativeAttempt(it) }
         nativeConsentPage = null
@@ -552,8 +558,11 @@ class AgentPadHost(
         held = null
         if (answered.owner != heldOwner || answered.owner != digestPageNonce) { heldOwner = null; request.deny(); return }
         heldOwner = null
-        // Set before deny: the renderer may report the rejection as soon as it is released.
-        webPermissionResultPage = digestPageNonce
+        heldWebAttempt?.let {
+            webPermissionResults.add(it)
+            while (webPermissionResults.size > 32) webPermissionResults.remove(webPermissionResults.first())
+        }
+        heldWebAttempt = null
         // Permission consent never grants a waiting getUserMedia request: the page must retry.
         request.deny()
         onMicrophoneResult?.invoke(if (granted) DriveSpeech.MIC_GRANTED_RETRY else "Microphone permission denied. Nothing recorded.")
@@ -685,12 +694,14 @@ class AgentPadHost(
     /** Version 2 correlates start, discard, stop and completion across the asynchronous renderer boundary. */
     private fun deliverPadEvent(ev: PadEvent, page: WebView?, nonce: String) {
         if (page == null || page !== web || nonce != digestPageNonce) return
-        val correlated = ev.type == "failed" && ev.reason == "NotAllowedError" && webPermissionResultPage == nonce
-        if (correlated) webPermissionResultPage = null
+        val correlated = ev.type == "failed" && ev.reason == "NotAllowedError" && ev.id.isNotEmpty() && webPermissionResults.remove(ev.id)
         onPadEvent?.invoke(if (correlated) ev.copy(reason = "web_permission_result") else ev)
     }
 
     private inner class NativeBridge {
+        @JavascriptInterface fun beginWebCapture(attempt: String) {
+            if (attempt.isNotEmpty() && attempt.length <= 120) webCaptureAttempt = attempt
+        }
         @JavascriptInterface fun captureVersion(): Int = 2
         @JavascriptInterface fun beginCapture(attempt: String, name: String) { activity.runOnUiThread { beginNativeAttempt(attempt, name, true) } }
         @JavascriptInterface fun cancelCapture(attempt: String) { activity.runOnUiThread { cancelNativeAttempt(attempt) } }
@@ -891,12 +902,14 @@ class AgentPadHost(
 
     /** Shared consent slot also covers the legacy WebView getUserMedia path. */
     private fun requestWebAudio(request: PermissionRequest) {
-        webPermissionResultPage = null // a new request cannot consume an older request's result edge
+        val attempt = webCaptureAttempt
+        webCaptureAttempt = null
         when (microphoneConsent.request(REQUEST_AUDIO, digestPageNonce,
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, restrictions.noSetup)) {
             MicrophoneConsent.Step.READY -> resolve(request, true)
             MicrophoneConsent.Step.REQUEST -> {
                 held = request
+                heldWebAttempt = attempt
                 heldOwner = digestPageNonce
                 activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             }
