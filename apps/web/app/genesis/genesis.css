@@ -320,6 +320,29 @@
 .hub-root .gn-proposal-to { color: var(--ink-3); overflow-wrap: anywhere; }
 .hub-root .gn-proposal-error { color: var(--gn-fail); font-family: var(--font-mono); font-size: 12px; }
 
+
+/* Genesis inventory stays inside the incumbent Ledger surface. */
+.hub-root .gn-roster { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); border: 2px solid var(--line-strong); background: var(--surface); }
+.hub-root .gn-roster-list { min-width: 0; padding: 12px; border-right: 1px solid var(--line-strong); }
+.hub-root .gn-roster-list label { display: block; font-weight: 600; margin-bottom: 4px; }
+.hub-root .gn-roster-list input { width: 100%; min-width: 0; padding: 8px; border: 2px solid var(--line-strong); color: var(--ink); background: var(--surface); }
+.hub-root .gn-roster-list ul, .hub-root .gn-context-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.hub-root .gn-roster-list button { text-align: left; display: grid; width: 100%; padding: 10px 8px; gap: 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.hub-root .gn-roster-list button[aria-pressed="true"] { background: var(--pop-soft); color: var(--ink); }
+.hub-root .gn-roster-list button span { color: var(--ink-3); font-size: 12px; }
+.hub-root .gn-roster-detail { min-width: 0; padding: 12px; overflow-wrap: anywhere; }
+.hub-root .gn-roster-detail h3 { margin: 12px 0 4px; }
+.hub-root .gn-context { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+.hub-root .gn-context h4 { text-transform: capitalize; margin: 0 0 6px; }
+.hub-root .gn-context-list li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.hub-root .gn-roster button:focus-visible, .hub-root .gn-roster input:focus-visible { outline: 3px solid var(--pop); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .hub-root .gn-roster { display: block; }
+  .hub-root .gn-roster-list { border-right: 0; }
+  .hub-root .gn-roster:not(.has-selection) .gn-roster-detail { display: none; }
+  .hub-root .gn-roster.has-selection .gn-roster-list { display: none; }
+}
+
 @media (max-width: 600px) {
   .hub-root .gn-card { padding: 10px 10px 10px 10px; box-shadow: 2px 2px 0 var(--shadow); }
   .hub-root .gn-when { margin-left: 0; }
