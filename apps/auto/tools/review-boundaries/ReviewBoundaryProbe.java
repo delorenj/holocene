@@ -261,11 +261,12 @@ public class ReviewBoundaryProbe {
   static MainActivity activity(SpeechHost v,AgentPadHost p)throws Exception {
     MainActivity a=(MainActivity)alloc(MainActivity.class);a.ui=new ArrayList<>();a.permission=-1;
     put(a,"voice",v);put(a,"main",new android.os.Handler());put(a,"pad",p);put(a,"microphoneConsent",get(p,"microphoneConsent"));put(a,"showingPad",false);put(a,"hostUx",HostUx.Companion.getPARKED());
-    put(a,"session",new DiagnosticSession());put(a,"controls",new DriveControls());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);
+    put(a,"session",new DiagnosticSession());put(a,"controls",new DriveControls());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);preferences(a,new HashMap<>());
     put(p,"onNativeGrantCue",(kotlin.jvm.functions.Function0<Unit>)()->{try{invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});return a;
   }
   static void hondaConsent()throws Exception {
     SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);Object b=bridge(p);put(p,"activity",a);
+    DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);feedbackWith(feedback,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());
     check(!(boolean)invoke(a,"hasMicPermission",new Class[]{}),"missing consent treated as granted");check(a.requests==1,"explicit Activity request absent");
     a.onRequestPermissionsResult(4,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});
     for(int i=0;i<3;i++)invoke(a,"onResume",new Class[]{});
@@ -382,7 +383,7 @@ public class ReviewBoundaryProbe {
       if(ending.equals("dialog")){
         check(outcomes.size()==1&&outcomes.get(0).contains(result==0?"permission_granted_retry":"permission_denied"),"permission pause lost/misrouted original result: "+outcomes);
         invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent(result==0?"ready":"failed","","",result==0?"permission_granted_retry":"permission_denied"));
-        check(heard.stream().anyMatch(u->text(u).toLowerCase().contains("retry")),"grant/deny explicit retry feedback missing");
+        check(heard.stream().noneMatch(u->text(u).toLowerCase().contains("retry")),"suppressed context replayed explicit result");
       }else check(outcomes.isEmpty(),"cancelled/replaced/departed page received consent result: "+ending);
       check(!p.recordingLive()&&!((NativeRecorder)get(p,"recorder")).getActive()&&a.requests==1,"resume recorded or re-prompted: "+result+" "+ending);
     }
@@ -535,11 +536,12 @@ public class ReviewBoundaryProbe {
     List<Utterance> heard=new ArrayList<>();SpeechHost v=observedVoice(heard,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);Object b=bridge(p);
     invoke(b,"beginCapture",new Class[]{String.class,String.class},"sr1:a","Alpha");check(a.requests==1,"permission not dispatched");
     invoke(a,"onPause",new Class[]{});a.permission=0;a.onRequestPermissionsResult(3,new String[]{"android.permission.RECORD_AUDIO"},new int[]{0});invoke(a,"onResume",new Class[]{});
-    check(grantCues(v)==1,"native grant cue not said exactly once: "+grantCues(v));
+    check(grantCues(v)==0,"suppressed explicit grant spoke on resume");
     invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
-    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_granted_retry"));
+    check(grantCues(v)==0,"explicit page follow-up replayed grant");
+    // A separate passive stale-permission signal retains its old recovery owner.
     invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
-    check(grantCues(v)==1,"grant cue spoken twice, native then stale page events (SR-1): "+grantCues(v));
+    check(grantCues(v)==1,"passive grant recovery missing");
     String nativeId=(String)get(a,"permissionGrantCuePending");
     ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(nativeId)).invoke();
     v.getArbiter().finished(nativeId,"");
@@ -547,7 +549,7 @@ public class ReviewBoundaryProbe {
     check(grantCues(v)==0 && (boolean)get(a,"permissionGrantCueReported"),"completed native cue repeated");
     // The page event alone (no native cue before it) is still said once: the grant stays audible on either route.
     List<Utterance> heard2=new ArrayList<>();SpeechHost v2=observedVoice(heard2,new ArrayList<>());AgentPadHost p2=readyPad(v2);MainActivity a2=pauseActivity(v2,p2);a2.permission=0;
-    invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
+    invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
     check(grantCues(v2)==1,"page-only grant cue lost: "+grantCues(v2));
     System.out.println("PASS compiled Activity grant: native + page event share one pending grant cue");
   }
@@ -882,7 +884,7 @@ public class ReviewBoundaryProbe {
   }
   static void integratedCarHost()throws Exception {
     for(String scenario:List.of("cancel","confirm","session-short","session-hold","custom-short","custom-hold","custom-activity-short","custom-activity-hold","unheard","denial","restriction","pause","grant","no-loop","overlap")) {
-      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);put(a,"showingPad",true);put(a,"tab",PadTab.WINGMAN);
+      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);preferences(a,new HashMap<>());put(p,"activity",a);put(a,"resumed",true);put(a,"showingPad",true);put(a,"tab",PadTab.WINGMAN);
       Object access=unavailableAccess();put(a,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->access));productionEnrollmentWheel(a);
       put(a,"tabs",new android.widget.LinearLayout(a));put(p,"container",new android.widget.FrameLayout());
       DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);feedbackWith(feedback,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());

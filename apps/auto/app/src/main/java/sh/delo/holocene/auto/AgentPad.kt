@@ -160,6 +160,8 @@ class AgentPadHost(
     private var web: WebView? = null
     private var held: PermissionRequest? = null
     private var heldOwner: String? = null
+    // One browser rejection belongs to the held request explicitly denied after Android answers.
+    private var webPermissionResultPage: String? = null
     private var focusPermissionOwner: String? = null
     private var visible = false
     private var hostJson = AgentPadPolicy.hostJson(PadMode.PARKED, HostUx.PARKED)
@@ -232,6 +234,7 @@ class AgentPadHost(
 
     /** Selection / recording / send events from the page, for spoken and audible feedback. */
     var onPadEvent: ((PadEvent) -> Unit)? = null
+    internal var onNativeGrantCue: (() -> Unit)? = null
     internal var onMicrophoneResult: ((String) -> Unit)? = null
     internal var onEnrollmentNeeded: (() -> Unit)? = null
 
@@ -380,6 +383,7 @@ class AgentPadHost(
     }
 
     fun teardown() {
+        webPermissionResultPage = null
         visible = false
         dropMenuReport()
         speech.clearPrivate()
@@ -434,6 +438,7 @@ class AgentPadHost(
      */
     private fun pageStarted(view: WebView) {
         if (view !== web) return
+        webPermissionResultPage = null
         dropMenuReport()
         captureAttempt?.let { cancelNativeAttempt(it) }
         nativeConsentPage = null
@@ -547,6 +552,8 @@ class AgentPadHost(
         held = null
         if (answered.owner != heldOwner || answered.owner != digestPageNonce) { heldOwner = null; request.deny(); return }
         heldOwner = null
+        // Set before deny: the renderer may report the rejection as soon as it is released.
+        webPermissionResultPage = digestPageNonce
         // Permission consent never grants a waiting getUserMedia request: the page must retry.
         request.deny()
         onMicrophoneResult?.invoke(if (granted) DriveSpeech.MIC_GRANTED_RETRY else "Microphone permission denied. Nothing recorded.")
@@ -676,6 +683,13 @@ class AgentPadHost(
     }
 
     /** Version 2 correlates start, discard, stop and completion across the asynchronous renderer boundary. */
+    private fun deliverPadEvent(ev: PadEvent, page: WebView?, nonce: String) {
+        if (page == null || page !== web || nonce != digestPageNonce) return
+        val correlated = ev.type == "failed" && ev.reason == "NotAllowedError" && webPermissionResultPage == nonce
+        if (correlated) webPermissionResultPage = null
+        onPadEvent?.invoke(if (correlated) ev.copy(reason = "web_permission_result") else ev)
+    }
+
     private inner class NativeBridge {
         @JavascriptInterface fun captureVersion(): Int = 2
         @JavascriptInterface fun beginCapture(attempt: String, name: String) { activity.runOnUiThread { beginNativeAttempt(attempt, name, true) } }
@@ -850,7 +864,9 @@ class AgentPadHost(
                 PadEvent(o.optString("t"), o.optString("id"), o.optString("name").take(60), o.optString("reason").take(40))
             } catch (e: Exception) { return }
             if (ev.type.isEmpty()) return
-            activity.runOnUiThread { if (web != null) onPadEvent?.invoke(ev) }
+            val page = web
+            val nonce = digestPageNonce
+            activity.runOnUiThread { deliverPadEvent(ev, page, nonce) }
         }
 
         /** Fallback getUserMedia path: the page reports its stream closed so backgrounding stops reloading it. */
@@ -875,6 +891,7 @@ class AgentPadHost(
 
     /** Shared consent slot also covers the legacy WebView getUserMedia path. */
     private fun requestWebAudio(request: PermissionRequest) {
+        webPermissionResultPage = null // a new request cannot consume an older request's result edge
         when (microphoneConsent.request(REQUEST_AUDIO, digestPageNonce,
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, restrictions.noSetup)) {
             MicrophoneConsent.Step.READY -> resolve(request, true)

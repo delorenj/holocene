@@ -54,5 +54,6 @@ kotlin=next((pathlib.Path.home()/'.gradle/caches/modules-2/files-2.1/org.jetbrai
 classes=root/'apps/auto/app/build/tmp/kotlin-classes/debug'
 cp=os.pathsep.join(map(str,[classes,sdk,kotlin]))
 env={k:os.environ[k] for k in ('PATH','HOME','USER','LANG','TMPDIR','JAVA_HOME') if k in os.environ}
-subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],str(root/'apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java')],check=True,env=env)
-subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'ReviewBoundaryProbe'],check=True,env=env)
+subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],str(root/'apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java'),str(root/'apps/auto/tools/review-boundaries/PermissionResultProbe.java')],check=True,env=env)
+for probe in ('ReviewBoundaryProbe', 'PermissionResultProbe'):
+    subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,probe],check=True,env=env)

@@ -77,6 +77,10 @@ class MainActivity : Activity() {
     private var microphoneRecoveryScheduled = false
     private var microphoneRecoveryGeneration = 0
     private var permissionResultBeforeResume = false
+    // Pending is not delivered: only a completed, still-current grant cue owns the epoch.
+    private var permissionGrantCueReported = false
+    private var permissionGrantCuePending: String? = null
+    private var permissionGrantCueGeneration = 0
     private val spokenActions = SpokenActions()
     private var enrollmentGuidanceId: String? = null
     private val enrollmentWheel by lazy {
@@ -150,6 +154,7 @@ class MainActivity : Activity() {
             it.onChanged = { refreshInspector() }
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
+        pad.onNativeGrantCue = { offerGrantCue(DriveSpeech.MIC_GRANTED_RETRY) }
         pad.onMicrophoneResult = { text -> speakMicrophoneResult(text) }
         pad.onMicrophoneRefused = { microphoneRefused() }
         pad.onEnrollmentNeeded = {
@@ -463,8 +468,30 @@ class MainActivity : Activity() {
 
     private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
 
-    private fun microphoneGranted(): Boolean =
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun microphoneGranted(): Boolean {
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            permissionGrantCueReported = false
+            val pending = permissionGrantCuePending
+            permissionGrantCuePending = null
+            permissionGrantCueGeneration++
+            if (pending != null) voice.arbiter.cancel(pending, "grant_revoked")
+        }
+        return granted
+    }
+
+    private fun offerGrantCue(text: String) {
+        if (!speaking() || !microphoneGranted() || permissionGrantCueReported || permissionGrantCuePending != null) return
+        val generation = ++permissionGrantCueGeneration
+        val id = "permission-grant:$generation"
+        permissionGrantCuePending = id
+        voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS, deferrable = false, readback = true) {
+            if (generation == permissionGrantCueGeneration && permissionGrantCuePending == id && microphoneGranted()) {
+                permissionGrantCuePending = null
+                permissionGrantCueReported = true
+            }
+        }
+    }
 
     private fun speakMicrophoneResult(text: String) {
         MicrophoneResultSpeech.offer(speaking(), voice.feedback.readyNow(), voice.arbiter) {
@@ -484,6 +511,11 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (d.id == permissionGrantCuePending && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
+            permissionGrantCuePending = null
+            permissionGrantCueGeneration++
+            return // A later explicit event may retry; failed speech never retries itself.
+        }
         if (d.id == microphoneOfferId && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
             microphoneOfferId = null
             microphoneOfferGeneration++
@@ -1165,6 +1197,12 @@ class MainActivity : Activity() {
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
         if (ev.type == "ready" && ev.reason == "permission_granted_retry") return
+        if (ev.type == "failed" && ev.reason == "web_permission_result") {
+            // The page still gets its failure/status and the error tone; Android owns result speech.
+            if (speaking()) voice.cue("cue:web-permission:${SystemClock.elapsedRealtime()}", SpeechKind.CUE,
+                listOf(SpeechPart.Tone(DriveSpeech.Tone.ERROR)), SpeechArbiter.CUE_WAIT_MS)
+            return
+        }
         if (ev.type == "failed" && ev.reason == "permission_denied") {
             // Keep the page's existing error tone, but the Android result owns all speech.
             if (speaking() && !microphoneGranted()) voice.cue("cue:permission-denied:${SystemClock.elapsedRealtime()}", SpeechKind.CUE,
@@ -1179,8 +1217,10 @@ class MainActivity : Activity() {
         if (permissionFailure && !granted && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return
         if (!speaking()) return
         val parts = ArrayList<SpeechPart>()
-        if (granted && (permissionFailure || pageGrant)) return
-        else {
+        if (granted && (permissionFailure || pageGrant)) {
+            offerGrantCue(DriveSpeech.MIC_GRANTED_RETRY)
+            return
+        } else {
             val truthfulEvent = if (pageGrant) ev.copy(type = "failed", reason = "permission_needed") else ev
             DriveSpeech.toneFor(truthfulEvent)?.let { parts += SpeechPart.Tone(it) }
             DriveSpeech.forEvent(truthfulEvent)?.let { parts += SpeechPart.Say(it) }
