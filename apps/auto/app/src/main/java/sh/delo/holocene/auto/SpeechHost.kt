@@ -123,7 +123,14 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
             }
         }
         when (val p = u.parts[i]) {
-            is SpeechPart.Say -> feedback.say(p.text, own, next, strict = confirmed)
+            is SpeechPart.Say -> {
+                val valid = u.stillValid
+                val admit = valid?.let { { token == step && arbiter.current?.id == u.id &&
+                    SystemClock.elapsedRealtime() - u.admittedAt <= u.maxWaitMs && it() } }
+                val remaining = if (valid == null) DriveFeedback.INIT_MAX_MS else
+                    maxOf(1L, u.maxWaitMs - (SystemClock.elapsedRealtime() - u.admittedAt) + 1L)
+                feedback.say(p.text, own, next, strict = confirmed, admit = admit, initWaitMs = remaining)
+            }
             is SpeechPart.Tone -> feedback.tone(p.tone, own, next)
             // A clip is always the last part: the player's phase callback ends the utterance.
             is SpeechPart.Clip -> player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,

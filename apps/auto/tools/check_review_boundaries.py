@@ -2,6 +2,7 @@
 """Compile/run actual candidate bytecode probes with narrow framework effects stubbed. No device calls."""
 import argparse, os, pathlib, subprocess, tempfile
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--cold-only', action='store_true', help='Run the real-host permission cold TTS admission probe only')
 parser.add_argument('--grant-cues-only', action='store_true', help='Run the independent permission grant reset/focus/expiry probes only')
 parser.add_argument('--classes-dir', type=pathlib.Path, help='Use a separate compiled-classes copy (e.g. for mutation testing)')
 args = parser.parse_args()
@@ -63,6 +64,7 @@ classes=args.classes_dir.resolve() if args.classes_dir else root/'apps/auto/app/
 cp=os.pathsep.join(map(str,[classes,sdk,kotlin]))
 env={k:os.environ[k] for k in ('PATH','HOME','USER','LANG','TMPDIR','JAVA_HOME') if k in os.environ}
 subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],str(root/'apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java'),str(root/'apps/auto/tools/review-boundaries/PermissionResultProbe.java')],check=True,env=env)
-subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'ReviewBoundaryProbe',*(['--grant-cues-only'] if args.grant_cues_only else [])],check=True,env=env)
+if not args.cold_only:
+    subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'ReviewBoundaryProbe',*(['--grant-cues-only'] if args.grant_cues_only else [])],check=True,env=env)
 if not args.grant_cues_only:
-    subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'PermissionResultProbe'],check=True,env=env)
+    subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'PermissionResultProbe',*(['--cold-only'] if args.cold_only else [])],check=True,env=env)

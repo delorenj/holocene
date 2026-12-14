@@ -9,11 +9,14 @@ public class PermissionResultProbe {
   static void put(Object o,String name,Object v)throws Exception { ReviewBoundaryProbe.put(o,name,v); }
   static Object call(Object o,String name,Class<?>[] t,Object... a)throws Exception { return ReviewBoundaryProbe.invoke(o,name,t,a); }
   static MainActivity setup(SpeechHost voice,AgentPadHost pad,boolean context,boolean ready)throws Exception {
+    return setup(voice,pad,context,ready,true);
+  }
+  static MainActivity setup(SpeechHost voice,AgentPadHost pad,boolean context,boolean ready,boolean replaceFeedback)throws Exception {
     MainActivity a=(MainActivity)ReviewBoundaryProbe.alloc(MainActivity.class); a.ui=new ArrayList<>(); a.permission=-1;
     put(a,"voice",voice); put(a,"main",new android.os.Handler()); put(a,"pad",pad); put(a,"microphoneConsent",get(pad,"microphoneConsent")); put(a,"hostUx",HostUx.Companion.getPARKED());
     put(a,"session",new DiagnosticSession()); put(a,"controls",new DriveControls()); put(a,"spokenActions",new SpokenActions()); put(a,"tab",PadTab.DIAGNOSTICS); put(a,"lastWheelAt",0L);
     ReviewBoundaryProbe.preferences(a,new HashMap<>()); if(context) put(a,"carHost",ReviewBoundaryProbe.alloc(CarHost.class));
-    DriveFeedback f=(DriveFeedback)ReviewBoundaryProbe.alloc(DriveFeedback.class); ReviewBoundaryProbe.feedbackWith(f,voice,new android.speech.tts.TextToSpeech(),new android.os.Handler()); put(f,"ready",ready);
+    if(replaceFeedback){DriveFeedback f=(DriveFeedback)ReviewBoundaryProbe.alloc(DriveFeedback.class); ReviewBoundaryProbe.feedbackWith(f,voice,new android.speech.tts.TextToSpeech(),new android.os.Handler()); put(f,"ready",ready);}
     put(pad,"activity",a); put(pad,"onMicrophoneResult",(kotlin.jvm.functions.Function1<String,Unit>)text->{try{call(a,"speakMicrophoneResult",new Class[]{String.class},text);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
     pad.setOnPadEvent(ev->{try{call(a,"onPadEvent",new Class[]{PadEvent.class},ev);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
     voice.setOnArbiterDecision(d->{try{call(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
@@ -85,11 +88,44 @@ public class PermissionResultProbe {
     call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","unrelated","","NotAllowedError"),page,nonce);finish(v);check(starts.stream().anyMatch(u->ReviewBoundaryProbe.text(u).contains("Microphone unavailable")),"unrelated failure suppressed");
     int count=starts.size();call(p,"deliverPadEvent",new Class[]{PadEvent.class,android.webkit.WebView.class,String.class},new PadEvent("failed","A","","NotAllowedError"),page,nonce);finish(v);check(starts.stream().skip(count).allMatch(u->ReviewBoundaryProbe.text(u).isEmpty()),"correlated A spoke after unrelated error");
   }
+  static void composedCold(int result,String scenario)throws Exception {
+    android.os.SystemClock.now=900000;
+    android.content.Context context=new android.content.Context();SpeechHost v=new SpeechHost(context);AgentPadHost p=ReviewBoundaryProbe.readyPad(v);MainActivity a=setup(v,p,true,true,false);
+    List<SpeechDecision> decisions=new ArrayList<>();v.setOnArbiterDecision(d->{decisions.add(d);try{call(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+    DriveFeedback f=v.getFeedback();f.prepare();android.speech.tts.TextToSpeech engine=android.speech.tts.TextToSpeech.latest;
+    if(scenario.equals("ready"))engine.initialized();
+    int code=start("native",a,p);a.permission=result;a.onRequestPermissionsResult(code,new String[]{"android.permission.RECORD_AUDIO"},new int[]{result});
+    String id=(String)get(a,"permissionResultId");check(id!=null,"result not admitted "+scenario);
+    if(!scenario.equals("ready"))check(((List<?>)get(f,"queued")).size()==1&&engine.spoken.isEmpty(),"cold path not queued");
+    switch(scenario){
+      case "revoke":a.permission=result==0?-1:0;break;
+      case "observed-cycle":a.permission=result==0?-1:0;call(a,"microphoneGranted",new Class[]{});a.permission=result;break;
+      case "cancel":v.getArbiter().cancel(id,"test_cancel");break;
+      case "context":put(a,"carHost",null);break;
+      case "expired":android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;break;
+      case "timeout":android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;((android.os.Handler)get(f,"main")).delayed.remove(0).run();break;
+      case "deadline":android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS;break;
+      case "halt":v.dropFeedback();break;
+      case "reset":v.reset();break;
+      case "newer":call(a,"speakMicrophoneResult",new Class[]{String.class},"new result");break;
+    }
+    if(!scenario.equals("ready"))engine.initialized();
+    if(scenario.equals("newer")){android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS+1;v.getArbiter().tick();}
+    boolean allowed=Set.of("ready","cold","deadline","newer").contains(scenario);
+    check(engine.spoken.size()==(allowed?1:0),"TTS admission "+scenario+" "+engine.spoken);
+    if(scenario.equals("newer"))check(engine.spoken.get(0).equals("new result"),"older result survived replacement");
+    if(!allowed)check(decisions.stream().anyMatch(d->d.getId().equals(id)&&Set.of("end","halt","drop").contains(d.getAction())),"real host did not forward terminal "+scenario);
+    if(scenario.equals("timeout"))check(!(boolean)get(a,"permissionGrantCueReported"),"timeout falsely reported grant heard");
+    if(!allowed)check(get(a,"permissionResultId")==null,"Activity retained terminal result "+scenario);
+    call(f,"drain",new Class[]{});check(engine.spoken.size()==(allowed?1:0),"cold replay "+scenario);
+  }
   public static void main(String[] args)throws Exception {
+    for(int result:List.of(-1,0))for(String scenario:List.of("ready","cold","deadline","expired","timeout","revoke","observed-cycle","cancel","context","halt","reset","newer"))composedCold(result,scenario);
+    if(args.length>0 && args[0].equals("--cold-only")){System.out.println("PASS composed cold TTS admission, expiry, cancellation, context and generation");return;}
     for(String owner:List.of("pregrant","native","focus","web"))for(int result:List.of(-1,0))for(boolean context:List.of(false,true)){matrix(owner,result,context,false,false);matrix(owner,result,context,true,false);matrix(owner,result,context,true,true);}
     for(String owner:List.of("pregrant","native","focus","web"))for(int result:List.of(-1,0)){staleAndHalt(owner,result,false);staleAndHalt(owner,result,true);}
     reordered();newerResult();
     for(int result:List.of(-1,0))for(boolean context:List.of(false,true)){paused(result,context);webFollow(result,context,false,true);}for(int result:List.of(-1,0))webFollow(result,false,true,false);
-    System.out.println("PASS actual permission callbacks: four owners, both results/contexts, busy/cold, pause/resume and WebView follow-up");
+    System.out.println("PASS permission callbacks: four owners, both results/contexts, proxy idle/busy/expiry, pause/resume and synthetic WebView follow-up; composed real-host cold/ready TTS admission");
   }
 }

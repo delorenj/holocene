@@ -33,7 +33,8 @@ class DriveFeedback(context: Context) {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var failed = false
-    private data class PendingSay(val text: String, val ownFocus: Boolean, val then: (Boolean) -> Unit, val strict: Boolean)
+    private data class PendingSay(val text: String, val ownFocus: Boolean, val then: (Boolean) -> Unit, val strict: Boolean,
+                                  val admit: (() -> Boolean)?)
     private val queued = ArrayList<PendingSay>()
     private val strictCallbacks = HashSet<String>()
     private val callbacks = HashMap<String, (Boolean) -> Unit>()
@@ -96,15 +97,18 @@ class DriveFeedback(context: Context) {
      * Speak [text] now (drops what is being said); [then] runs when it finished or could not be spoken: `false` when the
      * audio focus was refused and nothing was said.
      */
-    fun say(text: String, ownFocus: Boolean = true, then: (Boolean) -> Unit = {}, strict: Boolean = false) {
+    fun say(text: String, ownFocus: Boolean = true, then: (Boolean) -> Unit = {}, strict: Boolean = false,
+            admit: (() -> Boolean)? = null, initWaitMs: Long = INIT_MAX_MS) {
         Log.i(TAG, "say \"$text\"") // the only record of what the car was told; no TTS engine logs the words
         prepare()
-        if (failed) { then(!strict); return }
-        if (!ready) { queued += PendingSay(text, ownFocus, then, strict); guard(then, strict); return }
-        speakNow(text, ownFocus, then, strict)
+        if (failed) { then(if (admit != null) false else !strict); return }
+        if (!ready) { queued += PendingSay(text, ownFocus, then, strict, admit); guard(then, strict, admit != null, initWaitMs); return }
+        speakNow(text, ownFocus, then, strict, admit)
     }
 
-    private fun speakNow(text: String, ownFocus: Boolean, then: (Boolean) -> Unit, strict: Boolean) {
+    private fun speakNow(text: String, ownFocus: Boolean, then: (Boolean) -> Unit, strict: Boolean,
+                         admit: (() -> Boolean)?) {
+        if (admit?.invoke() == false) { then(false); return }
         val t = tts
         if (t == null) { then(!strict); return }
         if (ownFocus && !requestFocus()) {
@@ -151,18 +155,18 @@ class DriveFeedback(context: Context) {
         main.postDelayed(guard, SpeechTail.SPEECH_CHECK_MS)
     }
 
-    private fun guard(then: (Boolean) -> Unit, strict: Boolean) {
-        // If TTS never becomes ready, run the continuation anyway.
+    private fun guard(then: (Boolean) -> Unit, strict: Boolean, bounded: Boolean, waitMs: Long) {
+        // Unbounded legacy prompts retain their readiness fallback; a bounded cue that never spoke failed.
         main.postDelayed({
             val i = queued.indexOfFirst { it.then === then }
-            if (i >= 0) { queued.removeAt(i); then(!strict) }
-        }, INIT_MAX_MS)
+            if (i >= 0) { queued.removeAt(i); then(!strict && !bounded) }
+        }, waitMs)
     }
 
     private fun drain() {
         val pending = ArrayList(queued)
         queued.clear()
-        for ((text, own, then, strict) in pending) if (ready) speakNow(text, own, then, strict) else then(!strict)
+        for ((text, own, then, strict, admit) in pending) if (ready) speakNow(text, own, then, strict, admit) else then(!strict && admit == null)
     }
 
     private fun finished(id: String?, success: Boolean = true) {
@@ -303,8 +307,8 @@ class DriveFeedback(context: Context) {
         ready = false
     }
 
-    private companion object {
-        const val TAG = "HoloceneWheel"
-        const val INIT_MAX_MS = 2500L
+    companion object {
+        private const val TAG = "HoloceneWheel"
+        internal const val INIT_MAX_MS = 2500L
     }
 }

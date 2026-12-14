@@ -82,7 +82,10 @@ data class Utterance @JvmOverloads constructor(
     val readback: Boolean = false,
     /** Rechecked immediately before queued playback, for state-bound one-shot cues. */
     val stillValid: (() -> Boolean)? = null,
-)
+) {
+    /** Queue admission time, retained when the host waits for its TTS engine. */
+    internal var admittedAt: Long = 0L
+}
 
 data class SpeechDecision(
     /** queued | deferred | start | end | halt | drop | ignored | mic */
@@ -267,7 +270,9 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
         if (u.group != null) removeQueued("superseded") { it.group == u.group }
         // An ack that belongs to the note just recorded goes first (not an older note's "sent" that went out on a retry).
         val noteAck = u.kind == SpeechKind.ACK && u.note != null
-        queue += Entry(u, now(), noteAck = noteAck)
+        val admittedAt = now()
+        u.admittedAt = admittedAt
+        queue += Entry(u, admittedAt, noteAck = noteAck)
         if (mic != Mic.IDLE) log("deferred", u, "recording")
         else log("queued", u, listOfNotNull(current?.let { "behind_${it.kind.wire}" }, "note_ack".takeIf { noteAck }).joinToString(","))
         pump()
