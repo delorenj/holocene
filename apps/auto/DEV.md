@@ -190,6 +190,17 @@ free an outstanding platform dialog for reuse; another surface gets a retry outc
 answer. A denied request is retried only by a new explicit action with NO_SETUP absent. A grant is consent,
 not Record. An old WebView page's answer is denied rather than attributed to its successor.
 
+Readiness is read from Android on resume, restriction changes and at each capture boundary, not cached from a
+previous grant. When setup is allowed and access is missing, the host offers Confirm or Cancel through the
+wheel; Confirm opens the permission dialog only after checking the current grant and NO_SETUP again. Cancel
+only dismisses the offer. A moving no-grant attempt is refused without recording or queueing and the offer is
+made when NO_SETUP clears. Granting consent never starts any capture; retry Record explicitly. A dismissed
+or answered offer is not repeated for the same condition. It becomes actionable only after confirmed completion
+of its own speech, and is cancelled on input, pause, grant or restriction changes. Active capture retains its
+Stop/Cancel path. Menu → Microphone access remains an explicit retry when the offer could not be heard.
+“Wheel and speech alone” means wheel controls with spoken feedback, not speech-input recognition: a missing
+microphone grant cannot be bypassed with a new app recognizer. Platform dialog accessibility depends on the car host.
+
 A granted mic works in DRIVING, even with NO_SETUP. An explicit microphone-access action can request the
 system consent dialog only when NO_SETUP is absent (also true for a permitted restricted host). Permission
 grants do not silently start a new capture: explicitly retry. Denied/revoked permission is rechecked on each
@@ -317,19 +328,42 @@ and 150 ms on hardware (`SpeechTail`).
   Mutter's Xauthority cookie itself when launched from a shell without it.
 - Do not change `versionCode`/`versionName` for dev work. Holocene Auto versions ship only through mobile-deploy-hub: `mise run deploy` (dry run), then `mise run deploy --dry-run false` (real), or `mise run ship` for the coordinated front door. Never bump, tag, publish or install a release by hand. `mise run auto:hub-apk` exports a signed APK only; the former `auto:release-bundle`/AAB entry point is retired. Web/API deployment is separate: `mise run deploy:web-api`, `deploy:api`, or `deploy:web`.
 
-## Native device credential (HOLOC-73)
+## Native device credential (HOLOC-73/107)
 
-The native host carries one per-device credential (`DeviceCredential`, device id `holocene-auto`) for any native-host
-consumer of a private Holocene endpoint. The agent-session digest read (`PadDigestClient.production()`, against the Agent
-Pad origin) is the first consumer; the Wingman session-focus routes of HOLOC-36 are next. It is injected at build time and
-is never committed or handed to the WebView/JS:
+All native private consumers (Wingman session-focus and the private agent-session digest) now use
+`AutoNativeAccess.from(applicationContext).credentials` through their context-taking production factories.
+They resolve on every request, including clients created before enrollment. An enrolled per-install
+credential takes precedence. A genuinely absent enrollment permits the existing build-injected sideload
+fallback (`holocene-auto`); damaged ciphertext, storage errors, an orphaned encryption key or an
+unavailable/invalidated key fail closed, with **no** fallback. No credential enters WebView/JS.
+Final request admission and custody transitions share an epoch/lease gate for **both** clients.
+Transitions cancel admitted calls and discard their replies; already-dispatched bytes cannot be
+recalled. A cancelled call never switches bearer or automatically retries.
+
+The existing sideload build path is unchanged:
 
 - `mise run auto:hub-apk` reads `op://DeLoSecrets/Holocene Auto digest device/secret` through op-router and passes
   `HOLOCENE_AUTO_DEVICE_ID=holocene-auto` and `HOLOCENE_AUTO_DEVICE_SECRET` to Gradle by environment, redacting the value
   from Gradle output like the signing password. `build.gradle.kts` turns them into `BuildConfig.DEVICE_ID/DEVICE_SECRET`.
-- Unset (CI, a plain `auto:dev`), both fields are empty and live reads stay off. To carry it in a debug install, export
+- Unset (Play, CI, a plain `auto:dev`), live private reads stay off until enrollment succeeds. To carry the fallback in a debug install, export
   `HOLOCENE_AUTO_DEVICE_SECRET="$(op read 'op://DeLoSecrets/Holocene Auto digest device/secret')"` in that shell first.
 - The server side is `JEV_DIGEST_DEVICES` on `jev-rollup serve` (loopback 8768), keyed by the same device id.
+
+Native enrollment is a source-only controller seam, not a startup action or a JS API:
+`AutoNativeAccess.from(applicationContext).enrollment`. Call `start()` and then deliberate `check()`
+operations on a worker; read `state()` for safe native status/code. Operator approval happens separately
+in the protected operator UI, never through a native operator token. There is no parked-mode gate.
+Custody identity/intent survives process death and local expiry; `check()` reconciles with the server
+before any redemption retry. `resetDamagedIdentity()` is an explicit native recovery operation, not a
+startup fix: it refuses usable enrolled credentials and unresolved issuance, persists a fail-closed reset
+marker, then rotates damaged local material. Previously enrolled installs do not regain legacy fallback
+through reset. Native-only `recoveryHandles()` retains current/prior correlation ids for a future
+authorized recovery surface; it contains no bearer and is never a JS API. Missing/corrupt custody
+journals stay closed rather than erasing an unknown remote issuance. Lost confirm responses require
+explicit pre-issuance reset because HOLOC-105 does not return the rotated challenge through status.
+HOLOC-108 owns the visible/driving entry point. The production transport pins the existing Agent Pad HTTPS
+origin; ingress and server issuance are **not** enabled or proven here. See
+`HOLOC-107-native-enrollment.md` for the exact protocol, retry/recovery rules and verification boundary.
 
 ### Parent Honda findings S4–S7: source repairs, not acceptance
 

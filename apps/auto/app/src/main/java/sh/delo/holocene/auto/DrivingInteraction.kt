@@ -31,15 +31,14 @@ object MicrophoneAccess {
         else -> Step.REQUEST
     }
     const val BLOCKED_ANNOUNCED = "permission_needed_announced"
-    const val BLOCKED = "Microphone not granted. The host forbids permission setup now. " +
-        "Acquire permission explicitly before this restriction, then retry recording. Nothing recorded."
+    const val BLOCKED = "Microphone access is off. Nothing recorded. Access will be offered when parked."
 }
 
 /** Every spoken menu entry has exactly one route; MainActivity handles each with an exhaustive `when` (HOLOC-95 R4). */
 enum class SpokenRoute {
     TAB, UNBIND_CONFIRM, UNBIND, LEARN, LEARN_CONFIRM, LEARN_CANCEL, PAGE, MICROPHONE, RELOAD, INSPECT, RECENT_KEYS,
     CAPABILITIES, MAPPING, RESET, RESET_CONFIRM, FEEDBACK, MEDIA, UPLOAD, HOST, FIXTURES, PREVIEW, PROBE, CANCEL_PROBE,
-    PRIVACY, DIAGNOSTICS
+    PRIVACY, DIAGNOSTICS, ENROLLMENT_START, ENROLLMENT_CHECK, ENROLLMENT_RESET, ENROLLMENT_HELP
 }
 
 object SpokenRouting {
@@ -70,6 +69,10 @@ object SpokenRouting {
             "cancel-probe" -> SpokenRoute.CANCEL_PROBE
             "privacy" -> SpokenRoute.PRIVACY
             "diagnostics" -> SpokenRoute.DIAGNOSTICS
+            "enrollment-start" -> SpokenRoute.ENROLLMENT_START
+            "enrollment-check" -> SpokenRoute.ENROLLMENT_CHECK
+            "enrollment-reset" -> SpokenRoute.ENROLLMENT_RESET
+            "enrollment-help" -> SpokenRoute.ENROLLMENT_HELP
             else -> null
         }
     }

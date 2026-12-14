@@ -385,7 +385,7 @@ class DriveSpeechPauseTest {
     }
 
     @Test fun missingPermissionWhileDrivingIsSpokenNotPrompted() {
-        assertEquals("Microphone not granted. Use the microphone access action and retry. Nothing recorded.", DriveSpeech.forEvent(PadEvent("failed", reason = "permission_needed")))
+        assertEquals("Microphone access is off. Nothing recorded. Access will be offered when parked.", DriveSpeech.forEvent(PadEvent("failed", reason = "permission_needed")))
         assertEquals("Microphone unavailable. Nothing recorded.", DriveSpeech.forEvent(PadEvent("failed", reason = "IOException")))
     }
 

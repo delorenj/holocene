@@ -1,0 +1,558 @@
+[
+  {
+    "label": "start",
+    "epoch": 1797120321.7802546,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "getprop",
+      "ro.build.fingerprint"
+    ],
+    "code": 0,
+    "output": "Honda/emu_pub_honda_g_car/emu_pub_honda_g_car:13/ADA1318R1.250312.1/ADA1318R1.250312.1:user/release-keys\n"
+  },
+  {
+    "label": "path",
+    "epoch": 1797120321.792865,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "path",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "package:/data/app/~~j4O-EW9nok8G4Uz5Uuc6jA==/io.automaticai.holocene.qa110-nq5nHclTtwWFcZqd0lbzMA==/base.apk\n"
+  },
+  {
+    "label": "installed-hash",
+    "epoch": 1797120321.8464406,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "sh",
+      "-c",
+      "sha256sum $(pm path --user 10 io.automaticai.holocene.qa110 | cut -d: -f2)"
+    ],
+    "code": 0,
+    "output": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  -\n"
+  },
+  {
+    "label": "force-stop",
+    "epoch": 1797120321.881648,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "force-stop",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "revoke",
+    "epoch": 1797120321.9255714,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "revoke",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110",
+      "android.permission.RECORD_AUDIO"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "park",
+    "epoch": 1797120323.4372172,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 11108642245474\n"
+  },
+  {
+    "label": "launch",
+    "epoch": 1797120323.4667714,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "start",
+      "--user",
+      "10",
+      "-n",
+      "io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity"
+    ],
+    "code": 0,
+    "output": "Starting: Intent { cmp=io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity }\n"
+  },
+  {
+    "label": "wingman",
+    "epoch": 1797120332.5030868,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "input",
+      "tap",
+      "700",
+      "120"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "drive",
+    "epoch": 1797120335.9560359,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 11283740834257\n"
+  },
+  {
+    "label": "record-before-heard",
+    "epoch": 1797120336.3238246,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "driving-ui",
+    "epoch": 1797120345.686434,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,386][1232,414]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "driving-permission",
+    "epoch": 1797120345.7026968,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "driving-audio",
+    "epoch": 1797120345.7212274,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:09:710 rec update riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:21:052 rec stop riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "driving-logs",
+    "epoch": 1797120345.7908227,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe",
+      "HoloceneKeys"
+    ],
+    "code": 0,
+    "output": "         1797120323.076 28252 28252 I HoloceneProbe: event=cancel t=11272518 gen=5 source=pause was_active=false\n         1797120323.076 28252 28252 I HoloceneProbe: event=released t=11272518 gen=5 reason=\"Activity paused; capture cancelled\"\n         1797120323.076 28252 28252 I HoloceneProbe: Activity paused; capture cancelled\n         1797120323.274 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120323.430 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120323430\n         1797120323.432 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797120323431\n         1797120323.432 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120330.179 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120330179\n         1797120334.292 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.300 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.339 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120334.371 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120335.947 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.946Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120335.953 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.953Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120335.958 30139 30139 I HoloceneSpeech: queued cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120335958\n         1797120335.958 30139 30139 I HoloceneSpeech: start cue id=action:11285399:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120335958\n         1797120335.958 30139 30139 I HoloceneWheel: say \"Microphone access is off. Nothing recorded. Access will be offered when parked.\"\n         1797120340.969 30139 30139 I HoloceneSpeech: end cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120340969\n"
+  },
+  {
+    "label": "park-offer",
+    "epoch": 1797120347.225337,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 11294994865447\n"
+  },
+  {
+    "label": "cancel",
+    "epoch": 1797120356.4471972,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "86"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "cancel-ui",
+    "epoch": 1797120364.962768,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][522,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[522,81][901,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[901,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "cancel-permission",
+    "epoch": 1797120365.8187013,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "cancel-audio",
+    "epoch": 1797120366.6242507,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:09:710 rec update riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:21:052 rec stop riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "cancel-logs",
+    "epoch": 1797120367.582725,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe",
+      "HoloceneKeys"
+    ],
+    "code": 0,
+    "output": "         1797120323.076 28252 28252 I HoloceneProbe: event=cancel t=11272518 gen=5 source=pause was_active=false\n         1797120323.076 28252 28252 I HoloceneProbe: event=released t=11272518 gen=5 reason=\"Activity paused; capture cancelled\"\n         1797120323.076 28252 28252 I HoloceneProbe: Activity paused; capture cancelled\n         1797120323.274 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120323.430 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120323430\n         1797120323.432 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797120323431\n         1797120323.432 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120330.179 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120330179\n         1797120334.292 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.300 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.339 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120334.371 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120335.947 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.946Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120335.953 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.953Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120335.958 30139 30139 I HoloceneSpeech: queued cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120335958\n         1797120335.958 30139 30139 I HoloceneSpeech: start cue id=action:11285399:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120335958\n         1797120335.958 30139 30139 I HoloceneWheel: say \"Microphone access is off. Nothing recorded. Access will be offered when parked.\"\n         1797120340.969 30139 30139 I HoloceneSpeech: end cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120340969\n         1797120345.553 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.554 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.560 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120345560\n         1797120345.560 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120345560\n         1797120345.560 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120351.699 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120351699\n         1797120356.078 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.077Z key route=activity act=DOWN code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=CANCEL\n         1797120356.078 30139 30139 I HoloceneSpeech: queued cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120356078\n         1797120356.079 30139 30139 I HoloceneSpeech: start cue id=action:11305520:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120356079\n         1797120356.079 30139 30139 I HoloceneWheel: say \"Microphone offer dismissed. Nothing recorded.\"\n         1797120356.165 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.158Z key route=activity act=UP code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120359.616 30139 30139 I HoloceneSpeech: end cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120359616\n"
+  },
+  {
+    "label": "drive-again",
+    "epoch": 1797120370.587926,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "code": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 11317476130074\n"
+  },
+  {
+    "label": "park-again",
+    "epoch": 1797120375.2277884,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "code": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 11322245698790\n"
+  },
+  {
+    "label": "confirm",
+    "epoch": 1797120384.3684092,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "playpause"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "confirm-ui",
+    "epoch": 1797120389.8617313,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[181,219][1243,581]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,235][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,235][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"android:id/parentPanel\" class=\"android.widget.LinearLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,235][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"android:id/topPanel\" class=\"android.widget.LinearLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,235][1227,327]\"><node index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/title_template\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,235][1227,327]\"><node index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/car_ui_alert_icon\" class=\"android.widget.ImageView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[217,253][273,309]\" /><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[277,253][1147,302]\"><node index=\"0\" text=\"Allow Holocene Auto to record audio?\" resource-id=\"com.android.permissioncontroller:id/car_ui_alert_title\" class=\"android.widget.TextView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[277,253][1147,302]\" /></node></node></node><node index=\"1\" text=\"\" resource-id=\"android:id/customPanel\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"android:id/custom\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/list\" class=\"androidx.recyclerview.widget.RecyclerView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,446]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.view.ViewGroup\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,446]\"><node NAF=\"true\" index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_touch_interceptor\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,327][1227,446]\" /><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.view.ViewGroup\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[202,353][1223,421]\"><node index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_text_container\" class=\"android.widget.LinearLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[204,353][1221,420]\"><node index=\"0\" text=\"While using the app\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_title\" class=\"android.widget.TextView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[204,353][1221,420]\" /></node></node><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.ImageView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,445][1227,446]\" /></node></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,446][1227,565]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.view.ViewGroup\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,446][1227,565]\"><node NAF=\"true\" index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_touch_interceptor\" class=\"android.widget.FrameLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,446][1227,565]\" /><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.view.ViewGroup\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[202,472][1223,540]\"><node index=\"0\" text=\"\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_text_container\" class=\"android.widget.LinearLayout\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[204,472][1221,539]\"><node index=\"0\" text=\"Don\u2019t allow &amp; don\u2019t ask again\" resource-id=\"com.android.permissioncontroller:id/car_ui_list_item_title\" class=\"android.widget.TextView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[204,472][1221,539]\" /></node></node><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.ImageView\" package=\"com.google.android.permissioncontroller\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[197,564][1227,565]\" /></node></node></node></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "confirm-permission",
+    "epoch": 1797120389.9283943,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "confirm-audio",
+    "epoch": 1797120389.9696305,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:09:710 rec update riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:21:052 rec stop riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "confirm-logs",
+    "epoch": 1797120390.5773304,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe",
+      "HoloceneKeys"
+    ],
+    "code": 0,
+    "output": "         1797120323.076 28252 28252 I HoloceneProbe: event=cancel t=11272518 gen=5 source=pause was_active=false\n         1797120323.076 28252 28252 I HoloceneProbe: event=released t=11272518 gen=5 reason=\"Activity paused; capture cancelled\"\n         1797120323.076 28252 28252 I HoloceneProbe: Activity paused; capture cancelled\n         1797120323.274 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120323.430 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120323430\n         1797120323.432 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797120323431\n         1797120323.432 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120330.179 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120330179\n         1797120334.292 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.300 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.339 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120334.371 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120335.947 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.946Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120335.953 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.953Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120335.958 30139 30139 I HoloceneSpeech: queued cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120335958\n         1797120335.958 30139 30139 I HoloceneSpeech: start cue id=action:11285399:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120335958\n         1797120335.958 30139 30139 I HoloceneWheel: say \"Microphone access is off. Nothing recorded. Access will be offered when parked.\"\n         1797120340.969 30139 30139 I HoloceneSpeech: end cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120340969\n         1797120345.553 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.554 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.560 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120345560\n         1797120345.560 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120345560\n         1797120345.560 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120351.699 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120351699\n         1797120356.078 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.077Z key route=activity act=DOWN code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=CANCEL\n         1797120356.078 30139 30139 I HoloceneSpeech: queued cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120356078\n         1797120356.079 30139 30139 I HoloceneSpeech: start cue id=action:11305520:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120356079\n         1797120356.079 30139 30139 I HoloceneWheel: say \"Microphone offer dismissed. Nothing recorded.\"\n         1797120356.165 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.158Z key route=activity act=UP code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120359.616 30139 30139 I HoloceneSpeech: end cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120359616\n         1797120367.955 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.008 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.034 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120368.091 30139 30139 I HoloceneSpeech: queued cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason= at=1797120368091\n         1797120368.092 30139 30139 I HoloceneSpeech: start cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120368092\n         1797120368.093 30139 30139 I HoloceneWheel: say \"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment.\"\n         1797120368.199 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120372.813 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.841 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.889 30139 30139 I HoloceneSpeech: halt cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=reset at=1797120372889\n         1797120372.911 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120372911\n         1797120373.252 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:7 memo=- seq=0 mic=idle reason=waited_ms=341 at=1797120373252\n         1797120373.253 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120380.222 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120380221\n         1797120383.986 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.985Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120384.000 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.999Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120384.030 30139 30139 I HoloceneSpeech: queued cue id=action:11333471:4 memo=- seq=0 mic=idle reason= at=1797120384030\n         1797120384.030 30139 30139 I HoloceneSpeech: start cue id=action:11333471:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120384030\n         1797120384.030 30139 30139 I HoloceneWheel: say \"Microphone permission requested. Grant consent, then explicitly retry.\"\n         1797120384.059 30139 30139 I HoloceneSpeech: halt cue id=action:11333471:4 memo=- seq=0 mic=idle reason=paused at=1797120384059\n         1797120384.068 30139 30139 I HoloceneProbe: event=cancel t=11333510 gen=1 source=pause was_active=false\n         1797120384.069 30139 30139 I HoloceneProbe: event=released t=11333511 gen=1 reason=\"Activity paused; capture cancelled\"\n         1797120384.069 30139 30139 I HoloceneProbe: Activity paused; capture cancelled\n         1797120384.826 30139 30290 I HoloceneKeys: Uploaded 6 lines\n"
+  },
+  {
+    "label": "grant-down",
+    "epoch": 1797120390.7897456,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "down"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "grant-confirm",
+    "epoch": 1797120390.898985,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "key",
+      "center"
+    ],
+    "code": 0,
+    "output": "Succeeded\n"
+  },
+  {
+    "label": "after-grant-ui",
+    "epoch": 1797120401.4710648,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][522,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[522,81][901,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[901,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node index=\"0\" text=\"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.\" resource-id=\"\" class=\"android.widget.TextView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,398][1232,426]\" /><node index=\"1\" text=\"Start enrollment\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[192,426][1232,482]\" /></node></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "after-grant-permission",
+    "epoch": 1797120401.4922042,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "after-grant-audio",
+    "epoch": 1797120401.5179954,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:09:710 rec update riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:21:052 rec stop riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "after-grant-logs",
+    "epoch": 1797120401.618965,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe",
+      "HoloceneKeys"
+    ],
+    "code": 0,
+    "output": "         1797120323.076 28252 28252 I HoloceneProbe: event=cancel t=11272518 gen=5 source=pause was_active=false\n         1797120323.076 28252 28252 I HoloceneProbe: event=released t=11272518 gen=5 reason=\"Activity paused; capture cancelled\"\n         1797120323.076 28252 28252 I HoloceneProbe: Activity paused; capture cancelled\n         1797120323.274 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120323.430 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120323430\n         1797120323.432 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797120323431\n         1797120323.432 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120330.179 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120330179\n         1797120334.292 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.300 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.339 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120334.371 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120335.947 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.946Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120335.953 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.953Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120335.958 30139 30139 I HoloceneSpeech: queued cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120335958\n         1797120335.958 30139 30139 I HoloceneSpeech: start cue id=action:11285399:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120335958\n         1797120335.958 30139 30139 I HoloceneWheel: say \"Microphone access is off. Nothing recorded. Access will be offered when parked.\"\n         1797120340.969 30139 30139 I HoloceneSpeech: end cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120340969\n         1797120345.553 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.554 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.560 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120345560\n         1797120345.560 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120345560\n         1797120345.560 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120351.699 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120351699\n         1797120356.078 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.077Z key route=activity act=DOWN code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=CANCEL\n         1797120356.078 30139 30139 I HoloceneSpeech: queued cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120356078\n         1797120356.079 30139 30139 I HoloceneSpeech: start cue id=action:11305520:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120356079\n         1797120356.079 30139 30139 I HoloceneWheel: say \"Microphone offer dismissed. Nothing recorded.\"\n         1797120356.165 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.158Z key route=activity act=UP code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120359.616 30139 30139 I HoloceneSpeech: end cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120359616\n         1797120367.955 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.008 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.034 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120368.091 30139 30139 I HoloceneSpeech: queued cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason= at=1797120368091\n         1797120368.092 30139 30139 I HoloceneSpeech: start cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120368092\n         1797120368.093 30139 30139 I HoloceneWheel: say \"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment.\"\n         1797120368.199 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120372.813 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.841 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.889 30139 30139 I HoloceneSpeech: halt cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=reset at=1797120372889\n         1797120372.911 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120372911\n         1797120373.252 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:7 memo=- seq=0 mic=idle reason=waited_ms=341 at=1797120373252\n         1797120373.253 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120380.222 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120380221\n         1797120383.986 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.985Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120384.000 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.999Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120384.030 30139 30139 I HoloceneSpeech: queued cue id=action:11333471:4 memo=- seq=0 mic=idle reason= at=1797120384030\n         1797120384.030 30139 30139 I HoloceneSpeech: start cue id=action:11333471:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120384030\n         1797120384.030 30139 30139 I HoloceneWheel: say \"Microphone permission requested. Grant consent, then explicitly retry.\"\n         1797120384.059 30139 30139 I HoloceneSpeech: halt cue id=action:11333471:4 memo=- seq=0 mic=idle reason=paused at=1797120384059\n         1797120384.068 30139 30139 I HoloceneProbe: event=cancel t=11333510 gen=1 source=pause was_active=false\n         1797120384.069 30139 30139 I HoloceneProbe: event=released t=11333511 gen=1 reason=\"Activity paused; capture cancelled\"\n         1797120384.069 30139 30139 I HoloceneProbe: Activity paused; capture cancelled\n         1797120384.826 30139 30290 I HoloceneKeys: Uploaded 6 lines\n         1797120390.691 30139 30139 I HoloceneSpeech: queued cue id=action:11340133:5 memo=- seq=0 mic=idle reason= at=1797120390691\n         1797120390.692 30139 30139 I HoloceneSpeech: start cue id=action:11340133:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120390692\n         1797120390.692 30139 30139 I HoloceneWheel: say \"Microphone permission granted. Ready; explicitly start recording.\"\n         1797120395.284 30139 30139 I HoloceneSpeech: end cue id=action:11340133:5 memo=- seq=0 mic=idle reason= at=1797120395284\n"
+  },
+  {
+    "label": "select-pad",
+    "epoch": 1797120401.6432674,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "input",
+      "tap",
+      "300",
+      "120"
+    ],
+    "code": 0,
+    "output": ""
+  },
+  {
+    "label": "pad-ui",
+    "epoch": 1797120418.0441396,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "exec-out",
+      "uiautomator",
+      "dump",
+      "/dev/tty"
+    ],
+    "code": 0,
+    "output": "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/navigationBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][144,720]\" /><node index=\"1\" text=\"\" resource-id=\"android:id/statusBarBackground\" class=\"android.view.View\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[0,0][1280,81]\" /><node index=\"2\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"android:id/content\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,720]\"><node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.LinearLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][1280,161]\"><node index=\"0\" text=\"Agent Pad\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,81][522,161]\" /><node index=\"1\" text=\"Wingman\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[522,81][901,161]\" /><node index=\"2\" text=\"Diagnostics\" resource-id=\"\" class=\"android.widget.Button\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[901,81][1280,161]\" /></node><node index=\"1\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\"><node NAF=\"true\" index=\"0\" text=\"\" resource-id=\"\" class=\"android.webkit.WebView\" package=\"io.automaticai.holocene.qa110\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" bounds=\"[144,161][1280,720]\" /></node></node></node></node></node></hierarchy>UI hierchary dumped to: /dev/tty\n"
+  },
+  {
+    "label": "pad-permission",
+    "epoch": 1797120418.064411,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "package",
+      "io.automaticai.holocene.qa110"
+    ],
+    "code": 0,
+    "output": "    installerPackageName=com.android.vending\n      android.permission.RECORD_AUDIO\n        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n"
+  },
+  {
+    "label": "pad-audio",
+    "epoch": 1797120418.0911622,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "dumpsys",
+      "audio"
+    ],
+    "code": 0,
+    "output": "12-12 16:12:45:342 rec update riid:623 uid:1010174 session:617 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:052 rec update riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:13:30:119 rec stop riid:623 uid:1010174 session:617 src:MIC silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:21:131 rec start riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:33:42:223 rec stop riid:719 uid:1010174 session:713 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:29:903 rec start riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 16:50:39:121 rec stop riid:911 uid:1010174 session:905 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:30:197 rec update riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:05:39:483 rec stop riid:1071 uid:1010174 session:1065 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:29:552 rec start riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 17:10:38:492 rec stop riid:1183 uid:1010174 session:1177 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:09:710 rec update riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n12-12 18:50:21:052 rec stop riid:1495 uid:1010174 session:1489 src:MIC not silenced pack:io.automaticai.holocene.qa110\n"
+  },
+  {
+    "label": "pad-logs",
+    "epoch": 1797120418.1795485,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneWheel",
+      "HoloceneProbe",
+      "HoloceneKeys"
+    ],
+    "code": 0,
+    "output": "         1797120323.076 28252 28252 I HoloceneProbe: event=cancel t=11272518 gen=5 source=pause was_active=false\n         1797120323.076 28252 28252 I HoloceneProbe: event=released t=11272518 gen=5 reason=\"Activity paused; capture cancelled\"\n         1797120323.076 28252 28252 I HoloceneProbe: Activity paused; capture cancelled\n         1797120323.274 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120323.430 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120323430\n         1797120323.432 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:1 memo=- seq=0 mic=idle reason=waited_ms=2 at=1797120323431\n         1797120323.432 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120330.179 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:1 memo=- seq=0 mic=idle reason= at=1797120330179\n         1797120334.292 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.300 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120334.339 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120334.371 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120335.947 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.946Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120335.953 30139 30139 I HoloceneKeys: 2026-12-13T00:05:35.953Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120335.958 30139 30139 I HoloceneSpeech: queued cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120335958\n         1797120335.958 30139 30139 I HoloceneSpeech: start cue id=action:11285399:1 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120335958\n         1797120335.958 30139 30139 I HoloceneWheel: say \"Microphone access is off. Nothing recorded. Access will be offered when parked.\"\n         1797120340.969 30139 30139 I HoloceneSpeech: end cue id=action:11285399:1 memo=- seq=0 mic=idle reason= at=1797120340969\n         1797120345.553 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.554 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120345.560 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120345560\n         1797120345.560 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120345560\n         1797120345.560 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120351.699 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797120351699\n         1797120356.078 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.077Z key route=activity act=DOWN code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=CANCEL\n         1797120356.078 30139 30139 I HoloceneSpeech: queued cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120356078\n         1797120356.079 30139 30139 I HoloceneSpeech: start cue id=action:11305520:2 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120356079\n         1797120356.079 30139 30139 I HoloceneWheel: say \"Microphone offer dismissed. Nothing recorded.\"\n         1797120356.165 30139 30139 I HoloceneKeys: 2026-12-13T00:05:56.158Z key route=activity act=UP code=86 KEYCODE_MEDIA_STOP scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120359.616 30139 30139 I HoloceneSpeech: end cue id=action:11305520:2 memo=- seq=0 mic=idle reason= at=1797120359616\n         1797120367.955 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.008 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=16; unrestricted=false\n         1797120368.034 28252 28252 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120368.091 30139 30139 I HoloceneSpeech: queued cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason= at=1797120368091\n         1797120368.092 30139 30139 I HoloceneSpeech: start cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120368092\n         1797120368.093 30139 30139 I HoloceneWheel: say \"This install is not enrolled yet. Start enrollment, then approve the short code on your phone.. Confirm for Start enrollment.\"\n         1797120368.199 30139 30139 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797120372.813 28252 28252 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.841 30139 30139 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797120372.889 30139 30139 I HoloceneSpeech: halt cue id=enrollment-guidance:11317532:3 memo=- seq=0 mic=idle reason=reset at=1797120372889\n         1797120372.911 30139 30139 I HoloceneSpeech: queued cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120372911\n         1797120373.252 30139 30139 I HoloceneSpeech: start cue id=microphone-offer:7 memo=- seq=0 mic=idle reason=waited_ms=341 at=1797120373252\n         1797120373.253 30139 30139 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797120380.222 30139 30139 I HoloceneSpeech: end cue id=microphone-offer:7 memo=- seq=0 mic=idle reason= at=1797120380221\n         1797120383.986 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.985Z key route=activity act=DOWN code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=swallowed\n         1797120384.000 30139 30139 I HoloceneKeys: 2026-12-13T00:06:23.999Z key route=activity act=UP code=85 KEYCODE_MEDIA_PLAY_PAUSE scan=0 src=0x0 dev=\"Virtual\" rep=0 long=false mapped=TOGGLE_RECORD\n         1797120384.030 30139 30139 I HoloceneSpeech: queued cue id=action:11333471:4 memo=- seq=0 mic=idle reason= at=1797120384030\n         1797120384.030 30139 30139 I HoloceneSpeech: start cue id=action:11333471:4 memo=- seq=0 mic=idle reason=waited_ms=1 at=1797120384030\n         1797120384.030 30139 30139 I HoloceneWheel: say \"Microphone permission requested. Grant consent, then explicitly retry.\"\n         1797120384.059 30139 30139 I HoloceneSpeech: halt cue id=action:11333471:4 memo=- seq=0 mic=idle reason=paused at=1797120384059\n         1797120384.068 30139 30139 I HoloceneProbe: event=cancel t=11333510 gen=1 source=pause was_active=false\n         1797120384.069 30139 30139 I HoloceneProbe: event=released t=11333511 gen=1 reason=\"Activity paused; capture cancelled\"\n         1797120384.069 30139 30139 I HoloceneProbe: Activity paused; capture cancelled\n         1797120384.826 30139 30290 I HoloceneKeys: Uploaded 6 lines\n         1797120390.691 30139 30139 I HoloceneSpeech: queued cue id=action:11340133:5 memo=- seq=0 mic=idle reason= at=1797120390691\n         1797120390.692 30139 30139 I HoloceneSpeech: start cue id=action:11340133:5 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797120390692\n         1797120390.692 30139 30139 I HoloceneWheel: say \"Microphone permission granted. Ready; explicitly start recording.\"\n         1797120395.284 30139 30139 I HoloceneSpeech: end cue id=action:11340133:5 memo=- seq=0 mic=idle reason= at=1797120395284\n"
+  }
+]

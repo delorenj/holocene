@@ -148,6 +148,14 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
 
     val queued: List<Utterance> get() = queue.map { it.u }
 
+    private fun waitExpired(entry: Entry, t: Long) = t - entry.at > entry.maxWaitMs
+
+    /** Whether this queued utterance has exceeded its own start-wait budget; active or absent items are not expired. */
+    fun queuedWaitExpired(id: String): Boolean {
+        val entry = queue.firstOrNull { it.u.id == id } ?: return false
+        return waitExpired(entry, now())
+    }
+
     /** When the last utterance ended or was halted (its sound may still be on its way to the speakers). */
     private var lastSoundEndedAt = Long.MIN_VALUE / 2
     /** When the last utterance was cut off mid-sound: what it had already sent out still plays for a while. */
@@ -590,7 +598,7 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
     private fun pump() {
         if (current != null || mic != Mic.IDLE) return
         val t = now()
-        val expired = queue.filter { t - it.at > it.maxWaitMs ||
+        val expired = queue.filter { waitExpired(it, t) ||
             (it.u.kind == SpeechKind.SUMMARY && (it.u.expiresAt == null || wallNow() >= it.u.expiresAt)) }
         for (e in expired) { queue.remove(e); log("drop", e.u, "expired") }
         if (queue.isEmpty()) return

@@ -1,0 +1,11 @@
+import { forwardPrivateRead } from "./forward";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const POST = forwardPrivateRead;
+const deny = () => new Response(null, { status: 405, headers: { "Cache-Control": "private, no-store", Allow: "POST" } });
+export const GET = deny;
+export const HEAD = deny;
+export const PUT = deny;
+export const PATCH = deny;
+export const DELETE = deny;
+export const OPTIONS = deny;

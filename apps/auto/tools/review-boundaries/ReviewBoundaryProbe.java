@@ -9,7 +9,14 @@ import sh.delo.holocene.auto.*;
 public class ReviewBoundaryProbe {
   static Unsafe U;
   static { try { var f=Unsafe.class.getDeclaredField("theUnsafe"); f.setAccessible(true); U=(Unsafe)f.get(null); } catch(Exception e){throw new RuntimeException(e);} }
-  static Object alloc(Class<?> c)throws Exception{return U.allocateInstance(c);}
+  static Object alloc(Class<?> c)throws Exception{Object o=U.allocateInstance(c);if(c==MainActivity.class){put(o,"microphoneReadiness",new MicrophoneReadiness());put(o,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->{try{return fixtureNativeAccess();}catch(Exception e){throw new RuntimeException(e);}}));put(o,"enrollmentWheel$delegate",kotlin.LazyKt.lazy(()->{try{var ctor=Class.forName("sh.delo.holocene.auto.EnrollmentWheelCoordinator").getDeclaredConstructors()[0];ctor.setAccessible(true);return ctor.newInstance(get(o,"spokenActions"),(kotlin.jvm.functions.Function2<String,kotlin.jvm.functions.Function0<Unit>,Unit>)(text,heard)->Unit.INSTANCE,(kotlin.jvm.functions.Function0<Unit>)()->Unit.INSTANCE);}catch(Exception e){throw new RuntimeException(e);}}));}return o;}
+  static Object fixtureNativeAccess()throws Exception {
+    Object access=alloc(Class.forName("sh.delo.holocene.auto.AutoNativeAccess"));Object coordinator=alloc(Class.forName("sh.delo.holocene.auto.EnrollmentCoordinator"));Object controller=alloc(Class.forName("sh.delo.holocene.auto.AutoEnrollmentController"));
+    Class<?> view=Class.forName("sh.delo.holocene.auto.EnrollmentView"),phase=Class.forName("sh.delo.holocene.auto.EnrollmentPhase"),resolver=Class.forName("sh.delo.holocene.auto.CredentialResolver");
+    var ctor=view.getDeclaredConstructors()[0];ctor.setAccessible(true);put(controller,"view",ctor.newInstance(Enum.valueOf((Class)phase,"IDLE"),null));
+    var credential=DeviceCredential.class.getDeclaredConstructor(String.class,String.class);credential.setAccessible(true);Object fake=credential.newInstance("fixture","synthetic");
+    put(coordinator,"resolver",Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{resolver},(p,m,a)->fake));put(coordinator,"controller",controller);put(access,"coordinator",coordinator);return access;
+  }
   static void put(Object o,String n,Object v)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);f.set(o,v);}
   static Object get(Object o,String n)throws Exception{var f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
   static Object invoke(Object o,String n,Class<?>[] t,Object...a)throws Exception{var m=o.getClass().getDeclaredMethod(n,t);m.setAccessible(true);return m.invoke(o,a);}
@@ -247,14 +254,15 @@ public class ReviewBoundaryProbe {
     SpeechHost v=voice();
     SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(p,m,args)->{
       if(m.getName().equals("play"))starts.add((Utterance)args[0]);
-      if(m.getName().equals("decision"))decisions.add((SpeechDecision)args[0]);return null;});
-    put(v,"arbiter",new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now));return v;
+      if(m.getName().equals("decision")){SpeechDecision d=(SpeechDecision)args[0];decisions.add(d);v.decision(d);}return null;});
+    put(v,"arbiter",new SpeechArbiter(()->android.os.SystemClock.elapsedRealtime(),out,()->android.os.SystemClock.now));return v;
   }
   static String text(Utterance u){return u.getParts().stream().filter(x->x instanceof SpeechPart.Say).map(x->((SpeechPart.Say)x).getText()).reduce("",String::concat);}
   static MainActivity activity(SpeechHost v,AgentPadHost p)throws Exception {
     MainActivity a=(MainActivity)alloc(MainActivity.class);a.ui=new ArrayList<>();a.permission=-1;
-    put(a,"voice",v);put(a,"pad",p);put(a,"microphoneConsent",get(p,"microphoneConsent"));put(a,"showingPad",false);put(a,"hostUx",HostUx.Companion.getPARKED());
-    put(a,"session",new DiagnosticSession());put(a,"controls",new DriveControls());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);return a;
+    put(a,"voice",v);put(a,"main",new android.os.Handler());put(a,"pad",p);put(a,"microphoneConsent",get(p,"microphoneConsent"));put(a,"showingPad",false);put(a,"hostUx",HostUx.Companion.getPARKED());
+    put(a,"session",new DiagnosticSession());put(a,"controls",new DriveControls());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);
+    put(p,"onNativeGrantCue",(kotlin.jvm.functions.Function0<Unit>)()->{try{invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});return a;
   }
   static void hondaConsent()throws Exception {
     SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);Object b=bridge(p);put(p,"activity",a);
@@ -299,8 +307,8 @@ public class ReviewBoundaryProbe {
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;put(p,"restrictions",HostUx.Companion.getUNKNOWN());((android.app.Activity)get(p,"activity")).permission=-1;
     DriveControls controls=(DriveControls)get(a,"controls");controls.setActive(true);controls.setNavigating(false);controls.onCommand(Keys.ENTER,30000);check(controls.locked(30010),"probe did not enter pending native lock");
     Object b=bridge(p);invoke(b,"beginCapture",new Class[]{String.class,String.class},"blocked:one","Agent");
-    check(scripts(p).stream().anyMatch(x->x.contains(MicrophoneAccess.BLOCKED_ANNOUNCED)),"page failed state not correlated/annotated");
-    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","",MicrophoneAccess.BLOCKED_ANNOUNCED));
+    check(scripts(p).stream().anyMatch(x->x.contains("permission_needed")&&!x.contains("permission_needed_announced")),"page falsely marked refusal heard");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
     check(starts.size()==1&&text(starts.get(0)).equals(MicrophoneAccess.BLOCKED),"blocked press emitted duplicate or no native cue");check(!controls.locked(30010)&&!p.recordingLive(),"blocked failure left native/page input lock");
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_denied"));check(starts.size()==1,"other permission denial suppressed");
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("sound","","","native_ready"));check(starts.size()==1&&text(starts.get(0)).contains("Browser audio unlock is not required"),"native sound status never reached arbiter");
@@ -529,14 +537,242 @@ public class ReviewBoundaryProbe {
     invoke(a,"onPause",new Class[]{});a.permission=0;a.onRequestPermissionsResult(3,new String[]{"android.permission.RECORD_AUDIO"},new int[]{0});invoke(a,"onResume",new Class[]{});
     check(grantCues(v)==1,"native grant cue not said exactly once: "+grantCues(v));
     invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
-    check(grantCues(v)==1,"grant cue spoken twice, native then the page event (SR-1): "+grantCues(v));
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_granted_retry"));
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+    check(grantCues(v)==1,"grant cue spoken twice, native then stale page events (SR-1): "+grantCues(v));
+    String nativeId=(String)get(a,"permissionGrantCuePending");
+    ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(nativeId)).invoke();
+    v.getArbiter().finished(nativeId,"");
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+    check(grantCues(v)==0 && (boolean)get(a,"permissionGrantCueReported"),"completed native cue repeated");
     // The page event alone (no native cue before it) is still said once: the grant stays audible on either route.
-    List<Utterance> heard2=new ArrayList<>();SpeechHost v2=observedVoice(heard2,new ArrayList<>());AgentPadHost p2=readyPad(v2);MainActivity a2=pauseActivity(v2,p2);
+    List<Utterance> heard2=new ArrayList<>();SpeechHost v2=observedVoice(heard2,new ArrayList<>());AgentPadHost p2=readyPad(v2);MainActivity a2=pauseActivity(v2,p2);a2.permission=0;
     invoke(a2,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
     check(grantCues(v2)==1,"page-only grant cue lost: "+grantCues(v2));
-    // The native flag is consumed by exactly one page event, so a later grant is never swallowed by a stale flag.
-    check(Boolean.FALSE.equals(get(p,"grantCueSpoken"))&&Boolean.FALSE.equals(get(p2,"grantCueSpoken")),"grant flag left set after its page event");
-    System.out.println("PASS compiled Activity grant: native + page event speak the grant cue once; page-only route still audible");
+    System.out.println("PASS compiled Activity grant: native + page event share one pending grant cue");
+  }
+  static void permissionEventTruth()throws Exception {
+    for(boolean nativeCue:List.of(false,true)) {
+      List<Utterance> starts=new ArrayList<>();SpeechHost v=observedVoice(starts,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);
+      DriveControls c=(DriveControls)get(a,"controls");c.setActive(true);c.setNavigating(false);a.permission=0;
+      if(nativeCue)invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY);
+      c.onCommand(Keys.ENTER,android.os.SystemClock.now);check(c.locked(android.os.SystemClock.now+1),"test did not arm lock");
+      int reads=a.permissionReads;invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_granted_retry"));
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+      check(a.permissionReads>=reads+2,"permission failures skipped OS grant reread");
+      check(!c.locked(android.os.SystemClock.now+1),"suppression retained recording lock");
+      check(grantCues(v)==1,"grant cue missing or repeated native="+nativeCue);
+      check(starts.stream().noneMatch(u->text(u).contains("not granted")||text(u).contains("access is off")),"stale denial spoken after grant");
+      check(a.requests==0&&!p.recordingLive(),"stale page event requested or recorded");
+      v.getArbiter().reset();put(a,"permissionGrantCuePending",null);android.os.SystemClock.now+=1000;starts.clear();a.permission=-1;
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+      check(starts.stream().anyMatch(u->text(u).equals(MicrophoneAccess.BLOCKED)),"revoked grant did not refuse");
+      v.getArbiter().reset();android.os.SystemClock.now+=1000;starts.clear();
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
+      check(starts.stream().noneMatch(u->text(u).equals(DriveSpeech.MIC_GRANTED_RETRY)),"revoked grant got stale ready cue");
+      v.getArbiter().reset();android.os.SystemClock.now+=1000;starts.clear();a.permission=0;
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+      check(grantCues(v)==1,"regrant after observed revoke did not produce truthful cue");
+    }
+    System.out.println("PASS actual Activity onPadEvent: grant rechecked, native/page ownership deduped, stale failures truthful, revoke and lock preserved");
+  }
+  static void grantCueRecovery()throws Exception {
+    for(String failure:List.of("reset","focus","error","expiry","recording")) {
+      android.os.SystemClock.now=200000;
+      List<Utterance> starts=new ArrayList<>();List<SpeechDecision> decisions=new ArrayList<>();SpeechHost v=observedVoice(starts,decisions);
+      AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+      v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      SpeechArbiter arb=v.getArbiter();
+      PadEvent ev=new PadEvent("failed","","","permission_needed");
+      if(failure.equals("expiry"))arb.offer(new Utterance("long-grant-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},ev);String id=(String)get(a,"permissionGrantCuePending");
+      check(id!=null && grantCues(v)==1 && !(boolean)get(a,"permissionGrantCueReported"),"cue not pending "+failure);
+      kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id);
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},ev);check(grantCues(v)==1,"concurrent cue repeated");
+      if(failure.equals("reset"))arb.reset();
+      if(failure.equals("focus"))arb.focusLost(id,"focus_lost",false);
+      if(failure.equals("error"))arb.finished(id,"error:focus_denied");
+      if(failure.equals("recording")){arb.recordingStarted();arb.recordingEnded();}
+      if(failure.equals("expiry")){android.os.SystemClock.now+=40000;arb.finished("long-grant-reply","");}
+      check(get(a,"permissionGrantCuePending")==null && !(boolean)get(a,"permissionGrantCueReported"),"failure left cue owned "+failure);
+      check((long)get(a,"permissionGrantCuePendingAt")==0&&!((Map<?,?>)get(v,"heardCallbacks")).containsKey(id),"real SpeechHost decision did not clear failed callback/timestamp "+failure);
+      int before=starts.size();android.os.SystemClock.now+=1000;put(a,"lastWheelAt",android.os.SystemClock.now);stale.invoke();
+      check(!(boolean)get(a,"permissionGrantCueReported") && starts.size()==before,"stale callback marked delivered or self-retried");
+      invoke(a,"onPadEvent",new Class[]{PadEvent.class},ev);
+      String retry=(String)get(a,"permissionGrantCuePending");check(retry!=null&&!retry.equals(id)&&grantCues(v)==1,"explicit retry missing "+failure+" old="+id+" retry="+retry+" count="+grantCues(v)+" decisions="+decisions);
+      ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(retry)).invoke();
+      check((boolean)get(a,"permissionGrantCueReported"),"completed retry not marked delivered");
+      arb.finished(retry,"");invoke(a,"onPadEvent",new Class[]{PadEvent.class},ev);check(grantCues(v)==0,"completed cue repeated");
+      check(starts.stream().noneMatch(u->text(u).contains("not granted")||text(u).contains("access is off")),"false denial during granted epoch");
+      check(a.requests==0&&!p.recordingLive(),"cue recovery requested or recorded");
+      a.permission=-1;invoke(a,"microphoneGranted",new Class[]{});a.permission=0;invoke(a,"onPadEvent",new Class[]{PadEvent.class},ev);
+      check(grantCues(v)==1 && !(boolean)get(a,"permissionGrantCueReported"),"regrant did not open new epoch");
+      stale.invoke();check(!(boolean)get(a,"permissionGrantCueReported"),"old epoch completed new cue");
+    }
+    System.out.println("PASS actual Activity/SpeechHost/arbiter grant cue reset, focus, error, expiry, recording: later explicit retry, completion dedupe, stale callback and revoke/regrant");
+  }
+  /** Constructor-owned arbiter and output; only Android framework edges are fixtures. */
+  static final class RealGrantFixture {
+    final android.content.Context context=new android.content.Context();
+    final SpeechHost voice=new SpeechHost(context);
+    final AgentPadHost pad;
+    final MainActivity activity;
+    final List<SpeechDecision> decisions=new ArrayList<>();
+    final android.speech.tts.TextToSpeech tts;
+    RealGrantFixture()throws Exception {
+      pad=readyPad(voice); activity=pauseActivity(voice,pad); activity.permission=0;
+      put(activity,"resumed",true); ((android.os.Handler)get(activity,"main")).queued=true;
+      voice.setOnArbiterDecision(d->{decisions.add(d);try{invoke(activity,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      voice.getFeedback().prepare(); tts=android.speech.tts.TextToSpeech.latest; tts.initialized();
+    }
+    String offer()throws Exception {grantEvent(activity);String pending=(String)get(activity,"permissionGrantCuePending");if(pending!=null)return pending;return decisions.stream().filter(d->d.getId().startsWith("permission-grant:")&&d.getAction().equals("queued")).findFirst().orElseThrow(()->new AssertionError("grant offer missing: "+decisions)).getId();}
+    void terminal(String id,String action,String reason)throws Exception {
+      check(decisions.stream().anyMatch(d->d.getId().equals(id)&&d.getAction().equals(action)&&d.getReason().equals(reason)),"Activity observer missed "+action+"/"+reason+" for "+id+": "+decisions);
+      check(get(activity,"permissionGrantCuePending")==null&&(long)get(activity,"permissionGrantCuePendingAt")==0&&!(boolean)get(activity,"permissionGrantCueReported"),"Activity retained failed grant "+action+"/"+reason);
+      check(!((Map<?,?>)get(voice,"heardCallbacks")).containsKey(id),"host retained terminal callback");
+    }
+  }
+  /** Observe actual constructor wiring for every terminal class, including playback focus refusal. */
+  static void realGrantBoundaries()throws Exception {
+    for(String scenario:List.of("reset-halt","reset-drop","expiry","focus-denied")) {
+      android.os.SystemClock.now=700000;
+      RealGrantFixture f=new RealGrantFixture();SpeechArbiter arb=f.voice.getArbiter();
+      Utterance reply=new Utterance("real-long-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("Long reply")));
+      if(scenario.equals("reset-drop")||scenario.equals("expiry"))arb.offer(reply);
+      if(scenario.equals("focus-denied"))f.context.fixtureAudio.requestResult=0;
+      String id=f.offer();
+      if(scenario.equals("reset-halt")){check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(id),"grant did not start");f.voice.reset();f.terminal(id,"halt","reset");}
+      if(scenario.equals("reset-drop")){check(arb.getCurrent()==reply&&arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"grant not queued behind reply");f.voice.reset();f.terminal(id,"drop","reset");}
+      if(scenario.equals("expiry")){check(arb.getCurrent()==reply,"reply not playing");android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;arb.finished(reply.getId(),"");f.terminal(id,"drop","expired");}
+      if(scenario.equals("focus-denied")){check(f.context.fixtureAudio.requests>=1&&f.tts.spoken.isEmpty(),"real focus request not denied: requests="+f.context.fixtureAudio.requests+" spoken="+f.tts.spoken);f.terminal(id,"end","error:readback_incomplete");}
+      check(f.activity.requests==0&&!f.pad.recordingLive(),"probe requested permission or opened mic");
+      System.out.println("PASS HOLOC-116 real constructor arbiter/output -> SpeechHost -> Activity observer: "+scenario);
+    }
+  }
+  static void observeGrantDecisions(SpeechHost v,MainActivity a)throws Exception {
+    put(a,"resumed",true);
+    ((android.os.Handler)get(a,"main")).queued=true;
+    v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+  }
+  static void grantEvent(MainActivity a)throws Exception {
+    put(a,"lastWheelAt",android.os.SystemClock.now);
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("failed","","","permission_needed"));
+  }
+  static void completeGrant(SpeechHost v)throws Exception {
+    Utterance u=v.getArbiter().getCurrent();check(u!=null&&u.getId().startsWith("permission-grant:"),"no active grant to complete");
+    DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);
+    feedbackWith(f,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());
+    v.play(u);invoke(f,"finished",new Class[]{String.class,boolean.class},"wheel-1",true);
+    check(v.getArbiter().getCurrent()==null,"SpeechHost completion did not end grant");
+  }
+  /** HOLOC-114: reset must remove the actual host's heard callback and leave retry to another eligible event. */
+  static void grantCueHostReset()throws Exception {
+    android.os.SystemClock.now=300000;
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> ds=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,ds);AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+    observeGrantDecisions(v,a);grantEvent(a);String old=(String)get(a,"permissionGrantCuePending");
+    kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(old);
+    v.reset();((android.os.Handler)get(a,"main")).drain();
+    check(ds.stream().anyMatch(d->d.getId().equals(old)&&d.getAction().equals("halt")&&d.getReason().equals("reset")),"host reset did not forward terminal decision");
+    check(get(a,"permissionGrantCuePending")==null&&(long)get(a,"permissionGrantCuePendingAt")==0&&!(boolean)get(a,"permissionGrantCueReported"),"host reset left grant owned");
+    check(!((Map<?,?>)get(v,"heardCallbacks")).containsKey(old)&&starts.size()==1&&grantCues(v)==0,"host reset kept callback or self-retried");
+    android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS+1;grantEvent(a);
+    String fresh=(String)get(a,"permissionGrantCuePending");check(fresh!=null&&!fresh.equals(old),"host reset blocked later eligible cue");
+    stale.invoke();v.decision(new SpeechDecision("halt",old,"cue",null,0,"reset",android.os.SystemClock.now,"idle"));
+    check(fresh.equals(get(a,"permissionGrantCuePending"))&&!(boolean)get(a,"permissionGrantCueReported"),"old reset/completion cleared fresh cue");
+    completeGrant(v);grantEvent(a);
+    check((boolean)get(a,"permissionGrantCueReported")&&grantCues(v)==0&&a.requests==0&&!p.recordingLive(),"reset recovery not heard-once or changed consent/capture");
+    System.out.println("PASS HOLOC-114 actual SpeechHost.reset -> decision cleanup: callback/timestamp cleared, no automatic retry, later eligible cue and stale reset/completion isolation");
+  }
+  /** HOLOC-114: a live reply must not strand an expired pending grant, nor be interrupted by its replacement. */
+  static void grantCueLongReplyExpiry()throws Exception {
+    android.os.SystemClock.now=400000;
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> ds=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,ds);AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+    observeGrantDecisions(v,a);
+    SpeechArbiter arb=v.getArbiter();Utterance reply=new Utterance("holoc114-long-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("Long reply")));
+    arb.offer(reply);invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY);String old=(String)get(a,"permissionGrantCuePending");
+    long offered=(long)get(a,"permissionGrantCuePendingAt");
+    kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(old);
+    check(offered==android.os.SystemClock.now,"pending timestamp not monotonic offer time");
+    android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS;put(a,"lastWheelAt",android.os.SystemClock.now);
+    invoke(a,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("ready","","","permission_granted_retry"));
+    check(old.equals(get(a,"permissionGrantCuePending"))&&(long)get(a,"permissionGrantCuePendingAt")==offered&&grantCues(v)==1,"unexpired grant was replaced or timestamp refreshed");
+    android.os.SystemClock.now++;arb.tick();
+    check(old.equals(get(a,"permissionGrantCuePending"))&&arb.getCurrent()==reply,"fixture did not retain expired pending behind live reply");
+    grantEvent(a);String fresh=(String)get(a,"permissionGrantCuePending");
+    check(fresh!=null&&!old.equals(fresh)&&grantCues(v)==1,"expired pending blocked eligible event behind long reply");
+    check(arb.getCurrent()==reply&&starts.equals(List.of(reply)),"expiry disrupted active reply");
+    check(ds.stream().anyMatch(d->d.getId().equals(old)&&d.getAction().equals("drop")&&d.getReason().equals("grant_expired")),"old cue was not cancelled through real SpeechHost decision");
+    check(!((Map<?,?>)get(v,"heardCallbacks")).containsKey(old),"SpeechHost retained cancelled callback");
+    check((long)get(a,"permissionGrantCuePendingAt")==android.os.SystemClock.now,"fresh grant kept old timestamp");
+    for(String action:List.of("drop","halt","end")) {
+      v.decision(new SpeechDecision(action,old,"cue",null,0,"error:late",android.os.SystemClock.now+1,"idle"));
+      // Inject a reordered notification at the Activity consumer boundary without fabricating a host playback end.
+      invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},new SpeechDecision(action,fresh,"cue",null,0,"error:reordered",offered,"idle"));
+      check(fresh.equals(get(a,"permissionGrantCuePending")),"stale/reordered "+action+" cleared newer pending");
+    }
+    stale.invoke();check(fresh.equals(get(a,"permissionGrantCuePending"))&&!(boolean)get(a,"permissionGrantCueReported"),"stale completion stole fresh pending");
+    grantEvent(a);check(grantCues(v)==1&&starts.size()==1,"fresh pending did not dedupe");
+    arb.finished(reply.getId(),"");check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(fresh),"fresh grant did not start after reply");
+    android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;grantEvent(a);
+    check(arb.getCurrent().getId().equals(fresh)&&fresh.equals(get(a,"permissionGrantCuePending")),"wait deadline cut already-active grant speech");
+    completeGrant(v);grantEvent(a);
+    check((boolean)get(a,"permissionGrantCueReported")&&get(a,"permissionGrantCuePending")==null&&(long)get(a,"permissionGrantCuePendingAt")==0&&grantCues(v)==0,"heard grant did not dedupe/clear timestamp");
+    check(ds.stream().noneMatch(d->d.getId().equals(reply.getId())&&d.getAction().equals("halt"))&&a.requests==0&&!p.recordingLive(),"grant recovery halted reply, requested permission or opened mic");
+    System.out.println("PASS HOLOC-114 long reply: exact-deadline dedupe, expired pending cancellation via SpeechHost, fresh eligible cue, stale/reordered decisions, active reply/grant untouched, real heard completion");
+  }
+  /** Distinct clock reads must not expire a grant before the arbiter's own admission deadline. */
+  static void grantCueAdmissionClock()throws Exception {
+    android.os.SystemClock.now=500000;
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> ds=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,ds);AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+    observeGrantDecisions(v,a);SpeechArbiter arb=v.getArbiter();
+    Utterance reply=new Utterance("clock-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply")));arb.offer(reply);
+    put(a,"lastWheelAt",android.os.SystemClock.now);
+    android.os.SystemClock.advance=true;
+    try { invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY); }
+    finally { android.os.SystemClock.advance=false; }
+    String old=(String)get(a,"permissionGrantCuePending");long offered=(long)get(a,"permissionGrantCuePendingAt");
+    SpeechDecision queued=ds.stream().filter(d->d.getId().equals(old)&&d.getAction().equals("queued")).findFirst().orElseThrow();
+    // Under this deterministic clock, queue insertion is the read immediately before the queued decision.
+    long admitted=queued.getAt()-1;
+    check(admitted>offered,"fixture did not advance between Activity offer and arbiter admission");
+    android.os.SystemClock.now=admitted+SpeechArbiter.CUE_WAIT_MS;grantEvent(a);
+    check(old.equals(get(a,"permissionGrantCuePending"))&&grantCues(v)==1&&!arb.queuedWaitExpired(old),"grant replaced at exact arbiter deadline");
+    check(ds.stream().noneMatch(d->d.getId().equals(old)&&d.getReason().equals("grant_expired")),"unexpired grant cancelled");
+    android.os.SystemClock.now++;grantEvent(a);String fresh=(String)get(a,"permissionGrantCuePending");
+    check(fresh!=null&&!fresh.equals(old)&&grantCues(v)==1,"expired grant not replaced after arbiter deadline");
+    check(arb.getCurrent()==reply&&starts.equals(List.of(reply))&&ds.stream().noneMatch(d->d.getId().equals(reply.getId())&&d.getAction().equals("halt")),"clock recovery disrupted reply");
+    check(ds.stream().anyMatch(d->d.getId().equals(old)&&d.getReason().equals("grant_expired")),"expired grant lacked host cancellation decision");
+    System.out.println("PASS HOLOC-114 distinct offer/admission clock: exact queue deadline dedupes; next tick replaces without halting reply");
+  }
+  /** HOLOC-114: actual focus request refusal traverses DriveFeedback -> SpeechHost -> Activity, not a fabricated end. */
+  static void grantCueDeniedFocus()throws Exception {
+    android.os.SystemClock.now=600000;
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> ds=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,ds);AgentPadHost p=readyPad(v);MainActivity a=pauseActivity(v,p);a.permission=0;
+    observeGrantDecisions(v,a);
+    DriveFeedback f=(DriveFeedback)alloc(DriveFeedback.class);android.speech.tts.TextToSpeech engine=new android.speech.tts.TextToSpeech();
+    feedbackWith(f,v,engine,new android.os.Handler());put(f,"focus",null);
+    android.media.AudioManager audio=(android.media.AudioManager)get(f,"audio");audio.requestResult=0;
+    grantEvent(a);String old=(String)get(a,"permissionGrantCuePending");
+    kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(old);
+    v.play(v.getArbiter().getCurrent());
+    check(audio.requests==1&&engine.spoken.isEmpty(),"probe did not deny actual focus request");
+    check(ds.stream().anyMatch(d->d.getId().equals(old)&&d.getAction().equals("end")&&!d.getReason().isEmpty()),"failed playback did not traverse real SpeechHost decision");
+    check(get(a,"permissionGrantCuePending")==null&&(long)get(a,"permissionGrantCuePendingAt")==0&&!(boolean)get(a,"permissionGrantCueReported"),"denied focus kept pending/delivered state");
+    check(!((Map<?,?>)get(v,"heardCallbacks")).containsKey(old),"SpeechHost kept denied-focus callback");
+    // The existing incomplete-readback cue is not a grant retry and its policy is outside HOLOC-114.
+    Utterance incomplete=v.getArbiter().getCurrent();if(incomplete!=null)v.getArbiter().finished(incomplete.getId(),"");
+    ((android.os.Handler)get(a,"main")).drain();
+    check(grantCues(v)==0,"denied focus self-retried grant");
+    android.os.SystemClock.now++;grantEvent(a);String fresh=(String)get(a,"permissionGrantCuePending");
+    check(fresh!=null&&!fresh.equals(old),"later event could not recover denied focus");
+    stale.invoke();check(!(boolean)get(a,"permissionGrantCueReported")&&fresh.equals(get(a,"permissionGrantCuePending")),"denied-focus stale completion claimed retry");
+    completeGrant(v);grantEvent(a);check(grantCues(v)==0&&(boolean)get(a,"permissionGrantCueReported"),"recovered cue failed heard-once semantics");
+    check(a.requests==0&&!p.recordingLive(),"focus probe requested consent or recorded");
+    System.out.println("PASS HOLOC-114 actual denied focus: DriveFeedback -> SpeechHost decision -> Activity cleanup, no automatic grant retry, later eligible recovery and heard-once");
   }
   /** HOLOC-95 QR-5: only the live WebView's page start ends the live attempt. */
   static void pageStartedGuard()throws Exception {
@@ -683,5 +919,211 @@ public class ReviewBoundaryProbe {
     check(get(a,"mappingRepairNotice")==null,"a notice heard to its end was kept for ever");
     System.out.println("PASS actual MainActivity/SpeechHost: the SR-3 repair notice survives a dropped cue and is consumed only when heard to its end");
   }
-  public static void main(String[]args)throws Exception{capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
+  static void microphoneReadinessBoundaries()throws Exception {
+    List<Utterance> starts=new ArrayList<>();List<SpeechDecision> decisions=new ArrayList<>();
+    SpeechHost v=observedVoice(starts,decisions);AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+    android.os.SystemClock.now=50000;
+    v.getArbiter().offer(new Utterance("reply:110",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+    invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    MicrophoneReadiness r=(MicrophoneReadiness)get(a,"microphoneReadiness");
+    check(!r.getOfferOpen() && v.getArbiter().getQueued().size()==1,"unheard offer intercepted input");
+    String id=(String)get(a,"microphoneOfferId");
+    kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id);
+    put(a,"hostUx",HostUx.Companion.getUNKNOWN());invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    check(!r.getOfferOpen() && v.getArbiter().getQueued().isEmpty(),"stale cue survived restriction");
+    v.getArbiter().finished("reply:110","");check(v.getArbiter().getCurrent()==null,"stale cue played after reply");
+    check(!((Map<?,?>)get(v,"heardCallbacks")).containsKey(id),"SpeechHost retained cancelled readiness callback");
+    stale.invoke();
+    check(!r.getOfferOpen() && a.requests==0,"stale callback opened offer");
+    put(a,"hostUx",HostUx.Companion.getPARKED());invoke(a,"refreshMicrophoneReadiness",new Class[]{});
+    id=(String)get(a,"microphoneOfferId");
+    check(!r.getOfferOpen(),"playing offer was prematurely active");
+    ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();
+    check(r.getOfferOpen(),"heard offer did not activate");
+    invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));
+    check(!r.getOfferOpen() && a.requests==0,"Cancel prompted");
+    put(a,"hostUx",HostUx.Companion.getUNKNOWN());invoke(a,"microphoneRefused",new Class[]{});invoke(a,"microphoneRefused",new Class[]{});
+    check(decisions.stream().filter(d->d.getAction().equals("queued")&&d.getId().startsWith("action:")).count()>=2,"repeated attempts suppressed");
+    put(p,"captureAttempt","revoked:110");put(p,"correlatedCapture",true);put(p,"announcing",true);
+    v.getArbiter().reset();v.getArbiter().arm(null,()->Unit.INSTANCE);
+    invoke(p,"startNative",new Class[]{});
+    check(v.getArbiter().getMic()==SpeechArbiter.Mic.IDLE && !p.recordingLive(),"revoked arming did not release mic");
+    check(scripts(p).stream().anyMatch(x->x.contains("revoked:110")&&x.contains("permission_needed")&&!x.contains("announced")),"revoked attempt falsely marked spoken");
+    System.out.println("PASS compiled Activity/arbiter: unheard and stale offer, queued reply invalidation, heard activation, Cancel, repeated refusals and revoked native arming");
+  }
+  static void focusRevocationAndOfferFailures()throws Exception {
+    List<Utterance> started=new ArrayList<>(); SpeechHost v=observedVoice(started,new ArrayList<>());
+    android.app.Activity ctx=(android.app.Activity)alloc(android.app.Activity.class); boolean[] grant={true},lost={false}; List<String> states=new ArrayList<>();
+    FocusCapture focus=new FocusCapture(ctx,v,s->{states.add(s);return Unit.INSTANCE;},()->grant[0],()->{check(v.getArbiter().getMic()==SpeechArbiter.Mic.IDLE,"focus loss reported while arming");lost[0]=true;return Unit.INSTANCE;},s->Unit.INSTANCE);
+    check(focus.start(),"focus did not arm"); android.speech.SpeechRecognizer engine=(android.speech.SpeechRecognizer)get(focus,"recognizer");
+    check(v.getArbiter().getMic()==SpeechArbiter.Mic.ARMING,"focus not arming"); grant[0]=false;
+    v.getArbiter().finished(v.getArbiter().getCurrent().getId(),"");
+    List<Runnable> delayed=((android.os.Handler)get(v,"main")).delayed; delayed.get(delayed.size()-1).run();
+    check(lost[0] && engine.cancelled && engine.destroyed && !engine.listening && !focus.getActive(),"revoked focus captured or failed cleanup");
+    for(String failure:List.of("error:focus_denied","focus_lost")) {
+      SpeechHost sv=voice();DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);android.speech.tts.TextToSpeech tts=new android.speech.tts.TextToSpeech();feedbackWith(feedback,sv,tts,new android.os.Handler());
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("play"))sv.play((Utterance)args[0]);if(m.getName().equals("halt"))sv.halt((Utterance)args[0],(String)args[1]);if(m.getName().equals("decision"))sv.decision((SpeechDecision)args[0]);return null;});
+      put(sv,"arbiter",new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now));AgentPadHost p=readyPad(sv); MainActivity a=activity(sv,p);put(p,"activity",a);put(a,"resumed",true);
+      invoke(a,"refreshMicrophoneReadiness",new Class[]{});String id=(String)get(a,"microphoneOfferId");
+      if(failure.equals("error:focus_denied")){Map<?,?> callbacks=(Map<?,?>)get(feedback,"callbacks");check(!callbacks.isEmpty(),"offer did not reach feedback");((kotlin.jvm.functions.Function1<Boolean,Unit>)callbacks.values().iterator().next()).invoke(false);}
+      else sv.getArbiter().focusLost(id,"focus_lost",false);
+      check(!((Map<?,?>)get(sv,"heardCallbacks")).containsKey(id) && !((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && a.requests==0,"failed offer authorized consent: "+failure);
+    }
+    System.out.println("PASS compiled FocusCapture revocation releases arming before refusal; failed and interrupted offers have no heard callback");
+  }
+  static void microphoneRecovery()throws Exception {
+    for(boolean recording:List.of(false,true)) {
+      List<Utterance> starts=new ArrayList<>();SpeechHost v=observedVoice(starts,new ArrayList<>());AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+      if(recording)v.getArbiter().recordingStarted();else v.getArbiter().arm(null,()->Unit.INSTANCE);
+      invoke(a,"refreshMicrophoneReadiness",new Class[]{});check(v.getArbiter().getCurrent()==null && v.getArbiter().getQueued().isEmpty(),"busy cue played or queued");
+      v.getArbiter().recordingEnded();invoke(a,"refreshMicrophoneReadiness",new Class[]{});String id=(String)get(a,"microphoneOfferId");check(id!=null,"idle offer lost");
+      ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();invoke(a,"refreshMicrophoneReadiness",new Class[]{});check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && starts.size()==1,"busy recovery repeated or failed");
+    }
+    SpeechHost v=voice();DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);feedbackWith(feedback,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+    v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+    SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("decision"))v.decision((SpeechDecision)args[0]);return null;});
+    put(v,"arbiter",new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now));android.os.SystemClock.now=100000;
+    v.getArbiter().offer(new Utterance("long-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));invoke(a,"refreshMicrophoneReadiness",new Class[]{});android.os.SystemClock.now+=40000;v.getArbiter().finished("long-reply","");
+    invoke(a,"refreshMicrophoneReadiness",new Class[]{});String id=(String)get(a,"microphoneOfferId");check(id!=null && v.getArbiter().getCurrent()!=null,"expired offer not retried on idle observation");
+    ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));invoke(a,"refreshMicrophoneReadiness",new Class[]{});check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && get(a,"microphoneOfferId")==null,"dismissed offer repeated");
+    System.out.println("PASS compiled Activity/arbiter busy and expired offer recover after idle, delivery and Cancel do not repeat");
+  }
+  static void queuedHandlerRecovery()throws Exception {
+    for(String scenario:List.of("deliver", "restricted", "paused", "granted", "failure", "focus", "cancel-audio", "failed-audio", "drop-queued", "mic-idle", "invalidate-post")) {
+      SpeechHost v=voice(); AgentPadHost p=readyPad(v); MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);
+      android.os.Handler handler=(android.os.Handler)get(a,"main");handler.queued=true;
+      v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      List<SpeechDecision> ds=new ArrayList<>();
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("decision")){ds.add((SpeechDecision)args[0]);v.decision((SpeechDecision)args[0]);}return null;});
+      SpeechArbiter arb=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);put(v,"arbiter",arb);
+      android.os.SystemClock.now=100000;arb.offer(new Utterance("reply-r6",SpeechKind.REPLY,List.of(new SpeechPart.Say("reply"))));
+      invoke(a,"refreshMicrophoneReadiness",new Class[]{});String old=(String)get(a,"microphoneOfferId");
+      arb.offer(new Utterance("later-r6",SpeechKind.CUE,List.of(new SpeechPart.Say("guidance"))));android.os.SystemClock.now+=40000;arb.finished("reply-r6","");handler.drain();
+      check(arb.getCurrent()!=null && arb.getCurrent().getId().equals("later-r6"),"retry interrupted following cue");
+      check(ds.stream().anyMatch(d->d.getAction().equals("drop")&&d.getId().equals(old)),"offer did not expire");
+      if(scenario.equals("restricted"))put(a,"hostUx",HostUx.Companion.getUNKNOWN());
+      if(scenario.equals("paused"))put(a,"resumed",false);
+      if(scenario.equals("granted"))a.permission=0;
+      if(scenario.equals("focus")) arb.focusLost("later-r6","audio_focus_loss",false);
+      else if(scenario.equals("cancel-audio")) arb.cancel("later-r6","stopped");
+      else if(scenario.equals("failed-audio")) arb.finished("later-r6","error:focus_denied");
+      else if(scenario.equals("drop-queued")) {
+        arb.recordingStarted(); handler.drain();
+        arb.offer(new Utterance("waiting-drop",SpeechKind.CUE,List.of(new SpeechPart.Say("waiting"))));
+        arb.recordingEnded();handler.drain();
+        arb.cancel("waiting-drop","stopped");
+      } else if(scenario.equals("mic-idle")) {arb.recordingStarted();handler.drain();arb.recordingEnded();}
+      else arb.finished("later-r6","");
+      if(scenario.equals("invalidate-post"))invoke(a,"cancelMicrophoneOffer",new Class[]{});
+      handler.drain();
+      if(scenario.equals("restricted") || scenario.equals("paused") || scenario.equals("granted") || scenario.equals("invalidate-post")){check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && a.requests==0,"stale context retried: "+scenario);continue;}
+      String id=(String)get(a,"microphoneOfferId");check(id!=null,"idle callback did not queue recovery: "+scenario);
+      if(arb.getCurrent()==null){check(arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"recovery lost during halt drain");android.os.SystemClock.now+=1000;arb.tick();handler.drain();}
+      check(arb.getCurrent()!=null && arb.getCurrent().getId().equals(id),"idle callback did not recover offer: "+scenario);
+      if(scenario.equals("failure")){arb.finished(id,"error:focus_denied");handler.drain();check(arb.getCurrent()==null && get(a,"microphoneOfferId")==null && handler.posted.isEmpty(),"failed offer retried itself");continue;}
+      ((kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(id)).invoke();arb.finished(id,"");handler.drain();
+      check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"completed offer not active");
+      invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.CANCEL,null));handler.drain();
+      arb.offer(new Utterance("after-cancel",SpeechKind.CUE,List.of(new SpeechPart.Say("other"))));arb.finished("after-cancel","");handler.drain();
+      check(get(a,"microphoneOfferId")==null && !((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen() && a.requests==0,"Cancel repeated or requested consent");
+      check(ds.stream().filter(d->d.getAction().equals("start")&&d.getId().startsWith("microphone-offer:")).count()==1,"recovery repeated");
+    }
+    System.out.println("PASS actual Activity decision -> queued Handler: reply, expired offer, following cue, idle recovery once; restriction/pause/grant, failure and Cancel");
+  }
+  static Object unavailableAccess()throws Exception {
+    Object access=fixtureNativeAccess(), coordinator=get(access,"coordinator");
+    Class<?> resolver=Class.forName("sh.delo.holocene.auto.CredentialResolver");
+    put(coordinator,"resolver",Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{resolver},(p,m,a)->null));
+    return access;
+  }
+  static void productionEnrollmentWheel(MainActivity a)throws Exception {
+    Method factory=Arrays.stream(MainActivity.class.getDeclaredMethods()).filter(m->m.getName().matches("enrollmentWheel_delegate\\$lambda\\$[0-9]+") && m.getReturnType().getSimpleName().equals("EnrollmentWheelCoordinator")).findFirst().orElseThrow();
+    factory.setAccessible(true);
+    put(a,"enrollmentWheel$delegate",kotlin.LazyKt.lazy(()->{try{return factory.invoke(null,a);}catch(Exception e){throw new RuntimeException(e);}}));
+  }
+  static void sessionPress(WheelSession session,int code,int action,int repeat)throws Exception {
+    android.view.KeyEvent event=new android.view.KeyEvent(action,code,repeat);
+    check(android.media.session.MediaSession.latest.callback.onMediaButtonEvent(new android.content.Intent().putExtra(android.content.Intent.EXTRA_KEY_EVENT,event)),"session key not consumed");
+  }
+  static void integratedCarHost()throws Exception {
+    for(String scenario:List.of("cancel","confirm","session-short","session-hold","custom-short","custom-hold","custom-activity-short","custom-activity-hold","unheard","denial","restriction","pause","grant","no-loop","overlap")) {
+      SpeechHost v=voice();AgentPadHost p=readyPad(v);MainActivity a=activity(v,p);put(p,"activity",a);put(a,"resumed",true);put(a,"showingPad",true);put(a,"tab",PadTab.WINGMAN);
+      Object access=unavailableAccess();put(a,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->access));productionEnrollmentWheel(a);
+      put(a,"tabs",new android.widget.LinearLayout(a));put(p,"container",new android.widget.FrameLayout());
+      DriveFeedback feedback=(DriveFeedback)alloc(DriveFeedback.class);feedbackWith(feedback,v,new android.speech.tts.TextToSpeech(),new android.os.Handler());
+      android.os.Handler h=(android.os.Handler)get(a,"main");h.queued=true;
+      List<SpeechDecision> ds=new ArrayList<>();
+      v.setOnArbiterDecision(d->{try{invoke(a,"onMicrophoneSpeechDecision",new Class[]{SpeechDecision.class},d);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
+      SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(proxy,m,args)->{if(m.getName().equals("decision")){ds.add((SpeechDecision)args[0]);v.decision((SpeechDecision)args[0]);}return null;});
+      SpeechArbiter arb=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);put(v,"arbiter",arb);
+      CarHost host=(CarHost)invoke(a,"createCarHost",new Class[]{});
+      android.os.SystemClock.now=100000;
+      host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));
+      String enrollment=(String)get(a,"enrollmentGuidanceId");
+      check(enrollment!=null,"unavailable enrollment did not offer driving guidance");
+      kotlin.jvm.functions.Function0<?> stale=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(enrollment);
+      if(scenario.equals("overlap")) {
+        DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
+        DriveResult record=wheel.onCommand(Keys.MEDIA_PLAY_PAUSE,android.os.SystemClock.now+100);
+        invoke(a,"perform",new Class[]{DriveResult.class},record);h.drain();
+        android.os.SystemClock.now+=1000;arb.tick();h.drain();
+        check(arb.getCurrent()!=null && text(arb.getCurrent()).contains("Microphone access is off"),"pre-heard unavailable page did not refuse missing microphone");
+        check(a.requests==0&&!p.recordingLive(),"pre-heard record prompted or captured");
+        arb.finished(arb.getCurrent().getId(),"");h.drain();
+      }
+      int drivingReads=a.permissionReads;
+      host.apply(new android.car.drivingstate.CarUxRestrictions(true,HostUx.NO_SETUP | HostUx.NO_VIDEO));h.drain();
+      check(a.permissionReads>drivingReads && a.requests==0,"changed driving restriction skipped grant reread or prompted");
+      host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
+      String mic=(String)get(a,"microphoneOfferId");
+      check(mic!=null,"park transition lost offer after enrollment teardown: "+scenario);
+      int reads=a.permissionReads;
+      host.apply(new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0));h.drain();
+      check(a.permissionReads>reads,"unchanged UX callback skipped grant reread");
+      check(mic.equals(get(a,"microphoneOfferId")),"duplicate unchanged host callback replaced offer");
+      reads=a.permissionReads;
+      android.car.drivingstate.CarUxRestrictions changed=new android.car.drivingstate.CarUxRestrictions(scenario.equals("overlap"),0);changed.maxLength=17;host.apply(changed);h.drain();
+      check(a.permissionReads>reads,"changed UX callback skipped grant reread");
+      check(mic.equals(get(a,"microphoneOfferId")),"changed limits with same mode replaced offer");
+      check(ds.stream().noneMatch(d->d.getId().equals(mic)&&d.getAction().equals("halt")&&d.getReason().equals("reset")),"park teardown reset newly started offer");
+      stale.invoke();
+      check(!((SpokenActions)get(a,"spokenActions")).getOpen(),"stale enrollment guidance took microphone wheel");
+      if(arb.getCurrent()==null){android.os.SystemClock.now+=1000;arb.tick();h.drain();}
+      check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(mic),"mic offer not current after park: "+scenario);
+      kotlin.jvm.functions.Function0<?> heard=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(v,"heardCallbacks")).get(mic);
+      DriveControls wheel=(DriveControls)get(a,"controls");wheel.setActive(true);
+      KeyInspector inspector=(KeyInspector)alloc(KeyInspector.class);put(inspector,"buffer",new KeyLogBuffer(200));put(inspector,"dedupe",new KeyRouteDedupe());put(inspector,"io",(java.util.concurrent.ExecutorService)java.lang.reflect.Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{java.util.concurrent.ExecutorService.class},(pr,method,args)->null));put(a,"inspector",inspector);put(a,"learnSwallowed",new HashSet<Integer>());
+      if(scenario.equals("unheard")){a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(a.requests==0&&!p.recordingLive(),"unheard Confirm requested consent or recorded");continue;}
+      if(scenario.equals("restriction")){host.apply(new android.car.drivingstate.CarUxRestrictions(true,511));heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"restricted stale callback prompted");continue;}
+      if(scenario.equals("pause")){put(a,"resumed",false);invoke(a,"cancelMicrophoneOffer",new Class[]{});heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0,"paused stale callback prompted");continue;}
+      if(scenario.equals("grant")){a.permission=0;heard.invoke();a.dispatchKeyEvent(new android.view.KeyEvent(0,Keys.MEDIA_PLAY_PAUSE,0));android.os.SystemClock.now+=100;a.dispatchKeyEvent(new android.view.KeyEvent(1,Keys.MEDIA_PLAY_PAUSE,0));h.drain();check(!((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen()&&a.requests==0&&!p.recordingLive(),"grant opened offer or started capture");continue;}
+      if(scenario.equals("no-loop")){arb.finished(mic,"error:focus_denied");h.drain();check(get(a,"microphoneOfferId")==null&&h.posted.isEmpty()&&a.requests==0,"denied focus retried itself");continue;}
+      heard.invoke();arb.finished(mic,"");h.drain();
+      check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"heard offer not armed");
+      if(scenario.equals("overlap")){invoke(a,"resumeEnrollmentGuidance",new Class[]{});check(!((SpokenActions)get(a,"spokenActions")).getOpen()&&get(a,"enrollmentGuidanceId")==null,"enrollment guidance overlapped microphone owner");}
+      boolean doConfirm=scenario.equals("confirm")||scenario.equals("denial")||scenario.endsWith("short");
+      DriveAction action=doConfirm?DriveAction.TOGGLE_RECORD:DriveAction.CANCEL;
+      if(scenario.equals("confirm") || scenario.equals("cancel") || scenario.startsWith("session-") || scenario.startsWith("custom-")) {
+        boolean sessionRoute=scenario.startsWith("session-")||(scenario.startsWith("custom-")&&!scenario.startsWith("custom-activity-"));
+        boolean hold=scenario.equals("cancel")||scenario.endsWith("hold");
+        int key=scenario.startsWith("custom-")?Keys.F7:Keys.MEDIA_PLAY_PAUSE;
+        if(scenario.startsWith("custom-")) wheel.setMapping(KeyMapping.Companion.getDEFAULT().bind(key,DriveAction.TOGGLE_RECORD,false).bind(key,DriveAction.CANCEL,true));
+        WheelSession session=null;
+        if(sessionRoute){session=new WheelSession(a,(code,act,rep,ev)->{try{return (Boolean)invoke(a,"sessionKey",new Class[]{int.class,int.class,int.class,android.view.KeyEvent.class},code,act,rep,ev);}catch(Exception e){throw new RuntimeException(e);}},(name,code)->Unit.INSTANCE);session.acquire();}
+        android.os.SystemClock.now+=1000;
+        if(sessionRoute)sessionPress(session,key,0,0);else check(a.dispatchKeyEvent(new android.view.KeyEvent(0,key,0)),"activity down not consumed");
+        check(((MicrophoneReadiness)get(a,"microphoneReadiness")).getOfferOpen(),"DOWN stole offer");
+        if(hold){android.os.SystemClock.now+=800;if(sessionRoute)sessionPress(session,key,0,1);else check(a.dispatchKeyEvent(new android.view.KeyEvent(0,key,1)),"activity repeat not consumed");}
+        else android.os.SystemClock.now+=100;
+        if(sessionRoute){sessionPress(session,key,1,0);session.release();}else check(a.dispatchKeyEvent(new android.view.KeyEvent(1,key,0)),"activity up not consumed");
+      } else invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,action,null));
+      h.drain();
+      check(a.requests==(action==DriveAction.TOGGLE_RECORD?1:0),"wrong consent owner: "+scenario);
+      check(!p.recordingLive()&&arb.getMic()==SpeechArbiter.Mic.IDLE,"offer action captured audio");
+      if(scenario.equals("denial")){a.onRequestPermissionsResult(4,new String[]{"android.permission.RECORD_AUDIO"},new int[]{-1});h.drain();check(a.requests==1&&!p.recordingLive(),"denial retried or captured");}
+      check(ds.stream().filter(d->d.getId().equals(mic)&&d.getAction().equals("start")).count()==1,"offer repeated");
+    }
+    System.out.println("PASS Activity CarHost.apply actual callback order, unavailable enrollment, registered speech callback and FIFO Handler: microphone/enrollment ownership, heard, Cancel, Confirm, denial, restricted/pause/grant stale callbacks, no focus-denial loop");
+  }
+  public static void main(String[]args)throws Exception{realGrantBoundaries();if(args.length==1&&args[0].equals("--grant-cues-only")){grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();return;}integratedCarHost();queuedHandlerRecovery();microphoneRecovery();focusRevocationAndOfferFailures();microphoneReadinessBoundaries();capture();navigation();tail();armingFallback();privateParts();autoStop();legacyAndPermission();mappingUpdates();hondaConsent();hondaSpeech();roundTwoMappings();roundTwoConsentPause();shortCueEndLost();shortPublicReadbackEndLost();idleDoneGrace();privateDroppedAndHeld();queuedPrivateCancelled();pendingPermissionSignal();grantCueOnce();permissionEventTruth();grantCueRecovery();grantCueHostReset();grantCueDeniedFocus();grantCueLongReplyExpiry();grantCueAdmissionClock();pageStartedGuard();incompleteStoredMapping();wingmanIdleCancel();focusStateOwner();idleCancelAndInspection();parkedResetAndInspector();menuReportedFollowsThePage();repairNoticeHeard();}
 }

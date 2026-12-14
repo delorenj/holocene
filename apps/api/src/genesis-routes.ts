@@ -2,6 +2,9 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { EventCollector } from "./event-collector.js";
 import { opRead, type Secrets } from "./avatars.js";
 import { sendEvent, streamHeaders } from "./event-stream.js";
+import { projectPassiveRoster } from "./genesis-passive-roster.js";
+import { projectDetailPart } from "./genesis-passive-detail.js";
+import { genesisPrivateReadGuard, configuredPrivateReadAuth, type PrivateReadAuth } from "./genesis-private-read-auth.js";
 import {
   GENESIS_OPERATOR_BASE,
   GENESIS_PREFIX,
@@ -26,6 +29,8 @@ const ACK_PATH = process.env.GENESIS_ALERT_ACK_PATH ?? "/api/operator/escalation
 /** How many Genesis facts the projections read. Approvals and alerts older than this window drop out. */
 const WINDOW = 2000;
 const TIMEOUT_MS = 20_000;
+// Each passive owner response is bounded before decoding and projection, matching the bridge budget.
+export const PASSIVE_RESPONSE_BYTES = 1024 * 1024;
 const COALESCE_MS = 250;
 // Leading alphanumeric: never a "." or ".." path segment in the Genesis URL these ids are spliced into.
 const ID = "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$";
@@ -41,6 +46,9 @@ export type GenesisDeps = {
   ackPath?: string;
   now?: () => number;
   coalesceMs?: number;
+  operatorAuth?: PrivateReadAuth | null;
+  /** Test fixtures may shorten the passive response deadline. */
+  passiveTimeoutMs?: number;
 };
 
 type Sent = { ok: true; status: number; body: unknown } | { ok: false; status: number; error: string; body?: unknown };
@@ -49,6 +57,58 @@ type Sent = { ok: true; status: number; body: unknown } | { ok: false; status: n
 export class GenesisOperatorClient {
   private token?: string;
   constructor(private deps: Required<Pick<GenesisDeps, "secrets" | "http" | "baseUrl" | "tokenRef">>) {}
+
+  /** Passive reads have one deadline across headers, retries and body; actions retain call() semantics. */
+  async callPassive(path: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<Sent> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? TIMEOUT_MS);
+    const abort = () => controller.abort();
+    options.signal?.addEventListener("abort", abort, { once: true });
+    if (options.signal?.aborted) abort();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      if (controller.signal.aborted) reject(new Error("aborted"));
+      else controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+    void aborted.catch(() => {}); // Pre-aborted signals may be detected before the first race.
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (controller.signal.aborted) throw new Error("aborted");
+        this.token ??= await Promise.race([this.deps.secrets(this.deps.tokenRef), aborted]);
+        if (!this.token) return { ok: false, status: 503, error: "unavailable" };
+        const response = await Promise.race([this.deps.http(`${this.deps.baseUrl}${path}`, {
+          method: "GET", headers: { authorization: `Bearer ${this.token}`, accept: "application/json" }, signal: controller.signal,
+        }), aborted]);
+        if (!response.ok) {
+          if (response.body) void response.body.cancel().catch(() => {});
+          if (response.status === 401 && attempt === 0) { this.token = undefined; continue; }
+          return { ok: false, status: response.status, error: "unavailable" };
+        }
+        if (!response.body) throw new Error("empty");
+        reader = response.body.getReader();
+        const chunks: Uint8Array[] = []; let bytes = 0;
+        while (true) {
+          const next = await Promise.race([reader.read(), aborted]);
+          if (next.done) break;
+          bytes += next.value.byteLength;
+          if (bytes > PASSIVE_RESPONSE_BYTES) throw new Error("oversize");
+          chunks.push(next.value);
+        }
+        const buffer = new Uint8Array(bytes); let offset = 0;
+        for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.byteLength; }
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+        return { ok: true, status: response.status, body: JSON.parse(text) };
+      }
+      return { ok: false, status: 401, error: "unavailable" };
+    } catch {
+      controller.abort();
+      if (reader) void reader.cancel().catch(() => {});
+      return { ok: false, status: 503, error: "unavailable" };
+    } finally {
+      clearTimeout(timeout);
+      options.signal?.removeEventListener("abort", abort);
+    }
+  }
 
   async call(method: "GET" | "POST", path: string, payload?: unknown): Promise<Sent> {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -186,6 +246,49 @@ export function registerGenesisRoutes(app: FastifyInstance, collector: EventColl
     reply.header("Cache-Control", "no-store");
     const all = deriveAlerts(toGenesisEvents(store.byTypePrefix(`${GENESIS_PREFIX}alert.`, { limit: WINDOW })), acks.all());
     return { generated_at: new Date(now()).toISOString(), source: source(), alerts: req.query.open ? all.filter((a) => !a.acknowledged) : all };
+  });
+
+  // Only owner-documented passive reads. Never relay owner errors or private response bodies.
+  const passiveError = (status: number) => status === 401 || status === 403 ? "unauthorized" : "unavailable";
+  const passiveCalls = async <T>(req: import("fastify").FastifyRequest, reply: FastifyReply, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const controller = new AbortController();
+    const onAborted = () => controller.abort();
+    const onClose = () => { if (!reply.raw.writableFinished) controller.abort(); };
+    req.raw.once("aborted", onAborted);
+    reply.raw.once("close", onClose);
+    if (req.raw.aborted || reply.raw.destroyed) controller.abort();
+    try { return await run(controller.signal); }
+    finally { req.raw.removeListener("aborted", onAborted); reply.raw.removeListener("close", onClose); }
+  };
+  const passiveCall = async (path: string, signal: AbortSignal): Promise<Sent> => {
+    try { return await genesis.callPassive(path, { signal, timeoutMs: deps.passiveTimeoutMs }); }
+    catch { return { ok: false, status: 503, error: "unavailable" }; }
+  };
+  const privateRead = genesisPrivateReadGuard(deps.operatorAuth === undefined ? configuredPrivateReadAuth(process.env) : deps.operatorAuth ?? undefined);
+  const noQuery = { type: "object", additionalProperties: false, properties: {} };
+  app.get("/api/modules/genesis/roster", { onRequest: privateRead, schema: { querystring: noQuery } }, async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const [inventory, ownerOverview] = await passiveCalls(req, reply, signal => Promise.all([
+      passiveCall("/api/operator/clients", signal), passiveCall("/api/operator/overview", signal),
+    ]));
+    if (!inventory.ok) return reply.status(inventory.status === 401 || inventory.status === 403 ? 403 : 502).send({ error: passiveError(inventory.status) });
+    try {
+      return { ...projectPassiveRoster(inventory.body, ownerOverview.ok ? ownerOverview.body : null),
+        overview_error: ownerOverview.ok ? null : passiveError(ownerOverview.status), fetched_at: new Date(now()).toISOString() };
+    } catch { return reply.status(502).send({ error: "malformed" }); }
+  });
+  app.get<{ Params: { clientId: string } }>("/api/modules/genesis/clients/:clientId/context", {
+    onRequest: privateRead, schema: { params: { type: "object", required: ["clientId"], properties: { clientId: { type: "string", pattern: ID } } }, querystring: noQuery },
+  }, async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const parts = ["guidance", "walkthrough", "setup", "friction", "digest", "chat"] as const;
+    const results = await passiveCalls(req, reply, signal => Promise.all(parts.map(async part => {
+      const r = await passiveCall(`/api/operator/clients/${encodeURIComponent(req.params.clientId)}/${part}`, signal);
+      if (!r.ok) return [part, { state: r.status === 404 ? "not_found" : passiveError(r.status), data: null }] as const;
+      try { return [part, { state: "available", data: projectDetailPart(part, r.body) }] as const; }
+      catch { return [part, { state: "malformed", data: null }] as const; }
+    })));
+    return { client_id: req.params.clientId, fetched_at: new Date(now()).toISOString(), parts: Object.fromEntries(results) };
   });
 
   // ---- actions (server-side, operator token) ----

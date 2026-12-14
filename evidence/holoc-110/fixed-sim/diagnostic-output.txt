@@ -1,0 +1,21 @@
+$ adb -s emulator-5554 shell am force-stop --user 10 io.automaticai.holocene.qa110; adb -s emulator-5554 shell am start --user 10 -n io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity --ez sh.delo.holocene.extra.RUN_MIC true; sleep 14; adb -s emulator-5554 logcat -d -v epoch -s HoloceneProbe | [filter epoch >1797120400]
+Starting: Intent { cmp=io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity (has extras) }
+1797120461.182 28252 28252 I HoloceneProbe: event=cancel t=11410624 gen=6 source=pause was_active=false
+1797120461.182 28252 28252 I HoloceneProbe: event=released t=11410624 gen=6 reason="Activity paused; capture cancelled"
+1797120461.182 28252 28252 I HoloceneProbe: Activity paused; capture cancelled
+1797120461.315 30855 30855 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true
+1797120462.925 30855 30855 I HoloceneProbe: event=diagnostic_intent t=11412367 gen=0 mic=true asr=false unrestricted=true attempt=0
+1797120462.930 30855 30855 I HoloceneProbe: event=audio_focus_request t=11412372 gen=1 gain=4 result=1
+1797120462.987 30855 30855 I HoloceneProbe: event=mic_started t=11412428 gen=1 rate=16000 channels=1 encoding=pcm16 bound_ms=6000
+1797120462.987 30855 30855 I HoloceneProbe: AudioRecord started; bounded 6-second capture; no persistence/upload
+1797120462.987 30855 30855 I HoloceneProbe: event=audio_focus_change t=11412429 gen=1 change=-2
+1797120462.987 30855 30855 I HoloceneProbe: event=cancel t=11412429 gen=2 source=focus-loss was_active=true
+1797120463.008 30855 30855 I HoloceneProbe: event=released t=11412450 gen=2 reason="Focus lost; diagnostic cancelled"
+1797120463.008 30855 30855 I HoloceneProbe: Focus lost; diagnostic cancelled
+1797120463.008 30855 30855 I HoloceneProbe: event=mic_result_ignored t=11412450 gen=2 late=true samples=0
+exit=0 (shell pipeline)
+
+$ adb -s emulator-5554 shell dumpsys audio [filtered package and rec events]
+12-12 19:07:42:987 rec update riid:1623 uid:1010174 session:1617 src:MIC not silenced pack:io.automaticai.holocene.qa110
+12-12 19:07:43:006 rec stop riid:1623 uid:1010174 session:1617 src:MIC not silenced pack:io.automaticai.holocene.qa110
+exit=0

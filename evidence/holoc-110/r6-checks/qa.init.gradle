@@ -1,0 +1,7 @@
+gradle.beforeProject { project ->
+    if (project.name == 'app') {
+        project.plugins.withId('com.android.application') {
+            project.android.defaultConfig.applicationIdSuffix = '.qa110'
+        }
+    }
+}

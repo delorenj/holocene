@@ -50,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var pad: AgentPadHost
     private var tab = PadTab.PAD
     private var showingPad = true
+    private val nativeAccess by lazy { AutoNativeAccess.from(applicationContext) }
+    private val enrollmentWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var enrollmentBusy = false
     private var carHost: CarHost? = null
     private var unrestricted = false
     private var hostUx = HostUx.UNKNOWN // fail closed until the car host reports
@@ -68,7 +71,39 @@ class MainActivity : Activity() {
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
     private val microphoneConsent = MicrophoneConsent()
+    private val microphoneReadiness = MicrophoneReadiness()
+    private var microphoneOfferId: String? = null
+    private var microphoneOfferGeneration = 0
+    private var microphoneRecoveryScheduled = false
+    private var microphoneRecoveryGeneration = 0
+    private var permissionResultBeforeResume = false
+    private var pendingMicrophoneResult: String? = null
+    // Pending is not delivered: only a completed, still-current grant cue owns the epoch.
+    private var permissionGrantCueReported = false
+    private var permissionGrantCuePending: String? = null
+    private var permissionGrantCuePendingAt = 0L
+    private var permissionGrantCueGeneration = 0
     private val spokenActions = SpokenActions()
+    private var enrollmentGuidanceId: String? = null
+    private val enrollmentWheel by lazy {
+        EnrollmentWheelCoordinator(spokenActions, { text, heard ->
+            val id = "enrollment-guidance:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}"
+            enrollmentGuidanceId = id
+            voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS,
+                group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = true) {
+                if (enrollmentGuidanceId == id) enrollmentGuidanceId = null
+                heard()
+            }
+        }, { recomputeNavigation() })
+    }
+    private fun enrollmentCanOwnWheel() = microphoneOfferId == null && !microphoneReadiness.offerOpen
+
+    private fun cancelEnrollmentGuidance() {
+        enrollmentWheel.interrupt()
+        val id = enrollmentGuidanceId
+        enrollmentGuidanceId = null
+        if (id != null) voice.arbiter.cancel(id, "wheel_owner_changed")
+    }
     private var learnHold = false
     private var pendingLearn: Pair<Int, DriveAction>? = null
     private var inspectingKeys = false
@@ -110,6 +145,7 @@ class MainActivity : Activity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val devUrl = AgentPadPolicy.devPadUrlOrNull(intent.getStringExtra(EXTRA_PAD_URL), debuggable)
         voice = SpeechHost(this)
+        voice.onArbiterDecision = ::onMicrophoneSpeechDecision
         pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
         val loadedMapping = settings.loadMapping()
@@ -120,6 +156,18 @@ class MainActivity : Activity() {
             it.onChanged = { refreshInspector() }
         }
         pad.onPadEvent = { ev -> onPadEvent(ev) }
+        pad.onNativeGrantCue = { offerGrantCue(DriveSpeech.MIC_GRANTED_RETRY) }
+        pad.onMicrophoneRefused = { microphoneRefused() }
+        pad.onEnrollmentNeeded = {
+            val snapshot = nativeAccess.coordinator.snapshot()
+            if (snapshot.access != NativeAccessState.AVAILABLE && resumed && tab == PadTab.PAD) {
+                if (mode() == PadMode.DRIVING) {
+                    enrollmentWheel.notice(snapshot)
+                } else android.app.AlertDialog.Builder(this).setMessage(snapshot.message)
+                    .setPositiveButton("Enrollment") { _, _ -> showView(PadTab.WINGMAN) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }
         bindPadMenuReport()
         pad.beforeRecord = { name, go -> announceRecording(name, go) }
         pad.echoAllowed = { speaking() }
@@ -179,6 +227,7 @@ class MainActivity : Activity() {
             sayAction("Recording. Stop or cancel before changing surface."); return
         }
         if (!PadTabs.allowed(destination, mode())) return
+        enrollmentWheel.closeOwned()
         spokenActions.close()
         recomputeNavigation()
         // Only a real surface change clears the page menu: re-selecting the tab on screen does not reload its page, so a
@@ -203,7 +252,59 @@ class MainActivity : Activity() {
         if (!showingPad) return
         // Never torn down for driving: the page switches to its driving layout instead.
         pad.setHost(mode(), hostUx)
-        pad.show()
+        if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+            showEnrollment()
+        } else pad.show()
+    }
+
+    private fun showEnrollment() {
+        val snapshot = nativeAccess.coordinator.snapshot()
+        if (mode() == PadMode.DRIVING) pad.message("", retry = false)
+        else pad.enrollmentMessage(snapshot.message, EnrollmentPresentation.label(snapshot.action), snapshot.action != EnrollmentAction.NONE) { runEnrollment(snapshot.action) }
+    }
+
+    private fun runEnrollment(action: EnrollmentAction) {
+        if (enrollmentBusy) { sayAction("Enrollment is already in progress."); return }
+        val current = nativeAccess.coordinator.snapshot()
+        if (current.access == NativeAccessState.AVAILABLE) { enrollmentWheel.closeOwned(); refreshPad(); sayAction("Private features are ready."); return }
+        if (action == EnrollmentAction.NONE || current.action != action) { refreshPad(); sayReadback(current.message); return }
+        val initiatedTab = tab
+        enrollmentBusy = true
+        sayAction("${EnrollmentPresentation.label(action)} in progress.")
+        enrollmentWorker.execute {
+            nativeAccess.coordinator.perform(action)
+            main.post {
+                enrollmentBusy = false
+                if (isFinishing || isDestroyed) return@post
+                val snapshot = nativeAccess.coordinator.snapshot()
+                val eligible = showingPad && tab == initiatedTab && resumed && mode() == PadMode.DRIVING && enrollmentCanOwnWheel()
+                enrollmentWheel.completeAfterRefresh(snapshot, showingPad && tab == initiatedTab && tab == PadTab.WINGMAN,
+                    eligible, { refreshPad(); if (resumed) refreshMicrophoneReadiness() }, { sayReadback(it) }) {
+                    resumed && showingPad && tab == initiatedTab && mode() == PadMode.DRIVING &&
+                        nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
+                }
+            }
+        }
+    }
+
+    private fun openEnrollmentActions(snapshot: EnrollmentSnapshot = nativeAccess.coordinator.snapshot()) {
+        if (!enrollmentCanOwnWheel()) return
+        enrollmentWheel.closeOwned()
+        spokenActions.close()
+        recomputeNavigation()
+        enrollmentWheel.guidance(snapshot) {
+            resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
+        }
+    }
+
+    private fun resumeEnrollmentGuidance() {
+        if (!resumed || !showingPad || tab != PadTab.WINGMAN || mode() != PadMode.DRIVING || !enrollmentCanOwnWheel()) return
+        val snapshot = nativeAccess.coordinator.snapshot()
+        enrollmentWheel.resume(snapshot, !pad.recordingLive()) {
+            resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
+                nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
+        }
     }
 
     /** Parked shows the tabs; driving shows only the pad. */
@@ -331,22 +432,154 @@ class MainActivity : Activity() {
             render()
             return
         }
-        val host = CarHost(
-            onUnrestrictedChange = { free ->
-                unrestricted = free
-                // A UX transition changes modality, not consent, identity, or an active capture.
-                render()
-                applyMode()
-                refreshPad()
-            },
-            onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
-            onUx = { ux -> hostUx = ux },
-        )
+        val host = createCarHost()
         carHost = host
         host.connect(this, main)
     }
 
+    private fun createCarHost(): CarHost {
+        var first = true
+        var modeChanged = true
+        return CarHost(
+            onUnrestrictedChange = { free ->
+                unrestricted = free
+                applyMode()
+                if (first || modeChanged) {
+                    enrollmentWheel.closeOwned()
+                    refreshPad()
+                } else if (showingPad) {
+                    // Limits still reach the page; do not tear down the same enrollment surface.
+                    pad.setHost(mode(), hostUx)
+                }
+                first = false
+                // Reread OS consent for every host callback, after any necessary teardown.
+                if (resumed) refreshMicrophoneReadiness()
+                if (modeChanged) resumeEnrollmentGuidance()
+            },
+            onStatus = { message -> if (::status.isInitialized) reportHostStatus(message) },
+            onUx = { ux ->
+                val before = mode()
+                hostUx = ux
+                modeChanged = first || before != mode()
+            },
+        )
+    }
+
     private fun reportHostStatus(message: String) = report(message, DriverDiagnostics.hostStatus(message))
+
+    private fun microphoneGranted(): Boolean {
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            permissionGrantCueReported = false
+            val pending = permissionGrantCuePending
+            permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
+            permissionGrantCueGeneration++
+            if (pending != null) voice.arbiter.cancel(pending, "grant_revoked")
+        }
+        return granted
+    }
+
+    private fun offerGrantCue(text: String) {
+        if (!speaking() || !microphoneGranted() || permissionGrantCueReported) return
+        val pending = permissionGrantCuePending
+        if (pending != null) {
+            // The arbiter prunes waiting speech only when idle. A long reply must not make an expired grant
+            // own this epoch forever. Cancel only that waiting id, never the reply or a grant already speaking.
+            if (!voice.arbiter.queuedWaitExpired(pending)) return
+            permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
+            permissionGrantCueGeneration++ // invalidate its heard callback before cancel emits a decision
+            voice.arbiter.cancel(pending, "grant_expired")
+        }
+        val generation = ++permissionGrantCueGeneration
+        val id = "permission-grant:$generation"
+        permissionGrantCuePending = id
+        permissionGrantCuePendingAt = SystemClock.elapsedRealtime()
+        voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS, deferrable = false, readback = true) {
+            if (generation == permissionGrantCueGeneration && permissionGrantCuePending == id && microphoneGranted()) {
+                permissionGrantCuePending = null
+                permissionGrantCuePendingAt = 0L
+                permissionGrantCueReported = true
+            }
+        }
+    }
+
+    private fun cancelMicrophoneOffer() {
+        microphoneOfferGeneration++
+        val id = microphoneOfferId
+        microphoneOfferId = null
+        if (id != null) microphoneReadiness.failed()
+        microphoneReadiness.cancel()
+        if (id != null) voice.arbiter.cancel(id, "offer_invalidated")
+        recomputeNavigation()
+    }
+
+    private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (d.id == permissionGrantCuePending && d.at < permissionGrantCuePendingAt) return
+        if (d.id == permissionGrantCuePending && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
+            permissionGrantCuePending = null
+            permissionGrantCuePendingAt = 0L
+            permissionGrantCueGeneration++
+            return // A later explicit event may retry; failed speech never retries itself.
+        }
+        if (d.id == microphoneOfferId && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
+            microphoneOfferId = null
+            microphoneOfferGeneration++
+            microphoneReadiness.failed()
+            // Never immediately retry a failed TTS/focus attempt: wait for a separate state edge or observation.
+            return
+        }
+        if ((d.action == "mic" && d.mic == "idle") ||
+            (d.action in setOf("end", "halt", "drop") && !d.id.startsWith("microphone-offer:"))) {
+            // Coalesce a mutation's terminal decisions. The post observes the final queue, never interrupts its next
+            // item; a subsequent offer failure or lifecycle/input invalidation invalidates the whole pending recovery.
+            microphoneRecoveryGeneration = microphoneOfferGeneration
+            if (!microphoneRecoveryScheduled) {
+                microphoneRecoveryScheduled = true
+                main.post {
+                    microphoneRecoveryScheduled = false
+                    if (microphoneRecoveryGeneration == microphoneOfferGeneration && resumed &&
+                        voice.arbiter.mic == SpeechArbiter.Mic.IDLE && voice.arbiter.current == null &&
+                        voice.arbiter.queued.isEmpty()) refreshMicrophoneReadiness()
+                }
+            }
+        }
+    }
+
+    private fun showMicrophoneNotice(notice: MicrophoneReadiness.Notice) {
+        when (notice) {
+            MicrophoneReadiness.Notice.PARKED_OFFER -> {
+                cancelEnrollmentGuidance()
+                enrollmentWheel.closeOwned()
+                val generation = ++microphoneOfferGeneration
+                val id = "microphone-offer:$generation"
+                microphoneOfferId = id
+                voice.cue(id, SpeechKind.CUE, UiReadback.parts("Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss."),
+                    SpeechArbiter.CUE_WAIT_MS, group = "microphone-offer", deferrable = false, readback = true) {
+                    if (generation == microphoneOfferGeneration && resumed && voice.arbiter.mic == SpeechArbiter.Mic.IDLE &&
+                        !pad.recordingLive() && microphoneReadiness.heard(microphoneGranted(), hostUxForPermission().noSetup)) {
+                        microphoneOfferId = null
+                        recomputeNavigation()
+                    }
+                }
+            }
+            MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(MicrophoneAccess.BLOCKED)
+            MicrophoneReadiness.Notice.NONE -> Unit
+        }
+    }
+
+    private fun refreshMicrophoneReadiness() {
+        val granted = microphoneGranted()
+        val noSetup = hostUxForPermission().noSetup
+        if (granted || noSetup) cancelMicrophoneOffer()
+        if (!granted && !noSetup && (voice.arbiter.mic != SpeechArbiter.Mic.IDLE || pad.recordingLive())) return
+        showMicrophoneNotice(microphoneReadiness.observe(granted, noSetup))
+    }
+
+    private fun microphoneRefused() {
+        showMicrophoneNotice(microphoneReadiness.refusedMoving(microphoneGranted(), hostUxForPermission().noSetup))
+    }
 
     /** Called only by a deliberate menu/probe/access action, never by resume. */
     private fun hasMicPermission(): Boolean = when (microphoneConsent.request(REQUEST_PREGRANT_MIC, "diagnostics",
@@ -358,7 +591,7 @@ class MainActivity : Activity() {
             false
         }
         MicrophoneConsent.Step.PENDING -> { sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes."); false }
-        MicrophoneConsent.Step.BLOCKED -> { sayAction(MicrophoneAccess.BLOCKED); false }
+        MicrophoneConsent.Step.BLOCKED -> { microphoneRefused(); false }
     }
 
     private fun requestFocus(gain: Int, usage: Int, content: Int, stopsOnLoss: Boolean): Boolean {
@@ -393,8 +626,9 @@ class MainActivity : Activity() {
         return token
     }
 
-    private fun microphoneProbe() {
-        if (!hasMicPermission()) return
+    private fun microphoneProbe(explicit: Boolean = true) {
+        if (explicit) { if (!hasMicPermission()) return }
+        else if (!microphoneGranted()) { microphoneRefused(); return }
         val token = beginDiagnostic() ?: return
         try {
             val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -440,8 +674,9 @@ class MainActivity : Activity() {
         } catch (error: Exception) { cancelDiagnostic("Mic blocked: ${error.javaClass.simpleName}", "mic-error") }
     }
 
-    private fun recognitionProbe() {
-        if (!hasMicPermission()) return
+    private fun recognitionProbe(explicit: Boolean = true) {
+        if (explicit) { if (!hasMicPermission()) return }
+        else if (!microphoneGranted()) { microphoneRefused(); return }
         probe("asr_provider", recognitionProvider())
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             probe("asr_blocked", "reason=no_installed_recognition_provider")
@@ -580,7 +815,7 @@ class MainActivity : Activity() {
         // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves (performInput
         // ends it on Cancel with the menu closed, and the menu's Cancel clears it with the menu open), so a mapped Cancel must
         // reach it instead of being handed back to the radio.
-        val flow = spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
+        val flow = microphoneReadiness.offerOpen || spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
         controls.cancelIdle = !flow && tab == PadTab.WINGMAN && pageMenuReported
@@ -715,9 +950,23 @@ class MainActivity : Activity() {
         lastWheelAt = SystemClock.elapsedRealtime()
         val action = r.action
         if (action != null) {
+            enrollmentWheel.interrupt()
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
+                cancelMicrophoneOffer()
                 cancelDiagnostic("Diagnostic cancelled; nothing published", "wheel"); return
             }
+            if (microphoneReadiness.offerOpen && !pad.recordingLive() && voice.arbiter.mic == SpeechArbiter.Mic.IDLE) {
+                when (action) {
+                    DriveAction.CANCEL -> { cancelMicrophoneOffer(); sayAction("Microphone offer dismissed. Nothing recorded."); return }
+                    DriveAction.TOGGLE_RECORD -> {
+                        val allowed = microphoneReadiness.confirm(microphoneGranted(), hostUxForPermission().noSetup)
+                        cancelMicrophoneOffer()
+                        if (allowed) hasMicPermission() else sayAction("Microphone offer no longer available. Nothing recorded.")
+                        return
+                    }
+                    else -> cancelMicrophoneOffer()
+                }
+            } else if (microphoneOfferId != null || microphoneReadiness.offerOpen) cancelMicrophoneOffer()
             if (action == DriveAction.MENU) {
                 if (pad.recordingLive()) { sayAction("Microphone busy. Stop or cancel first."); return }
                 openActions(); return
@@ -739,9 +988,17 @@ class MainActivity : Activity() {
                 return
             }
             if (!showingPad) { openDiagnostics(); return }
+            if (action == DriveAction.TOGGLE_RECORD && tab == PadTab.WINGMAN &&
+                nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                if (!microphoneGranted() && hostUxForPermission().noSetup) microphoneRefused()
+                else sayAction("Wingman is not enrolled. Nothing recorded.")
+                return
+            }
             pad.control(action, "wheel")
             return
         }
+        if (r.refusal == null) return // A consumed DOWN/repeat awaiting its UP is not an input decision.
+        if (microphoneOfferId != null || microphoneReadiness.offerOpen) cancelMicrophoneOffer()
         if (r.refusal == Refusal.NOT_RECORDING && speaking()) {
             // A held Cancel with no note, menu or capture open used to vanish; the driver hears that nothing was cancelled.
             voice.cue("cue:idle-cancel:${SystemClock.elapsedRealtime()}", SpeechKind.CUE, listOf(SpeechPart.Say("Nothing to cancel.")),
@@ -773,11 +1030,11 @@ class MainActivity : Activity() {
     }
 
     /** Content the driver relies on hearing whole (host text, bindings, results): a lost end is "Readback incomplete" (HOLOC-95 F1). */
-    private fun sayReadback(text: String) = say(text, readback = true)
+    private fun sayReadback(text: String, heard: (() -> Unit)? = null) = say(text, readback = true, heard = heard)
 
-    private fun say(text: String, readback: Boolean) {
+    private fun say(text: String, readback: Boolean, heard: (() -> Unit)? = null) {
         voice.cue("action:${SystemClock.elapsedRealtime()}:${++actionSpeechSeq}", SpeechKind.CUE, UiReadback.parts(text),
-            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback)
+            SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = readback, heard = heard)
     }
 
     private fun readPrivacyPolicy() {
@@ -848,7 +1105,12 @@ class MainActivity : Activity() {
             SpokenRoute.TAB -> {
                 val destination = PadTab.valueOf(id.substringAfter(':'))
                 showView(destination)
-                if (destination == PadTab.DIAGNOSTICS) openDiagnostics() else sayAction(PadTabs.title(destination))
+                if (tab != destination) return
+                if (destination == PadTab.DIAGNOSTICS) openDiagnostics()
+                else if (destination == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot()
+                    openEnrollmentActions(snapshot)
+                } else sayAction(PadTabs.title(destination))
             }
             SpokenRoute.UNBIND_CONFIRM -> {
                 val parts = id.split(':')
@@ -868,9 +1130,20 @@ class MainActivity : Activity() {
             }
             SpokenRoute.LEARN_CONFIRM -> confirmLearn()
             SpokenRoute.LEARN_CANCEL -> { pendingLearn = null; sayAction("Binding cancelled. Mapping unchanged."); openDiagnostics() }
-            SpokenRoute.PAGE -> { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            SpokenRoute.PAGE -> {
+                if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot()
+                    openEnrollmentActions(snapshot)
+                } else { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
+            }
             SpokenRoute.MICROPHONE -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
-            SpokenRoute.RELOAD -> { spokenActions.close(); pageMenu = false; recomputeNavigation(); if (showingPad) pad.retry() else sayAction("Choose Agent Pad or Wingman first.") }
+            SpokenRoute.RELOAD -> {
+                spokenActions.close(); pageMenu = false; recomputeNavigation()
+                if (!showingPad) sayAction("Choose Agent Pad or Wingman first.")
+                else if (tab == PadTab.WINGMAN && nativeAccess.coordinator.snapshot().access != NativeAccessState.AVAILABLE) {
+                    val snapshot = nativeAccess.coordinator.snapshot(); openEnrollmentActions(snapshot)
+                } else pad.retry()
+            }
             SpokenRoute.INSPECT -> { inspectingKeys = !inspectingKeys; sayAction("Key inspection ${if (inspectingKeys) "on" else "off"}. Keys keep their normal routing. Cancel leaves.") }
             SpokenRoute.RECENT_KEYS -> sayReadback(DriverDiagnostics.recentKeys(inspector.buffer.recent(24)))
             SpokenRoute.CAPABILITIES -> {
@@ -905,13 +1178,17 @@ class MainActivity : Activity() {
                         diagnosticArming = false
                         voice.recordingEnded()
                         controls.onPadEvent("focus_idle")
-                        if (id == "mic-probe") microphoneProbe() else recognitionProbe()
+                        if (id == "mic-probe") microphoneProbe(explicit = false) else recognitionProbe(explicit = false)
                     }
                 }
             }
             SpokenRoute.CANCEL_PROBE -> cancelDiagnostic("Diagnostic cancelled; nothing published", "menu")
             SpokenRoute.PRIVACY -> readPrivacyPolicy()
             SpokenRoute.DIAGNOSTICS -> openDiagnostics()
+            SpokenRoute.ENROLLMENT_START -> runEnrollment(EnrollmentAction.START)
+            SpokenRoute.ENROLLMENT_CHECK -> runEnrollment(EnrollmentAction.CHECK)
+            SpokenRoute.ENROLLMENT_RESET -> runEnrollment(EnrollmentAction.RESET)
+            SpokenRoute.ENROLLMENT_HELP -> sayReadback(nativeAccess.coordinator.snapshot().message)
         }
     }
 
@@ -926,13 +1203,22 @@ class MainActivity : Activity() {
             return
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
-        // The grant cue the host already said natively is not said again for the page's matching event (HOLOC-95 SR-1).
-        if (ev.type == "ready" && ev.reason == "permission_granted_retry" && pad.takeGrantCueSpoken()) return
-        if (ev.type == "failed" && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return // already spoken by the permission owner; state/lock still updated
+        val permissionFailure = ev.type == "failed" && ev.reason.startsWith("permission")
+        val pageGrant = ev.type == "ready" && ev.reason == "permission_granted_retry"
+        // Page results can arrive after a grant or revoke. Keep their lock update above, but never
+        // let stale page wording contradict the OS. Native consent owns the first matching cue.
+        val granted = if (permissionFailure || pageGrant) microphoneGranted() else false
+        if (permissionFailure && !granted && ev.reason == MicrophoneAccess.BLOCKED_ANNOUNCED) return
         if (!speaking()) return
         val parts = ArrayList<SpeechPart>()
-        DriveSpeech.toneFor(ev)?.let { parts += SpeechPart.Tone(it) }
-        DriveSpeech.forEvent(ev)?.let { parts += SpeechPart.Say(it) }
+        if (granted && (permissionFailure || pageGrant)) {
+            offerGrantCue(DriveSpeech.MIC_GRANTED_RETRY)
+            return
+        } else {
+            val truthfulEvent = if (pageGrant) ev.copy(type = "failed", reason = "permission_needed") else ev
+            DriveSpeech.toneFor(truthfulEvent)?.let { parts += SpeechPart.Tone(it) }
+            DriveSpeech.forEvent(truthfulEvent)?.let { parts += SpeechPart.Say(it) }
+        }
         if (parts.isEmpty()) return
         val id = "${ev.type}:${SystemClock.elapsedRealtime()}"
         // A note that ends queued, silent or rejected has no SENT tone: its token is spent, or it would hand the next
@@ -1103,13 +1389,26 @@ class MainActivity : Activity() {
         pad.onResume()
         refreshPad()
         syncWheel()
+        if (!permissionResultBeforeResume) refreshMicrophoneReadiness()
+        else {
+            microphoneReadiness.observe(microphoneGranted(), hostUxForPermission().noSetup)
+            microphoneReadiness.cancel()
+            permissionResultBeforeResume = false
+        }
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
+        pendingMicrophoneResult?.let { result ->
+            pendingMicrophoneResult = null
+            if (result.startsWith("Microphone permission granted")) offerGrantCue(result) else sayAction(result)
+        }
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
+        resumeEnrollmentGuidance()
     }
 
     override fun onPause() {
+        enrollmentWheel.closeOwned()
         resumed = false
+        cancelMicrophoneOffer()
         syncWheel() // hands the media keys back to the radio
         voice.dropFeedback()
         // Leaving the screen (a wheel "Source" key opening the car's own UI, say) must not strand the lines just
@@ -1129,9 +1428,15 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (!resumed && microphoneConsent.pending?.code == requestCode) permissionResultBeforeResume = true
         pad.onPermissionsResult(requestCode, grantResults)
-        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) sayAction(if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-            "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available.")
+        if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) {
+            val result = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+                "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available."
+            if (resumed) {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) offerGrantCue(result) else sayAction(result)
+            } else pendingMicrophoneResult = result
+        }
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.
@@ -1141,6 +1446,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        enrollmentWorker.shutdown()
         wheelSession?.release()
         voice.shutdown()
         inspector.shutdown()

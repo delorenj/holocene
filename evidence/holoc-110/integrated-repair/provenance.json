@@ -1,0 +1,11 @@
+{
+  "source_commit": "5fb3c2e9c202acf0f086ff12d13f7a5583d1ed7f",
+  "source_tree": "04d6b942e95b540143a9b546d5e44b83d76c19ca",
+  "apk_sha256": "dffabee3ed6b986b71991b625ba49b2abd5f91e8125797c7912b70adfccac9c4",
+  "installed_sha256_command_output": "dffabee3ed6b986b71991b625ba49b2abd5f91e8125797c7912b70adfccac9c4  /data/app/~~qE4uEjb7c1x2YEYJXvVylA==/io.automaticai.holocene.qa110-F41ssrM8x8fzAYlMQBbtyg==/base.apk",
+  "apk_path": "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/app/build/outputs/apk/debug/app-debug.apk",
+  "installed_path": "/data/app/~~qE4uEjb7c1x2YEYJXvVylA==/io.automaticai.holocene.qa110-F41ssrM8x8fzAYlMQBbtyg==/base.apk",
+  "qa_init_sha256": "475a620f55739a7658e4bd7ccb6e6433474f1b9220954425a9af9140d0dd33d4",
+  "installer": "com.android.vending simulated via adb install -i; not Play verification",
+  "note": "simulator only; output logs do not prove audibility or recorded sample quality"
+}

@@ -1,0 +1,51 @@
+$ heavy python3 tools/check_review_boundaries.py
+/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java:4: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java:10: warning: Unsafe is internal proprietary API and may be removed in a future release
+  static Unsafe U;
+         ^
+/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java:11: warning: Unsafe is internal proprietary API and may be removed in a future release
+  static { try { var f=Unsafe.class.getDeclaredField("theUnsafe"); f.setAccessible(true); U=(Unsafe)f.get(null); } catch(Exception e){throw new RuntimeException(e);} }
+                       ^
+/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java:11: warning: Unsafe is internal proprietary API and may be removed in a future release
+  static { try { var f=Unsafe.class.getDeclaredField("theUnsafe"); f.setAccessible(true); U=(Unsafe)f.get(null); } catch(Exception e){throw new RuntimeException(e);} }
+                                                                                             ^
+Note: /home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+4 warnings
+PASS Activity CarHost.apply actual callback order, unavailable enrollment, registered speech callback and FIFO Handler: microphone/enrollment ownership, heard, Cancel, Confirm, denial, restricted/pause/grant stale callbacks, no focus-denial loop
+PASS actual Activity decision -> queued Handler: reply, expired offer, following cue, idle recovery once; restriction/pause/grant, failure and Cancel
+PASS compiled Activity/arbiter busy and expired offer recover after idle, delivery and Cancel do not repeat
+PASS compiled FocusCapture revocation releases arming before refusal; failed and interrupted offers have no heard callback
+PASS compiled Activity/arbiter: unheard and stale offer, queued reply invalidation, heard activation, Cancel, repeated refusals and revoked native arming
+PASS actual NativeBridge.cancelCapture -> native discard: permission, arming, live-before-JS-ack, resource release and stale-cancel/new-attempt isolation
+PASS compiled MainActivity.perform/executeAction: native menu Cancel and page handoff -> Wingman/Pad non-record confirm -> next/menu, window and session-shaped DriveControls routes
+PASS private actual SpeechHost -> DriveFeedback slow TTS watchdog: hard CUT, incomplete not ended, no advance over unconfirmed suffix; exact original parts retained for explicit retry
+PASS public MainActivity policy actual SpeechHost -> DriveFeedback slow TTS watchdog: hard CUT, incomplete not ended, no advance over unconfirmed suffix; exact original parts retained for explicit retry
+PASS actual SpeechHost.arm slow-TTS watchdog retains deliberate readiness fallback after hard CUT and speaker-tail wait, without claiming readback completion
+PASS actual SpeechHost/DriveFeedback/arbiter multi-part playback admission: expiry between completed parts admits no next part, holds, resumes exact complete request after release
+PASS actual NativeRecorder max-duration listener -> host correlated result: exact B bytes/summary/release, queued/stale A cannot stop/deliver B, cancelled A never delivered
+PASS compiled legacy start/cancelStart/stop isolation from v2 pending/live; legacy live-before-ack discard; permission A cancel/B refusal/stale grant/C retry/denial/consent-not-Record/NO_SETUP
+PASS actual Activity mapping transitions: last explicit MENU removal has truthful mapped guidance; last escape removal/Learn/text-save refused before persistence
+PASS compiled Activity explicit mic -> denial -> three onResume calls: no re-prompt; explicit retry, moving NO_SETUP, shared Activity/native/focus/WebView pending slot and original-owner results
+PASS compiled Activity menu preempts only prior UI and starts after drain; recent keys/host status driver summaries retain raw logs; one blocked-mic cue with state release; native sound outcome reaches same arbiter, busy waits for mic close
+PASS R2-S1 actual Activity remove/Learn/text-save/reset and preferences: retain entry/selection/Confirm/Cancel, prevent overwrites/MENU-only maps, real key/session controls remain operable with reserved/unmapped PASS
+PASS R2-S3 FULL compiled Activity pause/result/resume: original dialog grant/deny+retry; cancelled/replaced/background consent ignored; arming/unowned pending discard; live native handoff exact bytes/summary once and closed resources; page Stop retained; no restart/redelivery/re-prompt
+PASS actual SpeechHost -> DriveFeedback: a short non-private cue whose end callback is lost ends quietly, no false Readback incomplete
+PASS actual SpeechHost -> DriveFeedback: a one-part public readback marked as content says Readback incomplete when its end is lost
+PASS actual SpeechHost -> DriveFeedback: a strict readback whose engine reads idle before onDone arrives is not falsely incomplete; a truly lost end still is
+PASS actual SpeechHost/AgentPadHost: a private readback native does not take is reported dropped (closed gate, recording, untrusted page); a queued one held by a closed gate is reported held
+PASS actual SpeechHost.clearPrivate / dropFeedback: a queued private readback removed on pause is reported cancelled
+PASS actual AgentPadHost.beginCapture: a correlated attempt sends __hnCapturePermission(attempt,'pending') after the permission request; a legacy start does not
+PASS compiled Activity grant: native + page event speak the grant cue once; page-only route still audible
+PASS actual AgentPadHost.pageStarted: only the live WebView ends the live attempt
+PASS actual DriveSettings.loadMapping: incomplete stored mapping repaired to defaults and dropped; complete custom mapping kept
+PASS compiled Activity Wingman: idle Cancel returns to the radio, open menu keeps Cancel, a page that never reports keeps the old routing
+PASS actual AgentPadHost.focusCaptureState: the page is told whether the host spoke, one owner says each capture state
+PASS compiled Activity: held Cancel with nothing open says so once; key inspection reads a press once, not its auto-repeats
+PASS actual Activity: the parked Reset button removes the stored mapping (no snapshot); the key inspector keeps a mapped Cancel for itself and Cancel leaves it
+PASS actual Activity/AgentPadHost: the menu report follows the live page; same-tab re-select keeps it, a new page or a tab change clears it and recomputes Cancel at once
+PASS actual MainActivity/SpeechHost: the SR-3 repair notice survives a dropped cue and is consumed only when heard to its end
+
+exit=0

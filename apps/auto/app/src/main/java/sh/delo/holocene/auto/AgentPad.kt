@@ -156,6 +156,7 @@ class AgentPadHost(
     private val speech: SpeechHost = SpeechHost(activity.applicationContext),
     private val microphoneConsent: MicrophoneConsent = MicrophoneConsent(),
 ) {
+    var onMicrophoneRefused: (() -> Unit)? = null
     private var web: WebView? = null
     private var held: PermissionRequest? = null
     private var heldOwner: String? = null
@@ -172,18 +173,16 @@ class AgentPadHost(
     private data class ConsentPage(val request: MicrophoneConsent.Request, val page: WebView, val nonce: String)
     private var nativeConsentPage: ConsentPage? = null
     private var consentPaused = false
-    /** The grant cue was said natively for the attempt that is waiting for its page `ready` event (see [takeGrantCueSpoken]). */
-    private var grantCueSpoken = false
     private var deferredConsent: Pair<MicrophoneConsent.Request, Boolean>? = null
     private val cancelledAttempts = LinkedHashSet<String>()
     private var announcing = false
     private var driving = false
     private var restrictions = HostUx.UNKNOWN
     /**
-     * Live reads use the build-injected device credential (HOLOC-73) against the Agent Pad origin; without one this is the
-     * inert null client. Only a debuggable test host may swap in fixture credentials.
+     * All private native reads resolve the application-owned credential on each request (HOLOC-107).
+     * Enrolled wins; only an absent enrollment permits the sideload build fallback.
      */
-    var digestClient = PadDigestClient.production()
+    var digestClient = PadDigestClient.production(activity.applicationContext)
         set(value) {
             check(activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
             field = value
@@ -193,7 +192,7 @@ class AgentPadHost(
     private var digestFocused = false
     private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
-    private val focusClient = SessionFocusClient.production()
+    private val focusClient = SessionFocusClient.production(activity.applicationContext)
     private val focusWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val focusBridge = SessionFocusBridge(
         fetch = focusClient::request, cancel = focusClient::cancel,
@@ -224,6 +223,7 @@ class AgentPadHost(
             val result = org.json.JSONObject().put("agentId", agent).put("status", d?.status ?: "unavailable")
                 .put("sourceSessionId", d?.session).put("sourceAt", d?.sourceAt).put("digestId", d?.version).put("text", d?.text)
             js("window.__hnDigest&&window.__hnDigest(${org.json.JSONObject.quote(agent)},$result)")
+            if (d == null && AutoNativeAccess.from(activity.applicationContext).coordinator.snapshot().access != NativeAccessState.AVAILABLE) onEnrollmentNeeded?.invoke()
         }, phase = { agent, phase ->
             summaryAgent = agent
             js("window.__hnSummary&&window.__hnSummary(${org.json.JSONObject.quote(agent)},${org.json.JSONObject.quote(phase)})")
@@ -232,6 +232,8 @@ class AgentPadHost(
 
     /** Selection / recording / send events from the page, for spoken and audible feedback. */
     var onPadEvent: ((PadEvent) -> Unit)? = null
+    internal var onNativeGrantCue: (() -> Unit)? = null
+    internal var onEnrollmentNeeded: (() -> Unit)? = null
 
     /**
      * The live page has reported its menu state ([PadEvent] type `menu_state`; the Wingman page does since HOLOC-95 F-Q5, older
@@ -286,15 +288,26 @@ class AgentPadHost(
      * overlap. Its transcript goes to window.__hnWingmanCapture as editable text; a refusal or cancel
      * delivers nothing and the surface's typed fallback serves.
      */
-    private fun focusCaptureState(message: String) {
+    @JvmOverloads private fun focusCaptureState(message: String, alreadySpoken: Boolean = false) {
         // One owner speaks: when the host says this message natively, the page is told so and does not say its note again
         // (HOLOC-95 F-Q3). A message the host does not speak (the capture is listening, or the page is hidden) is left to the page.
-        val hostSpeaks = !capture.active && visible
+        val hostSpeaks = alreadySpoken || !capture.active && visible
         js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(message)},$hostSpeaks)")
         onPadEvent?.invoke(PadEvent(if (capture.active) "focus_recording" else "focus_idle"))
-        if (hostSpeaks) speakUi(message)
+        if (hostSpeaks && !alreadySpoken) speakUi(message)
     }
-    private val capture = FocusCapture(activity.applicationContext, speech, ::focusCaptureState) { text ->
+    private fun focusPermissionRefused() {
+        // The visible page owns this message; never claim native has already spoken a queued cue.
+        js("window.__hnFocusCaptureState&&window.__hnFocusCaptureState(${org.json.JSONObject.quote(MicrophoneAccess.BLOCKED)},false)")
+        onPadEvent?.invoke(PadEvent("focus_idle"))
+        if (!visible) onMicrophoneRefused?.invoke()
+    }
+
+    private val capture = FocusCapture(activity.applicationContext, speech, { focusCaptureState(it) }, permissionReady = {
+        activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }, permissionLost = {
+        focusPermissionRefused()
+    }) { text ->
         onPadEvent?.invoke(PadEvent("focus_idle"))
         js("window.__hnWingmanCapture&&window.__hnWingmanCapture(${org.json.JSONObject.quote(text)})")
     }
@@ -354,6 +367,18 @@ class AgentPadHost(
         container.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    fun enrollmentMessage(text: String, actionLabel: String, enabled: Boolean, action: () -> Unit) {
+        message(text, retry = false)
+        val box = container.getChildAt(0) as? LinearLayout ?: return
+        if (!enabled) return
+        box.addView(Button(activity).apply {
+            this.text = actionLabel
+            isAllCaps = false
+            minHeight = 56
+            setOnClickListener { action() }
+        })
+    }
+
     fun teardown() {
         visible = false
         dropMenuReport()
@@ -368,7 +393,6 @@ class AgentPadHost(
         captureAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        grantCueSpoken = false
         deferredConsent = null
         announcing = false
         state.reset()
@@ -466,16 +490,9 @@ class AgentPadHost(
         nativePermissionAttempt = null
         nativeConsentPage = null
         consentPaused = false
-        if (granted) { grantCueSpoken = true; speakUi(DriveSpeech.MIC_GRANTED_RETRY) }
+        if (granted) onNativeGrantCue?.invoke()
         startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
-
-    /**
-     * True once if the native grant cue was already said for the page's `ready / permission_granted_retry` event, so the
-     * activity speaks that cue exactly once (HOLOC-95 SR-1). False when the page route is the only one that spoke: then the
-     * activity says it, so the grant stays audible on either path.
-     */
-    fun takeGrantCueSpoken(): Boolean { val was = grantCueSpoken; grantCueSpoken = false; return was }
 
     fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
 
@@ -523,13 +540,14 @@ class AgentPadHost(
         held = null
         if (answered.owner != heldOwner || answered.owner != digestPageNonce) { heldOwner = null; request.deny(); return }
         heldOwner = null
-        // The system dialog paused the activity (visible=false) and the result is delivered before
-        // onResume, so judge by "page still alive", not by the momentary visible flag.
-        resolve(request, granted, web != null)
+        // Permission consent never grants a waiting getUserMedia request: the page must retry.
+        request.deny()
+        if (granted) speakUi(DriveSpeech.MIC_GRANTED_RETRY)
     }
 
     private fun resolve(request: PermissionRequest, micGranted: Boolean, padAlive: Boolean = visible && web != null) {
-        val ok = AgentPadPolicy.mayGrantAudio(request.origin.toString(), audioOnly(request), micGranted, padAlive, devUrl)
+        val ok = AgentPadPolicy.mayGrantAudio(request.origin.toString(), audioOnly(request), micGranted &&
+            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, padAlive, devUrl)
         try {
             if (ok) { state.micLive = true; speech.recordingStarted(); request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) } else request.deny()
         } catch (e: RuntimeException) { Log.i(TAG, "Permission request already resolved") }
@@ -603,6 +621,12 @@ class AgentPadHost(
 
     private fun startNative() {
         val attempt = captureAttempt ?: return
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphoneConsent.request(REQUEST_NATIVE_MIC, attempt, false, restrictions.noSetup, explicit = false)
+            speech.recordingEnded()
+            startResult(false, "permission_needed")
+            return
+        }
         val err = recorder.start(attempt)
         state.micLive = err == null
         if (err == null) speech.recordingStarted() else speech.recordingEnded()
@@ -623,7 +647,6 @@ class AgentPadHost(
         }
         captureAttempt = attempt
         correlatedCapture = correlated
-        grantCueSpoken = false
         capture.cancel("recording")
         digestBridge.interrupt()
         speech.stopSummary()
@@ -633,8 +656,7 @@ class AgentPadHost(
             announcing = true
             if (beforeRecord?.invoke(name, go) != true) speech.arm(null, go)
         } else if (consent == MicrophoneConsent.Step.BLOCKED) {
-            speakUi(MicrophoneAccess.BLOCKED)
-            startResult(false, MicrophoneAccess.BLOCKED_ANNOUNCED)
+            startResult(false, "permission_needed")
         } else {
             state.requestNative()
             nativePermissionAttempt = attempt
@@ -690,7 +712,7 @@ class AgentPadHost(
                         activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOCUS_MIC)
                     }
                     MicrophoneConsent.Step.PENDING -> focusCaptureState("Microphone permission is awaiting an answer. Retry explicitly after it closes.")
-                    MicrophoneConsent.Step.BLOCKED -> focusCaptureState(MicrophoneAccess.BLOCKED)
+                    MicrophoneConsent.Step.BLOCKED -> focusPermissionRefused()
                 }
             }
         }
@@ -854,7 +876,7 @@ class AgentPadHost(
                 heldOwner = digestPageNonce
                 activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             }
-            MicrophoneConsent.Step.BLOCKED -> { speakUi(MicrophoneAccess.BLOCKED); request.deny() }
+            MicrophoneConsent.Step.BLOCKED -> { onMicrophoneRefused?.invoke() ?: speakUi(MicrophoneAccess.BLOCKED); request.deny() }
             MicrophoneConsent.Step.PENDING -> { request.deny() } // never replace the original request/page
         }
     }

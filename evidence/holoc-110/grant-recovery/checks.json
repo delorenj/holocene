@@ -1,0 +1,85 @@
+[
+  {
+    "name": "native-full",
+    "argv": [
+      "heavy",
+      "./gradlew",
+      "--no-daemon",
+      "--init-script",
+      "/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc110-qa.init.gradle",
+      ":app:assembleDebug",
+      ":app:lintDebug",
+      ":app:testDebugUnitTest",
+      "--rerun-tasks"
+    ],
+    "cwd": "apps/auto",
+    "exit": 0,
+    "finished": 1797123130.071242
+  },
+  {
+    "name": "native-named",
+    "argv": [
+      "heavy",
+      "./gradlew",
+      "--no-daemon",
+      "--init-script",
+      "/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc110-qa.init.gradle",
+      ":app:testDebugUnitTest",
+      "--tests",
+      "sh.delo.holocene.auto.ReviewRepairsTest",
+      "--tests",
+      "sh.delo.holocene.auto.AgentPadPolicyTest",
+      "--rerun-tasks"
+    ],
+    "cwd": "apps/auto",
+    "exit": 0,
+    "finished": 1797123138.772117
+  },
+  {
+    "name": "boundary",
+    "argv": [
+      "heavy",
+      "python3",
+      "tools/check_review_boundaries.py"
+    ],
+    "cwd": "apps/auto",
+    "exit": 0,
+    "finished": 1797123139.7988605
+  },
+  {
+    "name": "api-typecheck",
+    "argv": [
+      "pnpm",
+      "--filter",
+      "@holocene/api",
+      "typecheck"
+    ],
+    "cwd": ".",
+    "exit": 0,
+    "finished": 1797123142.4369757
+  },
+  {
+    "name": "web-typecheck",
+    "argv": [
+      "pnpm",
+      "--filter",
+      "@holocene/web",
+      "typecheck"
+    ],
+    "cwd": ".",
+    "exit": 0,
+    "finished": 1797123143.2971241
+  },
+  {
+    "name": "diff-check",
+    "argv": [
+      "git",
+      "diff",
+      "--check",
+      "96b1c98"
+    ],
+    "cwd": ".",
+    "exit": 0,
+    "finished": 1797123143.3056614
+  }
+]

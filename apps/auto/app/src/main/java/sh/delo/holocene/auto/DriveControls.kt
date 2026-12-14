@@ -458,6 +458,7 @@ object DriveSpeech {
         "failed" -> when {
             // An earlier dialog still owns the slot: that is a wait, not a denial (HOLOC-95 F-Q7).
             e.reason == PERMISSION_PENDING -> MIC_PERMISSION_PENDING
+            e.reason == "permission_needed" -> MicrophoneAccess.BLOCKED
             e.reason.startsWith("permission") -> "Microphone not granted. Use the microphone access action and retry. Nothing recorded."
             else -> "Microphone unavailable. Nothing recorded."
         }

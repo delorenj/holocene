@@ -30,6 +30,7 @@ import {
   type TimelineFilter
 } from "./model";
 import { subscribeGenesis, type StreamStatus } from "./stream";
+import { GenesisRoster } from "./roster";
 import type { Alert, Approval, GenesisEvent, GenesisOverview, Proposal } from "./types";
 
 // The Genesis tab: every bloodbank.genesis.* fact in the shared collection, as cards. "Needs you" first (approvals
@@ -148,8 +149,10 @@ export function GenesisApp() {
                 <p className="gn-empty">Nothing is waiting. Pending approvals and open alerts show up here the moment Genesis publishes them.</p>
               )}
             </section>
-
-            <section className="gn-section" aria-labelledby="gn-timeline">
+          </>
+        ) : null}
+        <GenesisRoster events={data?.timeline} eventWindow={data ? { collector: data.source, generatedAt: data.generated_at, stream: stream.status, poll: poll.error ? "error" : poll.data ? "ok" : "unavailable" } : undefined} />
+        {data ? <section className="gn-section" aria-labelledby="gn-timeline">
               <div className="gn-timeline-head">
                 <h2 className="gn-head" id="gn-timeline">
                   <span className="hub-label">Every Genesis event</span>
@@ -180,9 +183,7 @@ export function GenesisApp() {
               ) : (
                 <p className="gn-empty">{data.counts.events ? "No events match this filter." : "No Genesis events in the collection yet."}</p>
               )}
-            </section>
-          </>
-        ) : null}
+            </section> : null}
 
         <footer className="hub-foot">
           <span>Every bloodbank.genesis.* fact, read from the shared Bloodbank collection.</span>

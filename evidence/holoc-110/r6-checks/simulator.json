@@ -1,0 +1,186 @@
+[
+  {
+    "label": "force-stop",
+    "time": 1797114505.407098,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "force-stop",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110"
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "label": "fingerprint",
+    "time": 1797114505.4156861,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "getprop",
+      "ro.build.fingerprint"
+    ],
+    "exit": 0,
+    "output": "Honda/emu_pub_honda_g_car/emu_pub_honda_g_car:13/ADA1318R1.250312.1/ADA1318R1.250312.1:user/release-keys\n"
+  },
+  {
+    "label": "install",
+    "time": 1797114505.9285133,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "install",
+      "-r",
+      "-i",
+      "com.android.vending",
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "exit": 0,
+    "output": "Performing Streamed Install\nSuccess\n"
+  },
+  {
+    "label": "package-path",
+    "time": 1797114505.9559827,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "path",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110"
+    ],
+    "exit": 0,
+    "output": "package:/data/app/~~i6DZ6NTRVeqX8VH_8HuGPg==/io.automaticai.holocene.qa110-mAGj1WxV5NrPzQ_mLPxQhw==/base.apk\n"
+  },
+  {
+    "label": "installed-sha256",
+    "time": 1797114505.9765797,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "sha256sum",
+      "/data/app/~~i6DZ6NTRVeqX8VH_8HuGPg==/io.automaticai.holocene.qa110-mAGj1WxV5NrPzQ_mLPxQhw==/base.apk"
+    ],
+    "exit": 0,
+    "output": "d8c1c863650e499d3240c1b5755a3bf14c84e242924598ea8be395abe8587f91  /data/app/~~i6DZ6NTRVeqX8VH_8HuGPg==/io.automaticai.holocene.qa110-mAGj1WxV5NrPzQ_mLPxQhw==/base.apk\n"
+  },
+  {
+    "label": "revoke",
+    "time": 1797114505.9977362,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pm",
+      "revoke",
+      "--user",
+      "10",
+      "io.automaticai.holocene.qa110",
+      "android.permission.RECORD_AUDIO"
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "label": "reverse",
+    "time": 1797114506.0004728,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "reverse",
+      "tcp:5190",
+      "tcp:5190"
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "label": "moving",
+    "time": 1797114507.4891248,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "drive"
+    ],
+    "exit": 0,
+    "output": "driving=2 (moving)  Port: 0x00 UXR: DO: true UxR: 511 time: 5455300728603\n"
+  },
+  {
+    "label": "launch",
+    "time": 1797114507.5306628,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "am",
+      "start",
+      "--user",
+      "10",
+      "-n",
+      "io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity",
+      "--es",
+      "sh.delo.holocene.extra.PAD_URL",
+      "http://localhost:5190/"
+    ],
+    "exit": 0,
+    "output": "Starting: Intent { cmp=io.automaticai.holocene.qa110/sh.delo.holocene.auto.MainActivity (has extras) }\n"
+  },
+  {
+    "label": "park",
+    "time": 1797114521.0545237,
+    "argv": [
+      "/home/delorenj/code/33GOD/holocene/.worktrees/holoc-110-microphone-readiness/apps/auto/tools/sim_drive.sh",
+      "park"
+    ],
+    "exit": 0,
+    "output": "driving=0 (parked)  Port: 0x00 UXR: DO: false UxR: 0 time: 5468829677810\n"
+  },
+  {
+    "label": "pid",
+    "time": 1797114581.0744371,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "shell",
+      "pidof",
+      "io.automaticai.holocene.qa110"
+    ],
+    "exit": 0,
+    "output": "19723\n"
+  },
+  {
+    "label": "logs",
+    "time": 1797114581.1271062,
+    "argv": [
+      "adb",
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "epoch",
+      "-s",
+      "HoloceneSpeech",
+      "HoloceneProbe",
+      "HoloceneWheel"
+    ],
+    "exit": 0,
+    "output": "         1797114507.405 19723 19723 I HoloceneProbe: Host UX requiresDO=true, mask=511; unrestricted=false\n         1797114513.862 19723 19723 I HoloceneSpeech: queued reply id=r6-silent-reply memo=- seq=0 mic=idle reason= at=1797114513861\n         1797114513.865 19723 19723 I HoloceneSpeech: start reply id=r6-silent-reply memo=- seq=0 mic=idle reason=waited_ms=3 at=1797114513865\n         1797114519.390 19723 19723 I HoloceneProbe: Host UX requiresDO=false, mask=0; unrestricted=true\n         1797114519.390 19723 19723 I HoloceneSpeech: queued cue id=microphone-offer:2 memo=- seq=0 mic=idle reason=behind_reply at=1797114519390\n         1797114541.862 19723 19723 I HoloceneSpeech: queued cue id=ui:5491304:1 memo=- seq=0 mic=idle reason=behind_reply at=1797114541862\n         1797114564.112 19723 19723 I HoloceneSpeech: end reply id=r6-silent-reply memo=- seq=0 mic=idle reason= at=1797114564112\n         1797114564.112 19723 19723 I HoloceneSpeech: drop cue id=microphone-offer:2 memo=- seq=0 mic=idle reason=expired at=1797114564112\n         1797114564.112 19723 19723 I HoloceneSpeech: start cue id=ui:5491304:1 memo=- seq=0 mic=idle reason=waited_ms=22250 at=1797114564112\n         1797114564.112 19723 19723 I HoloceneWheel: say \"Synthetic guidance cue after queued offer.\"\n         1797114566.896 19723 19723 I HoloceneSpeech: end cue id=ui:5491304:1 memo=- seq=0 mic=idle reason= at=1797114566896\n         1797114566.896 19723 19723 I HoloceneSpeech: queued cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797114566896\n         1797114566.896 19723 19723 I HoloceneSpeech: start cue id=microphone-offer:4 memo=- seq=0 mic=idle reason=waited_ms=0 at=1797114566896\n         1797114566.896 19723 19723 I HoloceneWheel: say \"Microphone access is off. Press Confirm to allow it before you drive, or Cancel to dismiss.\"\n         1797114572.820 19723 19723 I HoloceneSpeech: end cue id=microphone-offer:4 memo=- seq=0 mic=idle reason= at=1797114572820\n"
+  }
+]

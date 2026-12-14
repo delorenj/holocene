@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="sh.delo.holocene.auto.AgentPadPolicyTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-13T00:33:11" hostname="big-chungus" time="0.017">
+  <properties/>
+  <testcase name="padUrlsAreAccepted" classname="sh.delo.holocene.auto.AgentPadPolicyTest" time="0.011"/>
+  <testcase name="lookalikesAndOtherSchemesAreRejected" classname="sh.delo.holocene.auto.AgentPadPolicyTest" time="0.0"/>
+  <testcase name="audioGrantNeedsEveryCondition" classname="sh.delo.holocene.auto.AgentPadPolicyTest" time="0.0"/>
+  <testcase name="hostJsonCarriesLayoutAndRestrictions" classname="sh.delo.holocene.auto.AgentPadPolicyTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

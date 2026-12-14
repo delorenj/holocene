@@ -1,0 +1,33 @@
+{
+  "source": "emulator streamAudio guest mixed output; not host microphone",
+  "pid": "16987",
+  "windows": [
+    {
+      "id": "microphone-offer:1",
+      "start_epoch": 1797113355.526,
+      "end_epoch": 1797113361.922,
+      "packets": 637,
+      "nonzero": 577,
+      "peak": 1232,
+      "max_rms": 686.7
+    },
+    {
+      "id": "microphone-offer:3",
+      "start_epoch": 1797113374.812,
+      "end_epoch": 1797113380.767,
+      "packets": 593,
+      "nonzero": 490,
+      "peak": 1259,
+      "max_rms": 673.3
+    },
+    {
+      "id": "microphone-offer:6",
+      "start_epoch": 1797113400.336,
+      "end_epoch": 1797113407.916,
+      "packets": 530,
+      "nonzero": 458,
+      "peak": 1916,
+      "max_rms": 767.5
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="sh.delo.holocene.auto.ReviewRepairsTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-13T00:33:11" hostname="big-chungus" time="0.034">
+  <properties/>
+  <testcase name="actualArbiterAdmissionCoversQueuedAndPlayingPrivateMultipartReadback" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.008"/>
+  <testcase name="explicitConsentIsSharedAndResumeCannotAskAfterDenial" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.0"/>
+  <testcase name="mappingMustBeOperationCompleteNotOnlyEnterable" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.006"/>
+  <testcase name="explicitHoldAndRemovalSemanticsKeepTheSafeMappedPreviousEscape" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.001"/>
+  <testcase name="nextOnlyMapKeepsImmediateShortPressAndAddsOnlyExtendedHold" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.001"/>
+  <testcase name="actualLegacySerializationHasNavigationWithoutChangingItsBindings" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.001"/>
+  <testcase name="removingPreviousUsesOnlyAlreadyMappedNextAndPreservesItsExplicitHold" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.0"/>
+  <testcase name="recoveryGuidanceIsWheelFirstWithoutChangingDefaultBindings" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.0"/>
+  <testcase name="driverDiagnosticsNeverReadsRawLogBlobs" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.015"/>
+  <testcase name="deliberateMenuReplacesOnlyItsOwnPublicUiGroupAndKeepsDrain" classname="sh.delo.holocene.auto.ReviewRepairsTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

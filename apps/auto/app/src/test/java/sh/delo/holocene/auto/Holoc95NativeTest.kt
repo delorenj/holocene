@@ -167,7 +167,7 @@ class Holoc95NativeTest {
     // ---- R4: every spoken entry routes, and every route is reachable ----
     @Test fun everySpokenMenuEntryHasARouteAndEveryRouteAnEntry() {
         val ids = (DrivingDiagnostics.mainMenu + DrivingDiagnostics.items).map { it.id } +
-            listOf("unbind:87:press", "unbind-confirm:87:press", "learn-confirm", "learn-cancel", "reset-confirm", "diagnostics")
+            listOf("unbind:87:press", "unbind-confirm:87:press", "learn-confirm", "learn-cancel", "reset-confirm", "diagnostics", "enrollment-start", "enrollment-check", "enrollment-reset", "enrollment-help")
         val reached = HashSet<SpokenRoute>()
         for (id in ids) reached += requireNotNull(SpokenRouting.route(id)) { "no route for $id" }
         assertEquals("a SpokenRoute no menu entry can reach", SpokenRoute.entries.toSet(), reached)
