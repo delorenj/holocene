@@ -66,7 +66,8 @@ class AudioUploadCrash(unittest.TestCase):
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
         self.assertTrue(landed.exists())
         recovered = iw.State(self.w.s.dir)
-        self.assertIn(destination.removeprefix(iw.mc_.s3_url("")), recovered.data["audio_upload_intents"])
+        self.assertIn(destination.removeprefix(iw.mc_.s3_url("")), recovered.data.get("audio_upload_intents", {}),
+                      "landed upload has no recovered write-ahead obligation")
         with patch.object(iw.cv, "Desk", return_value=self.w.desk):
             watcher = iw.Watcher(recovered, status_writer=iw.StatusWriter(upload=lambda *a: (True, "")))
         try:

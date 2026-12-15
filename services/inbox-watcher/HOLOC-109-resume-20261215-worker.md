@@ -1,5 +1,15 @@
 # HOLOC-109 containment worker — SOURCE CHECKPOINT / INDEPENDENT REVIEW REQUIRED
 
+## 2026-12-15 clarification: full candidate gate passed; review required
+
+Parent clarified that private test-owned localhost fixtures are authorized inert transports; the earlier blanket no-socket reading was overbroad and is superseded. From the worktree root with `TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch`, `PYTHONPATH=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc109-owned-socket-guard` and a fresh scratch `HOLOC_TEST_PORT_REGISTRY`, `heavy /usr/bin/python3 -B -m unittest discover -s services/inbox-watcher -p 'test_*.py'` exited **0: 731 tests in 227.334s**. The scratch Python socket guard permits loopback ports recorded as bound by the test process tree, including fixture children; it rejects other Python connections. It is not an OS-level network sandbox or proof about non-Python programs. Real test-owned fake Vox and other localhost servers ran; no live service is intended. Two earlier complete attempts with an overly restrictive version of this guard failed: 731 tests in 225.170s (1 failure, 1 error: subprocess could not see fixture ports) and 731 in 227.957s (1 error: guard rejected test-owned 127.0.0.2). The guard was fixed in scratch, and the affected two tests passed separately, 2 in 0.746s, before the complete green run.
+
+Behavioral baseline: copied the candidate crash test into a scratch archive of exact `d37795709c977206dfb639cef315e7c4d6f2d48c`, with actual original source and inert private fixture. The identical `test_audio_upload_crash.AudioUploadCrash.test_process_death_chunk` failed at the **landed object has no recovered write-ahead obligation** assertion (exit 1, 1 test in 0.013s), not missing helper. On the current source it passed (exit 0, 1 test in 0.014s), with Python socket connects blocked for this focused probe. Test assertion changed only from indexing the journal to `.get(...,{})` so the baseline failure is behavioral. Full gate includes the same test. This is bounded process-death evidence, not power-loss or consumer-revocation proof.
+
+Candidate needs independent exact-SHA review before parent decides whether to land; do not deploy, restart, or close HOLOC-109. Key-only write-ahead inventory accumulates, not generation-bound withdrawal. Stale publication, corrupt-state handling, lack of fsync, missing actual consumer inventory/revocation, and original full withdrawal AC remain open. Earlier review’s deletion/ack coverage concern remains open for any eventual physical deletion implementation.
+
+---
+
 ## 2026-12-15 process-death repair — PARTIAL, NOT A GREEN FULL GATE
 
 Independent review of `d37795709c977206dfb639cef315e7c4d6f2d48c` **FAIL** reproduced process death after an ambiguous chunk upload and before the old in-memory attempt list or cursor was saved; the object survived but its identity was lost. That finding overrides the older green result below.
