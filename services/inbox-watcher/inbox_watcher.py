@@ -3206,6 +3206,21 @@ class Watcher:
             self._voice_rendered(m, choice, publication)
             return audio, engine
 
+    def _journal_audio_upload(self, keys) -> None:
+        """Write ahead a conservative key inventory before any possibly landing upload.
+
+        Entries deliberately remain even after success: key-only records cannot safely
+        distinguish a concurrent withdrawal or later generation. They are reconciliation
+        obligations, not a claim that a live publication was withdrawn.
+        """
+        with self.mu:
+            journal = self.s.data.setdefault("audio_upload_intents", {})
+            for key in keys:
+                if not isinstance(key, str) or not key:
+                    raise ValueError("audio upload key must be a nonempty string")
+                journal.setdefault(key, {"state": "possibly_uploaded"})
+            self.s.save()  # exceptions must propagate before transport
+
     @contextlib.contextmanager
     def _audio_attempt(self, m: dict | None = None, owner: dict | None = None):
         """Retract abandoned ownership, not a valid partial round's retryable upload failure.
@@ -3552,6 +3567,7 @@ class Watcher:
             rkey = reply_key_for(stamp, agent, mid)
             t1 = time.time()
             pending.append(rkey)  # an ambiguous/failed upload may still have landed
+            self._journal_audio_upload([rkey])
             r = mc_.mc("cp", "--quiet", str(audio), mc_.s3_url(rkey), timeout=60)
             if r.returncode != 0:
                 raise StageError("reply_upload", "mc_cp_failed", f"mc cp rc={r.returncode}: {r.stderr.strip()[-300:]}")
@@ -3862,6 +3878,11 @@ class Watcher:
             # if an earlier attempt already left it there.
             with self.mu:
                 send_text = None if m.get("earshot_text_key") else reply_text
+            # Journal both sibling objects before the mirror helper can upload either.
+            # Keep these conservative records even if the helper defers or fails.
+            self._journal_audio_upload([f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{want}",
+                                        f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/" +
+                                        earshot_key_for(stamp, agent, mid, ext="txt")])
             try:
                 ekey = mirror_to_earshot(path, stamp, agent, mid, key, send_text, record_text)
             except OperatorOnCall:
@@ -4277,6 +4298,9 @@ class Watcher:
                             m["earshot_text_key"] = tkey
                         r["reply_text"] = None
                         self.s.save()
+                self._journal_audio_upload([f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{want}",
+                                            f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/" +
+                                            earshot_key_for(stamp, agent, mid, ext="txt")])
                 try:
                     ekey = mirror_to_earshot(out, stamp, agent, mid, key, text, record_text)
                 except OperatorOnCall:
@@ -4391,6 +4415,7 @@ class Watcher:
                     return
                 mid, key, agent = m["memo_id"], m["key"], m["agent"]
             pending.append(job["ckey"])
+            self._journal_audio_upload([job["ckey"]])
             r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", "--tags", CHUNK_TAGS, str(job["audio"]),
                        mc_.s3_url(job["ckey"]), timeout=60)
             if r.returncode != 0:
@@ -4629,6 +4654,7 @@ class Watcher:
                 return
             pkey = mc_.progress_key_for(key, job["n"], mid)
             pending.append(pkey)
+            self._journal_audio_upload([pkey])
             r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
             if r.returncode != 0:
                 raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
@@ -4791,6 +4817,7 @@ class Watcher:
                 return
             pkey = mc_.progress_key_for(key, n, mid, hold=True)
             pending.append(pkey)
+            self._journal_audio_upload([pkey])
             r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
             if r.returncode != 0:
                 raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
