@@ -21,6 +21,10 @@ test("identity: one canonical segment, named failures, no aliases, duplicates co
   assert.ok("error" in parseProjectSegment("%E0%A4%A"));
   assert.ok("error" in parseProjectSegment(".."));
   assert.equal(resolveProject("greeninbetween", registry).status, 200);
+  const legacy = { projects: { holocene: { repo_path: "/h", status: "archived" } } };
+  const resolved = resolveProject("holocene", legacy);
+  assert.equal(resolved.status, 200);
+  if (resolved.status === 200) assert.equal("status" in resolved.project, false);
   assert.equal(resolveProject("green-in-between", registry).status, 404);
   assert.equal(resolveProject("pool", registry).status, 404);
   assert.equal(resolveProject("Green%20In", registry).status, 400);

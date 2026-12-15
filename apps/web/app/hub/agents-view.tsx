@@ -340,7 +340,7 @@ function ProjectBlock({ label, a, note }: { label: string; a: Agent; note?: stri
     );
   }
   return (
-    <InspSection label={label} aside={<StatusTag>{p.status ? `${p.id} · ${p.status}` : p.id}</StatusTag>} className="insp-project">
+    <InspSection label={label} aside={<StatusTag>{p.id}</StatusTag>} className="insp-project">
       <div className="link-title">
         <BoxIcon size={16} />
         <a className="hub-textlink" href={projectHref(p.id)}>{p.name}</a>

@@ -228,7 +228,6 @@ function ProjectPanel({ p, data, now, onFocus, onOpenAgent }: { p: Project; data
         eyebrow={kindLabel}
         title={p.name}
         sub={p.kind === "external" ? "not a pjangler project" : p.projectId ? `${p.projectId}${p.board ? ` · board ${p.board}` : " · no board bound"}` : "not a pjangler project"}
-        tag={p.status}
       >
         {p.what ? <p className="insp-what">{p.what}</p> : null}
         <InspTiles

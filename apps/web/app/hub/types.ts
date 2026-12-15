@@ -10,7 +10,6 @@ export type ProjectLink = {
   id: string;
   name: string;
   repoPath: string;
-  status?: string;
   board?: string;
   boardId?: string;
   workspace?: string;
@@ -108,7 +107,6 @@ export type Project = {
   board?: string;
   workspace?: string;
   repoPath?: string;
-  status?: string;
   indexed: boolean;
   registered: boolean;
   what?: string;

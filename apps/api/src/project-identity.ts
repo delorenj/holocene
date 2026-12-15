@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 // different identities. Every failure is named, never guessed into another project.
 
 /** `pmAgents`: the registry's agents with role "pm", in key order; feedback goes to exactly one. */
-export type RegistryProject = { id: string; name: string; repoPath: string; board?: string; status?: string; pmAgents: string[] };
+export type RegistryProject = { id: string; name: string; repoPath: string; board?: string; pmAgents: string[] };
 export type IdentityResult =
   | { status: 200; project: RegistryProject }
   | { status: 400 | 404 | 409 | 503; error: string };
@@ -45,7 +45,7 @@ export function resolveProject(segment: string, registry: unknown): IdentityResu
     const tp = record(snap.ticket_provider) ? snap.ticket_provider : {};
     const agents = record(snap.agents) ? snap.agents : {};
     const pmAgents = Object.entries(agents).filter(([, a]) => record(a) && a.role === "pm").map(([name]) => name).sort();
-    matches.push({ id: parsed.id, name: text(snap.project_name) ?? text(snap.name) ?? declared, repoPath: text(snap.repo_path) ?? "", board: text(tp.identifier), status: text(snap.status), pmAgents });
+    matches.push({ id: parsed.id, name: text(snap.project_name) ?? text(snap.name) ?? declared, repoPath: text(snap.repo_path) ?? "", board: text(tp.identifier), pmAgents });
   }
   if (!matches.length) return { status: 404, error: `No PJangler project has the id ${parsed.id}` };
   if (matches.length > 1) return { status: 409, error: `${matches.length} registry entries claim the id ${parsed.id}; the identity is conflicting` };

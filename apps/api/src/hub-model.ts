@@ -49,7 +49,6 @@ export type ProjectRecord = {
   repoPath: string;
   /** Agents the project manifest declares, whether or not the Hermes registry has a row for them. */
   agents?: Array<{ id: string; role?: string; roleDir?: string }>;
-  status?: string;
   board?: string;
   boardId?: string;
   workspace?: string;
@@ -547,7 +546,6 @@ export type HubProject = {
   board?: string;
   workspace?: string;
   repoPath?: string;
-  status?: string;
   indexed: boolean;
   registered: boolean;
   what?: string;
@@ -619,7 +617,6 @@ export function buildProjects(input: ProjectInputs): { projects: HubProject[]; e
     board: project?.board,
     workspace: project?.workspace,
     repoPath: project?.repoPath ?? base.repoPath,
-    status: project?.status,
     indexed: !!project?.indexed,
     registered: !!project,
     pm: pmOf(project),

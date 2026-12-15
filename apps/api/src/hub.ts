@@ -98,7 +98,6 @@ function recordFromManifest(raw: Json, repoPath: string, indexed: boolean): Proj
     id: id.toLowerCase(),
     name: text(raw.project_name) ?? text(raw.name) ?? id,
     repoPath: normalizePath(text(raw.repo_path) ?? repoPath),
-    status: text(raw.status),
     board: text(tp.identifier),
     boardId: text(tp.board_id),
     workspace: text(tp.workspace),
