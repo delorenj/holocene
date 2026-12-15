@@ -26,6 +26,8 @@ class PublicationRaces(unittest.TestCase):
     memo = fixtures.AssignedVoices.memo
 
     def ready(self):
+        self.w._withdrawn_audio.clear()
+        self.w._withdrawal_barriers.clear()
         self.w.done_stage = Mock()
         self.w.fact_fast = Mock()
         m = self.memo(reply_stamp="2026-11-22T01:00:00Z", reply_text="Fixture reply.",
@@ -111,13 +113,15 @@ class PublicationRaces(unittest.TestCase):
                         self.assertEqual(errors, [])
                     else:
                         self.assertEqual([e.code for e in errors], ["voice_round_changed"])
-                    self.assertEqual(m, before)
+                    self.assertEqual({k: v for k, v in m.items() if k not in ("audio_withdrawals", "withdrawn_audio")}, before)
                     self.w.fact_fast.assert_not_called()
                     self.w.done_stage.assert_not_called()
                     uploads = [a for a in calls if a[0] == "cp"]
                     removes = [a for a in calls if a[0] == "rm"]
                     self.assertEqual(len(uploads), int(boundary != "after_render"))
-                    self.assertEqual(len(removes), len(uploads))
+                    self.assertEqual(removes, [])
+                    if uploads:
+                        self.assertTrue(m.get("audio_withdrawals"))
                     self.assertFalse(any("new-owner-object" in a[-1] for a in removes))
 
     def chunk_job(self, m):
@@ -168,13 +172,14 @@ class PublicationRaces(unittest.TestCase):
                         errors = self.interleave(run, entered, release, change)
                     self.assertEqual([getattr(e, "code", None) for e in errors],
                                      [] if kind == "cancel" else ["voice_round_changed"])
-                    self.assertEqual(m, before)
+                    self.assertEqual({k: v for k, v in m.items() if k not in ("audio_withdrawals", "withdrawn_audio")}, before)
                     self.w.fact_fast.assert_not_called()
-                    self.assertNotIn("audio_withdrawals", m, "stale cleanup must finish its confirmed absence barrier")
                     uploads = [a for a in calls if a[0] == "cp"]
                     removes = [a for a in calls if a[0] == "rm"]
                     self.assertEqual(len(uploads), int(boundary != "before_upload"))
-                    self.assertEqual(len(removes), len(uploads))
+                    self.assertEqual(removes, [])
+                    if uploads:
+                        self.assertIn(job["ckey"], m["audio_withdrawals"])
 
     def test_partial_identity_conflict_refuses_synth_but_real_reset_reselects(self):
         for kind in ("responder", "command"):
@@ -271,7 +276,8 @@ class PublicationRaces(unittest.TestCase):
             with self.w._audio_attempt(m, owner) as pending:
                 pending.extend([announced, unannounced])
                 self.mutate(m, "responder")
-        self.assertEqual(sorted(k for a, k in store.ops if a == "rm"), [iw.mc_.s3_url(unannounced)])
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(set(m["withdrawn_audio"]), {unannounced})
         self.assertEqual(m["voiced_keys"], {"1": announced})
         self.assertEqual(m["voiced_n"], 1)
 
@@ -323,9 +329,10 @@ class PublicationRaces(unittest.TestCase):
                     errors = self.interleave(run, entered, release, lambda: self.mutate(m, "cancel"))
                 self.assertEqual(errors, [])
                 removed = [k for a, k in store.ops if a == "rm"]
-                self.assertEqual(removed, [iw.mc_.s3_url(announced)])
+                self.assertEqual(removed, [])
+                self.assertIn(announced, m["withdrawn_audio"])
                 self.assertEqual([a for a, _ in store.ops if a == "cp"], [])  # nothing new went up
-                self.assertEqual(store.live, {iw.mc_.s3_url(newer)})
+                self.assertEqual(store.live, {iw.mc_.s3_url(newer), iw.mc_.s3_url(announced)})
                 # the cancelled round's cursor is gone; the newer round's entry and its object are untouched
                 self.assertEqual(m["voiced_keys"], {"9": newer})
                 self.assertEqual(m["voiced_n"], 1)
@@ -350,7 +357,8 @@ class PublicationRaces(unittest.TestCase):
                 m, ["First chunk.", "Second chunk."], iw.mc_.parse_iso(m["reply_stamp"]), Path(tmp), time.time()),
                 entered, release, lambda: self.mutate(m, "cancel"))
         self.assertEqual(errors, [])
-        self.assertEqual(store.live, set())
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         for field in ("voiced_keys", "voiced_n", "voiced_first_s", "voiced_first_ts", "voiced_last_s"):
             self.assertNotIn(field, m)
         self.assertFalse(any(store.held))
@@ -384,10 +392,10 @@ class PublicationRaces(unittest.TestCase):
                 self.cancel_idle(m)
                 self.assertTrue(self.w._withdrawn_audio, "in-flight cancel must persist withdrawal immediately")
             self.w._drain_withdrawn_audio()
-        self.assertEqual(self.rm_counts(store), {iw.mc_.s3_url(k): 1 for k in announced})
-        self.assertEqual(store.live, set())
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in announced})
         self.assertNotIn("voiced_keys", m)
-        self.assertEqual(self.w._withdrawn_audio, {})
+        self.assertEqual(self.w._withdrawn_audio[m["key"]], announced)
         self.assertFalse(any(store.held))
 
     def test_idle_cancel_between_attempts_withdraws_announced_chunk(self):
@@ -403,10 +411,10 @@ class PublicationRaces(unittest.TestCase):
         self.assertEqual(self.w._withdrawn_audio, {m["key"]: {announced}})
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             self.w._drain_withdrawn_audio()
-        self.assertEqual([k for a, k in store.ops if a == "rm"], [iw.mc_.s3_url(announced)])
-        self.assertEqual(store.live, {iw.mc_.s3_url(newer)})
+        self.assertEqual([k for a, k in store.ops if a == "rm"], [])
+        self.assertEqual(store.live, {iw.mc_.s3_url(newer), iw.mc_.s3_url(announced)})
         self.assertFalse(any(store.held), "removal must run outside the memo mutex")
-        self.assertEqual(self.w._withdrawn_audio, {})
+        self.assertEqual(self.w._withdrawn_audio, {m["key"]: {announced}})
         # an attempt that starts after the cancel finds nothing of the cancelled round left to delete
         before = list(store.ops)
         with patch.object(iw.mc_, "mc", side_effect=store.transport), self.w._audio_attempt(m, {"chunk_prefix": prefix}):
@@ -430,10 +438,10 @@ class PublicationRaces(unittest.TestCase):
         self.assertEqual(store.ops, [])
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             self.w._drain_withdrawn_audio()
-        self.assertEqual(store.live, set())
-        self.assertEqual(len([1 for a, _ in store.ops if a == "rm"]), 2)
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertFalse(any(store.held))
-        self.assertEqual(self.w._withdrawn_audio, {})
+        self.assertTrue(self.w._withdrawn_audio)
 
     def test_idle_cancel_leaves_newer_round_and_other_memos_untouched(self):
         m, store, run, announced, newer = self.retry_cancel_fixture(via_step_speak=False)
@@ -447,8 +455,9 @@ class PublicationRaces(unittest.TestCase):
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             self.w._drain_withdrawn_audio()
         self.assertEqual(m["voiced_keys"], {"9": newer, "7": later, "8": other})
-        self.assertEqual([k for a, k in store.ops if a == "rm"], [iw.mc_.s3_url(announced)])
-        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in (newer, later, other)})
+        self.assertEqual([k for a, k in store.ops if a == "rm"], [])
+        self.assertIn(announced, m["withdrawn_audio"])
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in (announced, newer, later, other)})
 
     def test_cancel_during_attempt_whose_pending_holds_announced_keys_deletes_each_once(self):
         m = self.ready()
@@ -483,11 +492,10 @@ class PublicationRaces(unittest.TestCase):
             self.assertEqual(errors, [])
             self.w._drain_withdrawn_audio()
         counts = self.rm_counts(store)
-        self.assertTrue(counts)
-        self.assertTrue(all(n == 1 for n in counts.values()), f"double delete: {counts}")
-        self.assertEqual(store.live, set())
+        self.assertEqual(counts, {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertFalse(any(store.held))
-        self.assertEqual(self.w._withdrawn_audio, {})
+        self.assertTrue(self.w._withdrawn_audio)
         self.assertEqual(self.w._audio_attempts, {})
         for field in ("voiced_keys", "voiced_n", "voiced_first_s", "voiced_first_ts", "voiced_last_s"):
             self.assertNotIn(field, m)
@@ -512,9 +520,8 @@ class PublicationRaces(unittest.TestCase):
             thread.join(6)
             self.assertFalse(thread.is_alive())
         counts = self.rm_counts(store)
-        self.assertTrue(counts)
-        self.assertTrue(all(n == 1 for n in counts.values()), f"double delete: {counts}")
-        self.assertEqual(store.live, set())
+        self.assertEqual(counts, {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertNotIn("voiced_keys", m)
 
     def test_retry_after_idle_cancel_waits_for_the_drain_so_it_cannot_lose_a_reannounced_key(self):
@@ -533,45 +540,17 @@ class PublicationRaces(unittest.TestCase):
         self.assertEqual(m["status"], iw.CANCELLED)
         self.assertEqual(self.w._withdrawn_audio, {m["key"]: old})
         self.assertTrue(self.w._audio_draining(m))
-        with self.w.mu:   # a direct retry is refused while the keys are queued
+        # Retention cannot race a physical removal. Retry may proceed, but does
+        # not acknowledge the old key-only obligation or prove revocation.
+        with self.w.mu:
             self.w._control_retry(m, m["memo_id"])
-        self.assertEqual(m["status"], iw.CANCELLED)
-        control = Path(tempfile.mkdtemp(dir=self.root)) / "control"
-        control.mkdir()
-        retry_file = control / f"retry-{m['memo_id']}"
-        retry_file.write_text("")
-        seen = {}
-        real_discard = self.w._discard_audio
-        def discard(keys):
-            # the rm is running, outside mu: the memo is still busy and a same-tick retry is still deferred
-            with self.w.mu:
-                seen["busy"] = self.w._audio_draining(m)
-                self.w.process_control()
-                seen["file_kept"] = retry_file.exists()
-                seen["status"] = m["status"]
-            return real_discard(keys)
-        with patch.object(iw, "STATE_DIR", control.parent):
-            with self.w.mu:
-                self.w.process_control()
-            self.assertTrue(retry_file.exists(), "retry deferred, not lost")
-            self.assertEqual(m["status"], iw.CANCELLED)
-            with patch.object(self.w, "_discard_audio", side_effect=discard), patch.object(iw.mc_, "mc", side_effect=store.transport):
-                self.w._drain_withdrawn_audio()
-            self.assertEqual(seen, {"busy": True, "file_kept": True, "status": iw.CANCELLED})
-            self.assertEqual(self.w._withdrawn_audio, {})
-            self.assertFalse(self.w._audio_draining(m))
-            self.assertEqual(store.live, set())
-            with self.w.mu:   # next tick: the drain is done, the retry runs
-                self.w.process_control()
-        self.assertFalse(retry_file.exists())
         self.assertEqual(m["status"], "active")
-        self.assertEqual(m["reply_stamp"], "2026-11-22T01:00:00Z", "retry keeps reply_stamp")
-        # the retried worker re-announces the same deterministic keys; nothing is left to delete them under it
         self.announce_all(m, store)
-        self.assertEqual({k for k in store.live}, {iw.mc_.s3_url(k) for k in old})
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             self.w._drain_withdrawn_audio()
-        self.assertEqual({k for k in store.live}, {iw.mc_.s3_url(k) for k in old})
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(self.w._withdrawn_audio[m["key"]], old)
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in old})
 
     # ---- HOLOC-54 guarantees: never delete while advertised; each object removed once per round; queue survives restarts ----
 
@@ -619,14 +598,14 @@ class PublicationRaces(unittest.TestCase):
             self.w._drain_withdrawn_audio()
         self.assertEqual(errors, [])
         counts = self.rm_counts(store)
-        self.assertEqual({k: counts.get(iw.mc_.s3_url(k)) for k in announced}, {k: 1 for k in announced})
-        self.assertTrue(all(n == 1 for n in counts.values()), f"double removal: {counts}")
+        self.assertEqual(counts, {})
+        self.assertTrue(announced <= set(m["withdrawn_audio"]))
         self.assertEqual(store.violations, [], "an object was removed while a cursor advertised it")
-        self.assertEqual(store.live, set())
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertFalse(any(store.held))
         self.assertNotIn("voiced_keys", m)
-        self.assertNotIn("withdrawn_audio", m)
-        self.assertEqual((self.w._withdrawn_audio, self.w._audio_attempts, self.w._audio_claimed), ({}, {}, {}))
+        self.assertTrue(self.w._withdrawn_audio)
+        self.assertEqual((self.w._audio_attempts, self.w._audio_claimed), ({}, {}))
 
     def test_nested_attempt_leaves_an_advertised_key_to_the_withdrawing_owner_and_siblings_remove_unannounced_once(self):
         m = self.ready()
@@ -648,10 +627,10 @@ class PublicationRaces(unittest.TestCase):
                 self.assertNotIn("voiced_keys", m, "cancel clears/persists cursors immediately, not at attempt exit")
             self.w._drain_withdrawn_audio()
         counts = self.rm_counts(store)
-        self.assertEqual(counts[iw.mc_.s3_url(unannounced)], 1)
-        self.assertTrue(all(n == 1 for n in counts.values()), counts)
+        self.assertEqual(counts, {})
+        self.assertIn(unannounced, m["withdrawn_audio"])
         self.assertEqual(store.violations, [])
-        self.assertEqual(store.live, set())
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
 
     def test_cancel_during_chunk_upload_removes_the_unannounced_chunk_once_across_sibling_attempts(self):
         """Probe H3: chunk two is uploaded but not yet announced when the cancel lands; the publisher attempt and the round's
@@ -671,10 +650,10 @@ class PublicationRaces(unittest.TestCase):
             self.w._drain_withdrawn_audio()
         self.assertEqual(errors, [])
         counts = self.rm_counts(store)
-        self.assertEqual(sorted(k.rsplit("-", 1)[-1] for k in counts), ["c01of02.opus", "c02of02.opus"])
-        self.assertTrue(all(n == 1 for n in counts.values()), f"double removal: {counts}")
+        self.assertEqual(counts, {})
+        self.assertEqual({k.rsplit("-", 1)[-1] for k in m["withdrawn_audio"]}, {"c01of02.opus", "c02of02.opus"})
         self.assertEqual(store.violations, [])
-        self.assertEqual(store.live, set())
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertNotIn("voiced_keys", m)
 
     def test_h4_seeded_stress_cancel_racing_attempt_start_upload_and_drain_never_double_removes(self):
@@ -716,12 +695,12 @@ class PublicationRaces(unittest.TestCase):
                 self.assertFalse(any(t.is_alive() for t in threads), f"it={it}")
                 self.w._drain_withdrawn_audio()
             counts = self.rm_counts(store)
-            self.assertEqual({k: n for k, n in counts.items() if n > 1}, {}, f"it={it} double removal")
+            self.assertEqual(counts, {}, f"it={it} removal")
             self.assertEqual(store.violations, [], f"it={it} removed while advertised")
-            self.assertEqual({k for k in store.live if prefix in k}, set(), f"it={it} orphan objects of the cancelled round")
+            self.assertTrue({k for k in store.live if prefix in k} <=
+                            {iw.mc_.s3_url(k) for k in m.get("withdrawn_audio", [])}, f"it={it} untracked object")
             self.assertFalse([k for k in (m.get("voiced_keys") or {}).values() if k.startswith(prefix)], f"it={it} cursor left")
-            self.assertNotIn("withdrawn_audio", m, f"it={it}")
-            self.assertEqual((self.w._audio_attempts, self.w._withdrawn_audio, self.w._audio_claimed), ({}, {}, {}), f"it={it}")
+            self.assertEqual((self.w._audio_attempts, self.w._audio_claimed), ({}, {}), f"it={it}")
             self.assertFalse(any(store.held), f"it={it} object I/O under mu")
 
     def control_dir(self):
@@ -784,20 +763,19 @@ class PublicationRaces(unittest.TestCase):
         cdir = self.control_dir()
         t0 = time.time_ns()
         retry = self.drop_control(cdir, "retry", m["memo_id"], t0)
+        self.w.running = set()
         with patch.object(iw, "STATE_DIR", cdir.parent):
             with self.w.mu:
                 self.w.process_control()
-            self.assertTrue(retry.exists(), "a retry behind the drain is deferred")
+            self.assertFalse(retry.exists())
+            self.assertEqual(m["status"], "active")
             cancel = self.drop_control(cdir, "cancel", m["memo_id"], t0 + 1000)
             with self.w.mu:
                 self.w.process_control()
-            self.assertFalse(cancel.exists(), "the cancel was taken at once")
-            self.assertFalse(retry.exists(), "the retry the cancel overtook is dropped")
-            self.assertIn("control_superseded", [e for e, _ in self.control_events()])
+            self.assertFalse(cancel.exists())
             with patch.object(iw.mc_, "mc", side_effect=store.transport):
                 self.w._drain_withdrawn_audio()
-            with self.w.mu:
-                self.w.process_control()
+            self.assertEqual(self.rm_counts(store), {})
         self.assertEqual(m["status"], iw.CANCELLED, "the operator's last word was cancel")
 
     def test_idle_cancel_persists_the_withdrawn_queue_with_the_cursor_clear_and_a_restart_drains_it(self):
@@ -824,10 +802,10 @@ class PublicationRaces(unittest.TestCase):
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             self.w._drain_withdrawn_audio()
             self.w._drain_withdrawn_audio()
-        self.assertEqual(self.rm_counts(store), {iw.mc_.s3_url(k): 1 for k in old})
-        self.assertEqual(store.live, set())
-        self.assertNotIn("withdrawn_audio", revived)
-        self.assertEqual(self.w._withdrawn_audio, {})
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in old})
+        self.assertEqual(set(revived["withdrawn_audio"]), old)
+        self.assertEqual(self.w._withdrawn_audio, {revived["key"]: old})
 
     def test_attempt_withdrawal_is_persisted_until_its_objects_are_removed(self):
         m = self.ready()
@@ -844,9 +822,9 @@ class PublicationRaces(unittest.TestCase):
             errors = self.interleave(lambda: self.w._voice_chunks(m, ["First chunk.", "Second chunk."], stamp, Path(tmp), time.time()),
                                      entered, release, lambda: self.w.cancel_memo(m))
         self.assertEqual(errors, [])
-        self.assertTrue(seen and all(len(s_) == 1 for s_ in seen), f"queue at rm time: {seen}")
-        self.assertNotIn("withdrawn_audio", m, "forgotten once the rm has finished")
-        self.assertEqual(store.live, set())
+        self.assertEqual(seen, [])
+        self.assertTrue(m["withdrawn_audio"])
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
 
     def test_shutdown_drains_the_withdrawn_queue_once(self):
         m = self.ready()
@@ -860,10 +838,10 @@ class PublicationRaces(unittest.TestCase):
         store.ops.clear(), store.held.clear()
         with patch.object(iw.mc_, "mc", side_effect=store.transport):
             iw.Watcher.shutdown(self.w, False)
-        self.assertEqual(self.rm_counts(store), {iw.mc_.s3_url(k): 1 for k in old})
+        self.assertEqual(self.rm_counts(store), {})
         self.assertFalse(any(store.held))
-        self.assertEqual(self.w._withdrawn_audio, {})
-        self.assertNotIn("withdrawn_audio", m)
+        self.assertEqual(self.w._withdrawn_audio, {m["key"]: old})
+        self.assertEqual(set(m["withdrawn_audio"]), old)
 
     def test_drain_with_nothing_queued_takes_no_lock(self):
         self.w._drain_mu = Mock()
@@ -905,7 +883,8 @@ class PublicationRaces(unittest.TestCase):
         self.w.fact_fast.assert_not_called()
         self.assertNotIn("voiced_keys", m)
         self.assertNotIn("voiced_n", m)
-        self.assertTrue(any(a[0] == "rm" for a in calls))
+        self.assertFalse(any(a[0] == "rm" for a in calls))
+        self.assertTrue(m["withdrawn_audio"])
 
     def test_successful_commit_has_one_owner_for_fact_and_cursors(self):
         for chunk in (False, True):
@@ -984,14 +963,15 @@ class PublicationRaces(unittest.TestCase):
                              patch.object(iw, "on_call", return_value=False), patch.object(Path, "stat", stat):
                             errors = self.interleave(run, entered, release, change)
                         self.assertEqual(errors, [])
-                        self.assertEqual(m, before)
+                        self.assertEqual({k: v for k, v in m.items() if k not in ("audio_withdrawals", "withdrawn_audio")}, before)
                         self.w.fact.assert_not_called()
                         self.w.fact_fast.assert_not_called()
-                        self.assertNotIn("audio_withdrawals", m, "stale cleanup must complete its absence barrier")
                         uploads = [a for a in calls if a[0] == "cp"]
                         removes = [a for a in calls if a[0] == "rm"]
                         self.assertEqual(len(uploads), int(boundary != "after_render"))
-                        self.assertEqual(len(removes), len(uploads))
+                        self.assertEqual(removes, [])
+                        if uploads:
+                            self.assertTrue(m.get("audio_withdrawals"))
 
 
 if __name__ == "__main__":

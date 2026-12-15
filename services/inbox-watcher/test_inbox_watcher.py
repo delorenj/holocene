@@ -2277,17 +2277,19 @@ class DecisionReviewFixes(MemoHarness, unittest.TestCase):
             return r
         n_rm = len(mc_rms())
         with unittest.mock.patch.object(mc_, "mc", side_effect=spy), unittest.mock.patch.object(iw, "REPLY_CHUNKS", False):
-            self.tick_until(lambda: m["status"] == "cancelled" and key not in self.w.running and len(mc_rms()) > n_rm)
+            self.tick_until(lambda: m["status"] == "cancelled" and key not in self.w.running)
             self.ticks(6)
         self.assertTrue(fired)
         self.assertEqual(self.of_type("replied", key), [])
-        gone = mc_rms()[n_rm:]
-        self.assertEqual(len(gone), 3, gone)  # the car's copy, the phone's audio and its text
-        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
-                          and p.suffix in {".ogg", ".opus", ".txt"}], [])
+        self.assertEqual(mc_rms()[n_rm:], [])
+        self.assertTrue(m["audio_withdrawals"])
+        retained = [p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
+                    and p.suffix in {".ogg", ".opus", ".txt"}]
+        self.assertTrue(retained)
+        self.w.status_writer.drain()
         published = (BUCKET_DIR / mc_.status_key_for(key)).read_text()
-        for removed in gone:
-            self.assertNotIn(removed.split("/", 2)[-1], published)
+        for retained_key in m["audio_withdrawals"]:
+            self.assertNotIn(retained_key.split("/", 2)[-1], published)
         for k in ("earshot_key", "earshot_text_key", "earshot_attempted"):
             self.assertNotIn(k, m, k)
 
@@ -3560,17 +3562,19 @@ class ChunkedSpeech(MemoHarness, unittest.TestCase):
             return r
         n_rm = len(mc_rms())
         with unittest.mock.patch.object(mc_, "mc", side_effect=spy):
-            self.tick_until(lambda: m["status"] == "cancelled" and key not in self.w.running and len(mc_rms()) > n_rm)
+            self.tick_until(lambda: m["status"] == "cancelled" and key not in self.w.running)
             self.ticks(4)
         self.assertTrue(fired)
         self.assertEqual(self.of_type("replied", key), [])
-        gone = mc_rms()[n_rm:]
-        self.assertTrue(gone and all(g.endswith(".opus") for g in gone), gone)
-        self.assertEqual([p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
-                          and p.suffix in {".ogg", ".opus", ".txt"}], [])
+        self.assertEqual(mc_rms()[n_rm:], [])
+        retained = [p for p in BUCKET_DIR.rglob("*") if m["memo_id"] in p.name
+                    and p.suffix in {".ogg", ".opus", ".txt"}]
+        self.assertTrue(retained)
+        self.assertTrue(m["audio_withdrawals"])
+        self.w.status_writer.drain()
         published = (BUCKET_DIR / mc_.status_key_for(key)).read_text()
-        for removed in gone:
-            self.assertNotIn(removed.split("/", 2)[-1], published)
+        for retained_key in m["audio_withdrawals"]:
+            self.assertNotIn(retained_key.split("/", 2)[-1], published)
         self.assertNotIn("earshot_key", m)  # the phone never got anything
 
 

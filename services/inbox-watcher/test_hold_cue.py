@@ -246,9 +246,9 @@ class DeskWait(HoldHarness, unittest.TestCase):
         self.w._hold_run(m, 77, "One sec.", "hold_cue", lambda mm: next(answers), since=time.time(), cid=None)
         d = [kw for ev, kw in self.logs if ev == "hold_cue_dropped" and kw.get("stage") == "uploaded"]
         self.assertEqual(len(d), 1)
-        # cc3761f moved retraction to the shared audio-attempt cleanup.
-        self.assertIn(d[0]["progress_key"], [kw.get("object") for ev, kw in self.logs if ev == "stale_audio_retracted"])
-        self.assertFalse((BUCKET_DIR / d[0]["progress_key"]).exists())
+        # Ambiguous cue upload is retained with an obligation, never physically removed.
+        self.assertIn(d[0]["progress_key"], m["audio_withdrawals"])
+        self.assertTrue((BUCKET_DIR / d[0]["progress_key"]).exists())
         self.assertEqual(self.holds(key), [])
         self.assertNotEqual(m.get("narr_count"), 77)
 
@@ -321,9 +321,9 @@ class OperatorOnCall(HoldHarness, unittest.TestCase):
             self.w._hold_run(m, 77, "One sec.", "hold_cue", lambda mm: None, since=time.time(), cid=None)
         d = [kw for ev, kw in self.logs if ev == "hold_cue_dropped"]
         self.assertEqual([(x["reason"], x["stage"]) for x in d], [("operator_on_call", "uploaded")])
-        # cc3761f moved retraction to the shared audio-attempt cleanup.
-        self.assertIn(d[0]["progress_key"], [kw.get("object") for ev, kw in self.logs if ev == "stale_audio_retracted"])
-        self.assertFalse((BUCKET_DIR / d[0]["progress_key"]).exists())
+        # Ambiguous cue upload is retained with an obligation, never physically removed.
+        self.assertIn(d[0]["progress_key"], m["audio_withdrawals"])
+        self.assertTrue((BUCKET_DIR / d[0]["progress_key"]).exists())
         with unittest.mock.patch.object(iw, "call_state", return_value={"on_call": True}):
             with self.w.mu:
                 self.w.narrating.add(m["key"])
