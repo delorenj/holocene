@@ -1,4 +1,25 @@
-# HOLOC-109 resume worker — BLOCKED; not a delivery candidate
+# HOLOC-109 containment worker — PARTIAL / NOT REVIEW-READY
+
+## 2026-12-15 continuation: containment attempt, still blocked
+
+Parent's independent review correctly identified that missing consumer enrollment does **not** prevent safe source containment. In the same worktree and branch this worker attempted a scoped source correction. This checkpoint is **unfinished and must not be merged, deployed or restarted**: full watcher suite is not green and critical publication-race coverage is incomplete. It is not the independent-review candidate requested for landing.
+
+Owned changes since `6a5111ff71c24ea57cd122ff5037408af0a127d6`: `services/inbox-watcher/inbox_watcher.py`, `services/inbox-watcher/test_durable_withdrawal.py`, `services/inbox-watcher/test_assigned_voices.py`, and this report. Worktree is `.worktrees/holoc-109-withdrawal-resume-20261215`, branch `holoc-109-withdrawal-resume-20261215` based on `174153439a0f73062514920efd6e8afefbe521fe`. The commit containing this section is the checkpoint SHA; inspect `git log -1` and the remote branch for it.
+
+The attempted code makes `_drain_withdrawn_audio` no-I/O/no-ack and `_discard_audio` always return false; existing memo-owned attempt cleanup retains intents, unknown-owner cleanup stores an orphan fence, startup rehydrates list and map intents, retry/revive/new audio attempts are refused for pending memos, and the status scrub set is replaced rather than permanently accumulated. It does not establish successful withdrawal or inhibit previously advertised playback. **Important unresolved safety boundary:** the phone retry does not enroll in `_audio_attempt`; it can already be past its initial pending check while a concurrent withdrawal is queued and may later publish or re-advertise. Cross-memo/same-key publication serialization and cancellation racing in-flight uploads have not been proven. Corrupt state handling and no-owner persistence require adversarial inspection. No proof supports claiming complete containment or no bypass. Do not land until these boundaries are repaired and reviewed.
+
+Checks in this continuation:
+- `/usr/bin/python3 -B -m unittest -v test_durable_withdrawal`: exit 0, 9 tests, 0.032s, private fake transports. It tests no-removal after two status uploads, cancel (idle/in-flight), attempt cleanup, legacy/restart/shutdown retention, repeated drain, same-memo retry refusal and direct no-removal. It does not prove cross-memo publication races or the real consumers.
+- Baseline `60d25ce` public `step_mirror` mutex regression previously failed behaviorally; the no-delete change cannot run that same blocked-rm test to green, since no rm is reached. No equivalence is claimed.
+- First full watcher suite `heavy /usr/bin/python3 -B -m unittest discover -s services/inbox-watcher -p 'test_*.py'` was terminated after fixture errors and test failures; it did not complete. After the fixture repair, the second full run completed with exit 1: 717 tests in 475.903s, **73 failures and 1 error**. The old `test_voice_publication` suite has many removal-expecting assertions that must be individually rewritten to retain objects and durable intents, preserving all race tests. A fail-fast run returned exit 1 at `test_attempt_withdrawal_is_persisted_until_its_objects_are_removed`: expected rm, none occurred. A full focused run was terminated after numerous F results rather than waiting through repeated five-second interleave timeouts. No tests were skipped to disguise failures.
+- `heavy pnpm install --offline --frozen-lockfile --ignore-scripts`: exit 0. `heavy pnpm --filter @holocene/org-model --filter @holocene/bloodbank-client build`: exit 0. After dependencies, API and web typechecks each exit 0; before installation each exited 2 due missing node_modules. `git diff --check`: exit 0. Builds installed ignored dependencies/generated output in isolated worktree only.
+- First CodeGraph exploration in this worktree warned its index belongs to the parent checkout; directly read candidate code thereafter. `/usr/bin/python3` supports `os.memfd_create`.
+
+Next executable steps: run or finish the watcher suite and capture exact terminal status; repair `test_voice_publication.py` assertions without dropping tests, isolate test fixtures between subtests, and test a blocked in-flight phone retry plus concurrent retract/attempt and same-key publication across memos. Make all transport entrypoints serialize or fail closed against durable obligations; do not claim no stale ack without exact-generation consumer receipts. Prove no `mc rm` on all real cleanup entrypoints, including shutdown/legacy/orphans; rerun full watcher suite and typechecks, then independent exact-SHA review. Original HOLOC-109 remains In Progress and AC2/full withdrawal unmet. No board writes, live storage, client sends, service changes, releases, or main merge occurred.
+
+---
+
+# Previous resume investigation — BLOCKED; not a delivery candidate
 
 ## Immediate finding: rejected source merged into remote main
 

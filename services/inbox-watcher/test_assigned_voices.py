@@ -41,7 +41,7 @@ class AssignedVoices(unittest.TestCase):
         self.w = object.__new__(iw.Watcher)
         self.w.mu = threading.RLock()
         self.w.desk = self.desk
-        self.w.s = SimpleNamespace(memos={}, save=Mock())
+        self.w.s = SimpleNamespace(memos={}, data={}, save=Mock())
         self.w.phrases = iw.PhraseBank(self.root / "phrases")
         self.w.phrases.enabled = True
         self.w.hold_long = set()

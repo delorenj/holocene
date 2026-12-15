@@ -812,9 +812,14 @@ class StatusWriter:
         return None if isinstance(value, str) and value in forbidden else value
 
     def forbid(self, key: str, objects) -> None:
-        """Fence subsequent stale snapshots too, not just the currently pending document."""
+        """Fence only currently pending keys; a resolved generation must not poison later reuse."""
         with self._cv:
-            self._forbidden.setdefault(key, set()).update(objects)
+            self._forbidden[key] = set(objects)
+            pending = self._pending.get(key)
+            if pending:
+                version, body = pending
+                doc = self._scrub(json.loads(body), self._forbidden[key])
+                self._pending[key] = (version, json.dumps(doc, separators=(",", ":"), default=str).encode())
 
     def confirmed(self, receipts: dict[str, int]) -> bool:
         with self._cv:
@@ -995,9 +1000,7 @@ class Watcher:
         # 45 s (or 20 min) transcription no longer stops discovery, polling and the heartbeat.
         self.mu = threading.RLock()
         self.running: set[str] = set()
-        # memo key -> announced chunk objects an IDLE cancel withdrew. A key stays here until its rm has finished
-        # (_drain_withdrawn_audio); a memo with keys here is draining (_audio_draining): retry/late-rescue wait. Mirrored in the
-        # memo's state.json field `withdrawn_audio` and reloaded at start-up (_load_withdrawn_audio).
+        # Pending intents are durable; neither status writes nor absent objects are consumer receipts.
         self._withdrawn_audio: dict[str, set[str]] = {}
         self._withdrawal_barriers: dict[str, dict[str, int]] = {}
         self._audio_attempts: dict[str, int] = {}       # memo key -> _audio_attempt()s in flight: they own a cancel's withdrawal
@@ -1041,8 +1044,8 @@ class Watcher:
         """Recover intents, including the old list-only format. Never trust an earlier process's publication receipt."""
         with self.mu:
             for m in self.s.memos.values():
-                keys = m.get("withdrawn_audio")
-                if isinstance(keys, list) and keys:
+                keys = set(m.get("withdrawn_audio") or []) | set((m.get("audio_withdrawals") or {}).keys())
+                if keys:
                     self._queue_audio_withdrawal(m, keys)
 
     def choose_lane(self) -> tuple[str, str | None]:
@@ -1305,6 +1308,9 @@ class Watcher:
             m.pop(k, None)
 
     def revive(self, m: dict, stage: str, why: str) -> None:
+        if self._audio_draining(m) or self.s.data.get("orphan_audio_withdrawals"):
+            log("retry_refused", "warn", memo_id=m.get("memo_id"), reason="audio withdrawal awaits consumer proof")
+            return
         failed = m.get("failed_stage")
         if stage == "speak":
             m.pop("reply_up", None)  # a retry renders the voice again
@@ -1381,14 +1387,13 @@ class Watcher:
         for _, name, f in sorted(files):
             verb, _, mid = name.partition("-")
             m = next((x for x in self.s.memos.values() if x["memo_id"] == mid), None)
-            if m is not None and verb == "retry" and (mid in deferred or self._audio_draining(m)):
-                # A cancel's withdrawn chunk objects are still being removed: a retry now could re-announce the same
-                # deterministic key under the rm. The file stays; it (and any later retry for this memo) is taken on the
-                # next tick, once the drain has finished. Only retries wait: a cancel is never held.
-                if mid not in deferred:
-                    log("control_deferred", "info", memo_id=mid, key=m["key"], verb=verb,
-                        reason="withdrawn audio is still being removed")
-                deferred.setdefault(mid, []).append(f)
+            if m is not None and verb == "retry" and self._audio_draining(m):
+                # Refuse once instead of leaving a control file that logs on every tick forever.
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+                self._control_retry(m, mid)
                 continue
             if m is not None and verb == "cancel" and mid in deferred:
                 # the operator's last word is cancel: the retry it overtook is dropped, not run after the drain
@@ -1410,8 +1415,8 @@ class Watcher:
     def _control_retry(self, m: dict | None, mid: str) -> None:
         if m is None:
             log("retry_refused", "warn", memo_id=mid, reason="unknown memo")
-        elif self._audio_draining(m):
-            log("retry_refused", "warn", memo_id=mid, key=m["key"], reason="withdrawn audio is still being removed")
+        elif self._audio_draining(m) or self.s.data.get("orphan_audio_withdrawals"):
+            log("retry_refused", "warn", memo_id=mid, key=m["key"], reason="audio withdrawal awaits consumer proof")
         elif m["key"] in self.running or m.get("status") == "active":
             log("retry_refused", "warn", memo_id=mid, key=m["key"], reason=f"memo is {m.get('status')} at {m.get('stage')}, not failed")
         elif m.get("status") not in ("failed", "skipped", "cancelled"):
@@ -3113,7 +3118,8 @@ class Watcher:
         """Under mu: only the captured pending generation (or final owner) can publish audio."""
         final = m.get("voice_lock") or {}
         lock = final if choice.get("cue_final") else (m.get("cue_voice_lock") or {})
-        return (m.get("reply_stamp") == choice.get("cue_stamp")
+        return (not self._audio_draining(m) and not self.s.data.get("orphan_audio_withdrawals")
+                and m.get("reply_stamp") == choice.get("cue_stamp")
                 and self._voice_identity(m) == choice.get("cue_identity")
                 and lock.get("lock_id") == choice.get("lock_id")
                 and lock.get("voice") == choice.get("voice")
@@ -3230,6 +3236,8 @@ class Watcher:
         mkey = m.get("key") if m is not None else None
         if mkey is not None:
             with self.mu:
+                if self._audio_draining(m) or self.s.data.get("orphan_audio_withdrawals"):
+                    raise StageError("tts", "withdrawal_pending", "audio withdrawal awaits consumer proof", retryable=False)
                 self._audio_attempts[mkey] = self._audio_attempts.get(mkey, 0) + 1
         try:
             yield pending
@@ -3271,12 +3279,12 @@ class Watcher:
                     self._audio_claimed.pop(mkey, None)
                 if doomed and m is not None:
                     self._queue_audio_withdrawal(m, doomed)
-            if m is None:
-                # Legacy callers without a memo own only never-announced scratch objects.
-                # All production reply/cue callers supply their memo below.
-                self._discard_audio(doomed)
-            else:
-                self._drain_withdrawn_audio()
+                elif doomed:
+                    # No memo identity means no safe per-memo reuse decision. Retain and block publication globally.
+                    orphan = self.s.data.setdefault("orphan_audio_withdrawals", {})
+                    for key in doomed:
+                        orphan.setdefault(key, {"reason": "unknown_owner"})
+                    self.s.save()
 
     def _round_chunk_prefix(self, m: dict) -> str | None:
         """Under mu: the deterministic chunk prefix of the memo's current reply round (None before any round started)."""
@@ -3364,67 +3372,12 @@ class Watcher:
         return keys
 
     def _drain_withdrawn_audio(self) -> None:
-        """Outside mu: confirmed serialized absence at BOTH destinations, then per-key rm and success-only ack.
+        """Containment: never interpret a status upload as a consumer withdrawal receipt.
 
-        An active attempt may still finish an upload, so no object of that memo is removed until it exits. A failed
-        publication or removal keeps the intent and bounded exponential backoff, including across process restarts.
+        Pending work remains in state.json, with no retry loop or object I/O. This does not
+        revoke existing listings, push events, cached audio, or playback.
         """
-        if not self._withdrawn_audio or not self._drain_mu.acquire(blocking=False):
-            return
-        try:
-            with self.mu:
-                batch = {}
-                for mk, keys in self._withdrawn_audio.items():
-                    if self._audio_attempts.get(mk):
-                        continue
-                    m = self.s.memos.get(mk)
-                    if m is None:
-                        continue
-                    due = {key for key in keys if m["audio_withdrawals"][key].get("next_at", 0) <= time.time()}
-                    if due:
-                        if not self._withdrawal_barriers.get(mk):
-                            self._withdrawal_barriers[mk] = self.status(m)
-                        batch[mk] = (m, due, dict(self._withdrawal_barriers[mk]))
-                # Also makes a prior failed intent save fail closed before any external I/O.
-                self.s.save()
-            if not batch:
-                return
-            self.status_writer.drain()
-            for mk, (m, keys, barrier) in batch.items():
-                confirmed = self.status_writer.confirmed(barrier)
-                results = self._discard_audio(keys) if confirmed else {}
-                with self.mu:
-                    before = copy.deepcopy(m["audio_withdrawals"])
-                    for key in keys:
-                        entry = m["audio_withdrawals"][key]
-                        if results.get(key):
-                            del m["audio_withdrawals"][key]
-                            self._withdrawn_audio[mk].discard(key)
-                        else:
-                            entry["attempts"] += 1
-                            entry["next_at"] = time.time() + min(300.0, 2.0 ** min(entry["attempts"], 8))
-                            entry["error"] = "remove_failed" if confirmed else "absence_unconfirmed"
-                    left = m["audio_withdrawals"]
-                    if left:
-                        m["withdrawn_audio"] = sorted(left)
-                    else:
-                        m.pop("audio_withdrawals", None)
-                        m.pop("withdrawn_audio", None)
-                        self._withdrawn_audio.pop(mk, None)
-                        self._withdrawal_barriers.pop(mk, None)
-                    # If this save fails, durable intents remain on disk: restart repeats a harmless exact delete.
-                    try:
-                        self.s.save()
-                    except Exception:
-                        # A failed durable acknowledgement must not unblock retry in the still-running process.
-                        m["audio_withdrawals"] = before
-                        m["withdrawn_audio"] = sorted(before)
-                        self._withdrawn_audio[mk] = set(before)
-                        self._withdrawal_barriers[mk] = barrier
-                        raise
-            WAKE.set()
-        finally:
-            self._drain_mu.release()
+        return
 
     def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True) -> set:
         # Compatibility for attempt ownership: same durable path, same round restriction.
@@ -3438,7 +3391,8 @@ class Watcher:
     def _reply_current(self, m: dict, owner: dict) -> bool:
         """Under mu. A round token can precede selection; a rendered token also binds the lock generation/voice."""
         lock = m.get("voice_lock") or {}
-        return (not self._cancelled(m) and self._voice_identity(m) == owner.get("identity")
+        return (not self._audio_draining(m) and not self.s.data.get("orphan_audio_withdrawals")
+                and not self._cancelled(m) and self._voice_identity(m) == owner.get("identity")
                 and m.get("reply_stamp") == owner.get("stamp") and m.get("agent") == owner.get("tile_agent")
                 and (not owner.get("lock_id") or
                      (lock.get("lock_id") == owner["lock_id"] and lock.get("voice") == owner.get("voice")
@@ -3465,20 +3419,8 @@ class Watcher:
         return audio, engine, rendered
 
     def _discard_audio(self, keys) -> dict[str, bool]:
-        """Exact-object removal outside mu. An authoritative missing-object response is idempotent success."""
-        results = {}
-        for key in set(keys):
-            try:
-                result = mc_.mc("rm", "--quiet", self._audio_url(key), timeout=15)
-                error = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else result.stderr
-                absent = any(message in (error or "").lower() for message in
-                             ("object does not exist", "nosuchkey", "specified key does not exist"))
-                ok = result.returncode == 0 or absent
-            except Exception:  # ambiguous errors are retained, never acknowledged
-                ok = False
-            results[key] = ok
-            log("stale_audio_retracted" if ok else "stale_audio_retract_failed", "info" if ok else "warn", object=key)
-        return results
+        """No physical deletion is authorized without the missing consumer proof."""
+        return {key: False for key in set(keys)}
 
     def _voice_rendered(self, m: dict, choice: dict, publication: dict | None = None) -> None:
         with self.mu:
@@ -4262,6 +4204,8 @@ class Watcher:
         with self.mu:
             if not self.phone_retry_pending(m):
                 return
+            if self._audio_draining(m) or self.s.data.get("orphan_audio_withdrawals"):
+                return self._retry_finish(m, "withdrawal_pending", "audio withdrawal awaits consumer proof")
             r = m["phone_retry"]
             mid, key, agent, rkey = m["memo_id"], m["key"], m["agent"], r["rkey"]
             # The retry's own reply: a follow-up may have started a new reply round on the memo since (new reply_key,
