@@ -217,6 +217,7 @@ os.environ.update({
     "MEMO_GATEWAY_STATE_FILE": str(ROOT / "gateway_state.json"),
     "MEMO_GATEWAY_DRAIN_MARKER": str(ROOT / ".drain_request.json"),
     "MEMO_HERMES_PROFILES": str(HERMES), "MEMO_VOX_URL": f"http://127.0.0.1:{vox.server_port}",
+    "MEMO_VOX_VOICE": "rick",
     "MEMO_CANDYSTORE_URL": "http://127.0.0.1:9", "MEMO_NATS_MONITOR_URL": "http://127.0.0.1:9",
     "MEMO_PAD_CLAIM_URL": "http://127.0.0.1:9/upload/claim",
     # The pipeline tests mirror every reply (no upload proxy to ask: the watcher never mirrors blind, it would wait

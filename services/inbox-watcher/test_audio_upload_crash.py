@@ -8,22 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-# The shared fixture module normally starts a loopback Vox server at import.
-# These process-death tests stub every transport, so never open that socket.
-class _NoSocketServer:
-    server_port = 0
-    def __init__(self, *args, **kwargs):
-        pass
-    def serve_forever(self):
-        pass
-
-if os.environ.get("HOLOC_TEST_NO_NETWORK") == "1":
-    with patch("http.server.HTTPServer", _NoSocketServer):
-        import test_voice_publication as fixtures
-        from test_inbox_watcher import iw
-else:
-    import test_voice_publication as fixtures
-    from test_inbox_watcher import iw
+# The gate provides an OS network namespace. Keep the shared loopback Vox fixture
+# real: replacing HTTPServer during discovery poisoned the module for every later
+# test that imports it. Each crash test below still forbids socket connect locally.
+import test_voice_publication as fixtures
+from test_inbox_watcher import iw
 
 
 class AudioUploadCrash(unittest.TestCase):
