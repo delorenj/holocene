@@ -90,6 +90,10 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
 
     override fun play(u: Utterance) {
+        if ((u.kind == SpeechKind.REPLY || u.kind == SpeechKind.PROGRESS) && !WithdrawalAdmission.allows()) {
+            arbiter.cancel(u.id, "withdrawal_authority_unavailable")
+            return
+        }
         val token = ++step
         runParts(u, token, 0)
     }
@@ -134,15 +138,20 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
             is SpeechPart.Tone -> feedback.tone(p.tone, own, next)
             // A clip is always the last part: the player's phase callback ends the utterance.
             is SpeechPart.Clip -> player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,
-                expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null)
+                expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null,
+                admit = { (u.kind != SpeechKind.REPLY && u.kind != SpeechKind.PROGRESS) || WithdrawalAdmission.allows() })
         }
     }
 
     override fun playChunk(u: Utterance, index: Int, clip: SpeechPart.Clip) {
+        if (!WithdrawalAdmission.allows()) {
+            arbiter.cancel(u.id, "withdrawal_authority_unavailable")
+            return
+        }
         step++
         if (index == 1) { streamStarted = false; streamSeconds = 0.0 }
         // The reply keeps its audio focus from one chunk to the next: the radio stays ducked, no dip between sentences.
-        player.play("${u.id}#$index", clip.bytes, clip.ext, keepFocus = index > 1)
+        player.play("${u.id}#$index", clip.bytes, clip.ext, keepFocus = index > 1, admit = { WithdrawalAdmission.allows() })
     }
 
     override fun streamDone(u: Utterance, reason: String) {
@@ -244,11 +253,13 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
 
     fun reply(id: String, bytes: ByteArray, ext: String) {
+        if (!WithdrawalAdmission.allows()) return
         arbiter.offer(Utterance(id, SpeechKind.REPLY, listOf(SpeechPart.Clip(bytes, ext)), memoId = SpeechArbiter.memoOfReply(id)))
     }
 
     /** Chunk [index] of [total] of the reply [id] (the page sends them in order as they arrive). */
     fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String) {
+        if (!WithdrawalAdmission.allows()) return
         arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, SpeechPart.Clip(bytes, ext))
     }
 
@@ -261,6 +272,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
 
     fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String) {
+        if (!WithdrawalAdmission.allows()) return
         arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(SpeechPart.Clip(bytes, ext)),
             memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS))
     }

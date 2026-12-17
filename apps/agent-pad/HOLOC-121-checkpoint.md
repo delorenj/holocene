@@ -1,0 +1,25 @@
+# HOLOC-121 partial containment checkpoint — not acceptance
+
+This is a **partial candidate, not complete and not safe to land as the requested feature**. The authority transport and generation lifecycle are not implemented. Both web and Auto currently deny all bucket replies and progress/hold narration, including legitimately active audio. This is a deliberate conservative containment experiment, not an acceptable substitute for an allowed path or driving parity. Do not deploy, merge, or count HOLOC-121 complete on this commit.
+
+## Source in this checkpoint
+
+* `src/withdrawal.ts` declares the agreed v1 snapshot shape and a synthetic wire decoder. Its constant false admission is wired into list/push ingestion, progress, reply queue and chunk paths in `main.tsx`. It does **not** fetch snapshots or validate monotonically evolving generation bindings, LIST metadata, byte hashes, clock correctness, or receipts. Its transport interface is not connected.
+* Auto `WithdrawalAdmission.kt` denies unverified replies/progress at `SpeechHost` entry and output boundaries. `ReplyPlayer` accepts an admission callback and rechecks it at asynchronous prepare and focus resume. This does not implement a trusted native authority, dynamic revocation, exact-generation queue invalidation, active halt, or cross-process quiescence.
+* `withdrawal.test.ts`, `tests/withdrawal.browser.mjs`, and `WithdrawalAdmissionTest.kt` exercise only wire parsing and the unavailable-authority denial. They do not prove allowed, withdrawal, stale, racing or restart behavior end to end.
+
+## Contract and dependency
+
+EARS-115's `earshot-withdrawal.v1` requires independently trusted HTTPS authority, route and enrollment epoch, complete revisioned snapshots, immutable generation/request identities, bucket LIST size and LastModified at millisecond precision, independently checked raw-byte size and SHA-256, durable suppression, a quiescent player/work barrier, and idempotent exact receipts only for observed active generations. Earshot rejects `replies`; HOLOC-120's rejected car prototype allows it. HOLOC-120 is not installed and its candidate is rejected; do not treat the prototype as a working authority. No credentials, routing, producer, enrollment, release, live bucket or object deletion were changed.
+
+## Actual checks
+
+* `pnpm --filter './packages/*' build`, then API and web typechecks: exit 0 using frozen offline dependencies in this worktree. Ignored worktree build/typecheck artifacts were generated.
+* Agent Pad TypeScript check: exit 0. `node --test src/withdrawal.test.ts`: 3 passed. Scratch-only Vite build: exit 0. `withdrawal.browser.mjs` against that build and synthetic intercepted traffic: browser and native bridge denial passed; no audio download or native offer observed. It did not test push or allowed playback.
+* Auto offline Gradle `:app:testDebugUnitTest` focused on `WithdrawalAdmissionTest`, `SummaryFocusTest`, `GrantCueQueueTest`: exit 0. This is not a test of Android MediaPlayer preparation or resume.
+* Full Pad `node --test src/*.test.ts`: exit 1, 163 passed / 5 failed. Four callwiring VM fixtures lack injected `withdrawalAdmission`; `heard.test.ts` expects legitimate progress playback which this containment mutes. Do not weaken those assertions; replace blanket denial with a faithful allowed test authority and wire the fixtures.
+* Initial direct Vite command was blocked by lifecycle guard scan cap; Node's Vite API successfully built to profile scratch instead. Initial Gradle focused test compiled before the final containment changes; the later focused run compiled the final candidate.
+
+## Required continuation
+
+Implement an injected trusted snapshot source and durable generation state, strict transition validation, actual metadata/byte verification and race-safe admission; attach individual generation identities to chunk/progress/full queues, bridge and native player. On withdrawal or authority loss, invalidate pending decisions, purge ambiguous cache/queues, quiesce active playback and work before durable exact receipts; preserve newer same-key generations. Exercise real browser and native seams with deterministic transports for allowed, withdrawn, stale, failure, blocked decode/download/prepare, focus-resume and restart. Finish full suites and independent review before any source landing. Physical deletion remains disabled.

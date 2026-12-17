@@ -21,6 +21,7 @@ import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
 import { surfaceFromSearch } from './wingman'
+import { withdrawalAdmission } from './withdrawal'
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
 const FALLBACK_AGENTS: Agent[] = [
@@ -763,6 +764,7 @@ function App() {
   }
   // One progress clip for a memo in flight (from the listing above, or straight from the push channel's narrated event).
   const sayProgress = async (f: Flight, pick: { key: string; seq: number; hold?: true }) => {
+    if (!withdrawalAdmission.allows(pick.key)) return
     if (pick.seq <= f.progressSeq) return
     f.progressSeq = pick.seq
     if (onCallNow()) return // on a call: narration about a moment the driver did not hear is dropped (the number is spent)
@@ -884,6 +886,7 @@ function App() {
   // pad already finished, or one older than lastDone that it does not still owe, is ignored; a stale one is skipped as
   // before; a reply to a memo another device sent is not this pad's (ledger.ts) and is passed over silently. True: news.
   const ingestReply = (key: string, firstRun = false): boolean => {
+    if (!withdrawalAdmission.allows(key)) return false
     const ref: ReplyRef | null = parseReplyKey(key)
     if (!ref) return false
     if (parked.current.has(ref.unit)) {
@@ -944,7 +947,7 @@ function App() {
   // retried by the next poll tick or push; the host holds the reply (and the queue) while it waits for a chunk.
   const feedStream = async () => {
     const st = streaming.current
-    if (!st) return
+    if (!st || !withdrawalAdmission.allows(st.unit)) return
     if (st.busy) { st.again = true; return }
     st.busy = true
     try {
@@ -1000,6 +1003,7 @@ function App() {
     const pick = nextUnit(queue.current, (k) => units.current.get(k), !!nativeChunks(), Date.now())
     if (!pick) return // the next tick or push brings the audio
     const { key, plan } = pick
+    if (!withdrawalAdmission.allows(key)) return
     if (plan === 'give_up') {
       // A chunked reply that never completed (vox failed mid-reply, or a cancel took its chunks back) must not hold
       // the queue; its full file still plays if it lands later.
@@ -1073,6 +1077,7 @@ function App() {
     if (!unlockedRef.current || nativeReply() || onCallNow()) return
     const p = progressQ.current.shift()
     if (!p) return
+    if (!withdrawalAdmission.allows(p.key)) return
     if (flights.current.get(p.memoId)?.finalAt) { pump.current(); return }
     playingKey.current = p.key
     playingProgress.current = true

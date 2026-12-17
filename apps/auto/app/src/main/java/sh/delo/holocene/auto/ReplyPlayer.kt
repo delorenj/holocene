@@ -63,6 +63,7 @@ class ReplyPlayer(context: Context) {
     private var focus: AudioFocusRequest? = null
     private var pausedByFocus = false
     private var stopOnLoss = false
+    private var admission: () -> Boolean = { false }
 
     /** (id, phase = started | ended | error, detail); main thread. Never fired for a reply that [stop] ended. */
     var onPhase: ((String, String, String) -> Unit)? = null
@@ -79,10 +80,12 @@ class ReplyPlayer(context: Context) {
      * holds it), so the radio is not un-ducked and ducked again between two sentences.
      */
     fun play(id: String, bytes: ByteArray, ext: String, keepFocus: Boolean = false, stopOnFocusLoss: Boolean = false,
-             expiresAt: Long? = null) {
+             expiresAt: Long? = null, admit: () -> Boolean = { true }) {
         release(keepFocus = keepFocus)
+        admission = admit
         stopOnLoss = stopOnFocusLoss
         tracker.begin(id)
+        if (!admission()) { fail(id, "withdrawal_authority_unavailable"); return }
         val f = try {
             File.createTempFile("reply-", "." + ReplyFocus.ext(ext), app.cacheDir).also { it.writeBytes(bytes) }
         } catch (e: Exception) {
@@ -110,6 +113,7 @@ class ReplyPlayer(context: Context) {
             p.setDataSource(f.path)
             p.setOnPreparedListener {
                 if (!tracker.owns(id)) return@setOnPreparedListener
+                if (!admission()) { fail(id, "withdrawal_authority_unavailable"); return@setOnPreparedListener }
                 if (!ReplyFocus.fresh(expiresAt, System.currentTimeMillis())) {
                     fail(id, "summary_expired")
                     return@setOnPreparedListener
@@ -131,7 +135,10 @@ class ReplyPlayer(context: Context) {
         Log.i(TAG, "reply focus change=$change")
         when (ReplyFocus.onChange(change, pausedByFocus, stopOnLoss)) {
             ReplyFocus.Act.PAUSE -> { pausedByFocus = true; try { player?.pause() } catch (_: RuntimeException) {} }
-            ReplyFocus.Act.RESUME -> { pausedByFocus = false; try { player?.start() } catch (_: RuntimeException) {} }
+            ReplyFocus.Act.RESUME -> {
+                if (!admission()) { fail(id, "withdrawal_authority_unavailable"); return }
+                pausedByFocus = false; try { player?.start() } catch (_: RuntimeException) {}
+            }
             ReplyFocus.Act.STOP -> finish(id, "error", "focus_lost")
             ReplyFocus.Act.NONE -> {}
         }
