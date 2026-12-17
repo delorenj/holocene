@@ -292,22 +292,38 @@ class AnswerThenBackground(MemoHarness, unittest.TestCase):
             if not release.wait(10):
                 raise AssertionError("test failed to release dispatch")
             return original(memo, cid, ids, ms, prompt_chars)
+        failures = []
+        def drive():
+            try:
+                self.tick_until(entered.is_set)
+            except BaseException as error:
+                failures.append(error)
         with unittest.mock.patch.object(self.w, "_mark_dispatched", side_effect=blocked_mark):
-            self.tick_until(lambda: len(self.cmds(key)) == 2)
-            self.assertTrue(entered.wait(5))
-            # Teardown cannot restore the log until this worker exits; observe
-            # the ordering from the blocked worker, not by sleeping.
-            real_shutdown = self.w.shutdown
-            def release_during_shutdown(wait=True):
-                self.assertTrue(wait)
+            driver = threading.Thread(target=drive, daemon=True)
+            driver.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                # The dispatch owns the watcher mutex; drive may still be inside
+                # tick. Release and join it before closing the worker pools.
+                real_shutdown = self.w.shutdown
+                def release_during_shutdown(wait=True):
+                    self.assertTrue(wait)
+                    release.set()
+                    driver.join(10)
+                    self.assertFalse(driver.is_alive())
+                    if failures:
+                        raise failures[0]
+                    return real_shutdown(wait=wait)
+                with unittest.mock.patch.object(self.w, "shutdown", side_effect=release_during_shutdown):
+                    from test_inbox_watcher import settle_fixture_watcher
+                    settle_fixture_watcher(self.w)
+                self.assertEqual(len(self.cmds(key)), 2)
+                dispatched = self.of_type("dispatched", key)
+                self.assertEqual(len(dispatched), 2)
+                self.assertTrue(self.w.facts.wait_idle(0))
+            finally:
                 release.set()
-                return real_shutdown(wait=wait)
-            with unittest.mock.patch.object(self.w, "shutdown", side_effect=release_during_shutdown):
-                from test_inbox_watcher import settle_fixture_watcher
-                settle_fixture_watcher(self.w)
-            dispatched = self.of_type("dispatched", key)
-            self.assertEqual(len(dispatched), 2)
-            self.assertTrue(self.w.facts.wait_idle(0))
+                driver.join(10)
 
     def test_a_marker_with_nothing_after_it_never_says_done(self):
         key, m = self.to_await("atb-empty-line")
