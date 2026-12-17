@@ -589,6 +589,7 @@ function App() {
   const focusFails = useRef<Record<string, number>>({}) // audio-focus refusals in a row, per reply (pace.ts)
   const failedAt = useRef<Record<string, number>>({}) // a reply's last play failure: one just before a call is the call's
   const playingKey = useRef<string>('') // reply loaded in the audio element ('' while the silent unlock clip plays)
+  const playAttempt = useRef<object | null>(null)
   const beaconsSent = useRef<Set<string>>(new Set())
   const pump = useRef<() => void>(() => {})
   const [speaking, setSpeakingState] = useState<Speaking>(null) // the reply playing: its agent's tile shows it
@@ -674,7 +675,7 @@ function App() {
         try { audioRef.current?.pause() } catch { /* already stopped */ }
         const el = audioRef.current
         if (el && el.src.startsWith('blob:')) { URL.revokeObjectURL(el.src); el.removeAttribute('src') }
-        playingKey.current = ''; playingProgress.current = false; streaming.current = null
+        playingKey.current = ''; playAttempt.current = null; playingProgress.current = false; streaming.current = null
         speak({ t: 'interrupted' })
       }
       for (const key of affectedUnits) {
@@ -693,6 +694,8 @@ function App() {
         host?.setWithdrawalSnapshot?.(wire)
       } catch { /* native independently denies */ }
       pollNow.current()
+      pump.current()
+      if (streaming.current) void feedStream()
     })
     void withdrawalAdmission.refresh().catch(() => {})
     const timer = window.setInterval(() => { void withdrawalAdmission.refresh().catch(() => {}) }, 15000)
@@ -1073,15 +1076,15 @@ function App() {
     const pick = nextUnit(queue.current, (k) => units.current.get(k), !!nativeChunks(), Date.now())
     if (!pick) return // the next tick or push brings the audio
     const { key, plan } = pick
-    const selectedKey = plan === 'chunks' ? units.current.get(key)?.chunks[1] : key
-    const grant = selectedKey ? withdrawalAdmission.grant(selectedKey) : null
-    if (!grant) return
     if (plan === 'give_up') {
       // A chunked reply that never completed (vox failed mid-reply, or a cancel took its chunks back) must not hold
       // the queue; its full file still plays if it lands later.
       park(key, nativeChunks() ? 'its first chunk never came' : 'no full file yet, and this host cannot play chunks')
       return
     }
+    const selectedKey = plan === 'chunks' ? units.current.get(key)?.chunks[1] : key
+    const grant = selectedKey ? withdrawalAdmission.grant(selectedKey) : null
+    if (!grant) return
     if (!unlockedRef.current) {
       if (!beaconsSent.current.has(`${key}:blocked`)) {
         beaconsSent.current.add(`${key}:blocked`)
@@ -1091,6 +1094,15 @@ function App() {
       return
     }
     playingKey.current = key // claim before any await so a second pump cannot start another reply
+    const attempt = {}
+    playAttempt.current = attempt
+    const ownsAttempt = () => playAttempt.current === attempt && playingKey.current === key
+    const releaseAttempt = () => {
+      if (ownsAttempt()) {
+        playingKey.current = ''; playAttempt.current = null
+        window.setTimeout(() => pump.current(), 1000)
+      }
+    }
     let gate: Gate | null = null
     if (HOST_KIND === 'car') {
       // Exactly one of this car and the phone says it, and neither without the proxy's yes. A live hold is one: the hold is
@@ -1118,10 +1130,10 @@ function App() {
     }
     try {
       const blob = await getBlob(`${BUCKET_BASE}/${key}`)
-      if (!(await withdrawalAdmission.verify(grant, blob))) { if (withdrawalAdmission.valid(grant) && playingKey.current === key) playingKey.current = ''; return }
+      if (!(await withdrawalAdmission.verify(grant, blob))) { releaseAttempt(); return }
       replyBytes.current = blob.size
-      if (gate && !(await passGate(key, gate, grant))) { if (withdrawalAdmission.valid(grant) && playingKey.current === key) playingKey.current = ''; return }
-      if (!withdrawalAdmission.valid(grant) || playingKey.current !== key) return
+      if (gate && !(await passGate(key, gate, grant, ownsAttempt))) { releaseAttempt(); return }
+      if (!withdrawalAdmission.valid(grant) || !ownsAttempt()) { releaseAttempt(); return }
       if (recordingRef.current || arming.current) { playingKey.current = ''; return } // a note began while it downloaded
       if (onCallNow()) { if (playingKey.current === key) playingKey.current = ''; return } // a call began: it waits at the head
       setLastReply(key)
@@ -1130,7 +1142,7 @@ function App() {
         const b64 = await blobToBase64(blob)
         // Encoding can outlive the car-presence deadline or a call/record interruption. A superseded callback
         // must never resurrect playback; a held reply stays queued for the usual resume, without a strike or release.
-        if (playingKey.current !== key || !withdrawalAdmission.valid(grant)) return
+        if (!ownsAttempt() || !withdrawalAdmission.valid(grant)) { releaseAttempt(); return }
         if (recordingRef.current || arming.current || onCallNow()) { playingKey.current = ''; return }
         np.playReply(key, b64, replyExt(key), withdrawalAdmission.permit(grant)) // the host answers through __hnPlayback
         return
@@ -1140,7 +1152,8 @@ function App() {
     } catch (e) {
       // The call paused it while play() was still resolving (AbortError), or took the download: muteForCall already put
       // it back at the head (or does so now). Not a failure: no strike, no 'play failed' line.
-      if (!withdrawalAdmission.valid(grant) || playingKey.current !== key) return
+      if (!ownsAttempt()) return
+      if (!withdrawalAdmission.valid(grant)) { releaseAttempt(); return }
       if (onCallNow()) { callStopped(key); return }
       playFailed(key, `play failed: ${String((e as Error)?.message || e)}`)
     }
@@ -1151,7 +1164,7 @@ function App() {
     if (!unlockedRef.current || nativeReply() || onCallNow()) return
     const p = progressQ.current.shift()
     if (!p) return
-    if (!withdrawalAdmission.valid(p.grant)) return
+    if (!withdrawalAdmission.valid(p.grant)) { progressQ.current.unshift(p); return }
     if (flights.current.get(p.memoId)?.finalAt) { pump.current(); return }
     playingKey.current = p.key
     playingProgress.current = true
@@ -1223,9 +1236,9 @@ function App() {
   // to the phone. No answer plays on the live hold (renewed until the audio starts; the start is then claimed and, if the
   // proxy is still silent, re-sent until it has it). False: do not play it (the phone has it, or a note began, or another
   // pump moved on while the answer was out).
-  const passGate = async (key: string, gate: Gate, grant?: WithdrawalGrant): Promise<boolean> => {
+  const passGate = async (key: string, gate: Gate, grant?: WithdrawalGrant, owns: () => boolean = () => true): Promise<boolean> => {
     const answer = await gate.answer
-    if (grant && !withdrawalAdmission.valid(grant)) return false
+    if (!owns() || grant && !withdrawalAdmission.valid(grant)) return false
     const v = startVerdict(gate.plan, answer)
     if (v === 'skip') { leaveToPhone(key); return false }
     if (v === 'call') { // the operator is on a call (claimReply noted it): at the head of the queue until the hang-up

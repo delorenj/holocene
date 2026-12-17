@@ -111,6 +111,8 @@ export interface WithdrawalStore {
   save(value: WithdrawalLedger): Promise<void>
 }
 
+export const WITHDRAWAL_REFRESH_TIMEOUT_MS = 2000
+
 /** One serialized authority stream per enrollment. No stale async operation can renew a grant. */
 export class WithdrawalAuthority {
   private ledger: WithdrawalLedger | null = null
@@ -118,6 +120,7 @@ export class WithdrawalAuthority {
   private epoch = 0
   private serial: Promise<void> = Promise.resolve()
   private pending = 0
+  private storagePending = false
   private listeners = new Set<(removed: string[] | null) => void>()
   private readonly route: string
   private readonly enrollment: string
@@ -167,10 +170,18 @@ export class WithdrawalAuthority {
     // audio alone until the snapshot proves removal or the authority fails.
     this.pending++
     const ticket = this.epoch
+    const current = () => { if (ticket !== this.epoch) throw Error('stale withdrawal refresh') }
     const work = async () => {
-      try {
-        if (!this.ledger) this.ledger = await this.store.load() || { revision: -1, wire: '', active: {}, known: {}, retired: [], requests: {}, observed: [] }
-        const bytes = await this.transport.snapshot()
+      current()
+      if (this.storagePending) throw Error('withdrawal storage operation still pending')
+      if (!this.ledger) {
+        this.storagePending = true
+        const loaded = await this.store.load().finally(() => { this.storagePending = false })
+        current()
+        this.ledger = loaded || { revision: -1, wire: '', active: {}, known: {}, retired: [], requests: {}, observed: [] }
+      }
+      const bytes = await this.transport.snapshot()
+      current()
         const next = decodeWithdrawalSnapshot(bytes, this.route, this.enrollment)
         const wire = new TextDecoder().decode(bytes)
         const old = this.ledger
@@ -198,16 +209,27 @@ export class WithdrawalAuthority {
           result.retired = [...retired]
           result.observed = [...new Set([...result.observed, ...Object.keys(active)])]
           result.active = active; result.revision = next.revision; result.wire = wire
-          await this.store.save(result)
+          this.storagePending = true
+          await this.store.save(result).finally(() => { this.storagePending = false })
+          current()
           this.ledger = result
           const removed = Object.keys(old.active).filter(id => !own(active, id))
           if (removed.length) this.notify(removed)
         }
-        if (ticket === this.epoch) this.usable = true
-      } catch (e) { this.fence(); throw e }
-      finally { this.pending-- }
+        current()
+        this.usable = true
     }
-    const next = this.serial.then(work, work)
+    let timer: ReturnType<typeof setTimeout>
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('withdrawal refresh timeout')), WITHDRAWAL_REFRESH_TIMEOUT_MS) })
+    const next = Promise.race([this.serial.then(work, work), timeout])
+      .catch(e => {
+        // A timed-out write may still commit later. Reload it before any later admission,
+        // and never issue another storage operation while it remains unsettled.
+        if (this.storagePending) this.ledger = null
+        if (ticket === this.epoch) this.fence()
+        throw e
+      })
+      .finally(() => { clearTimeout(timer); this.pending-- })
     this.serial = next.catch(() => {})
     return next
   }

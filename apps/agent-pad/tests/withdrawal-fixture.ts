@@ -7,6 +7,7 @@ const authority = new WithdrawalAuthority('car', 'epoch1', {
 }, { load: async () => saved, save: async value => { saved = structuredClone(value) } })
 installWithdrawalAuthority(authority)
 ;(window as any).fixtureRefresh = () => withdrawalAdmission.refresh()
+;(window as any).fixtureAllows = (key: string) => withdrawalAdmission.allows(key)
 ;(window as any).fixtureEvents = []
 withdrawalAdmission.subscribe(value => (window as any).fixtureEvents.push(value))
 await import('../src/main')

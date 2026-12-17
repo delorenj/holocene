@@ -109,6 +109,29 @@ test('admission requires current listing metadata and fences stale listing and h
   } finally { installWithdrawalAuthority(null) }
 })
 
+test('timed-out storage save fences and cannot revive from a late commit', async () => {
+  const s = snapshot(); let data: unknown = s, saved: WithdrawalLedger | null = null
+  let block = false, release = () => {}
+  const authority = new WithdrawalAuthority('car', 'epoch1', { snapshot: async () => enc(data), receipt: async () => new Uint8Array() }, {
+    load: async () => saved,
+    save: async value => { if (block) await new Promise<void>(r => { release = r }); saved = structuredClone(value) },
+  })
+  await authority.refresh()
+  const old = authority.grant(s.active[0].key)!
+  data = { ...s, revision: 2, active: [], withdrawals: [{ request_id: 'r', channel: 'replies', key: old.key, generation: 'g1' }] }
+  block = true
+  await assert.rejects(authority.refresh(), /timeout/)
+  assert.equal(authority.valid(old), false)
+  await assert.rejects(authority.refresh(), /storage operation still pending/)
+  block = false; release(); await new Promise(r => setImmediate(r))
+  assert.equal(authority.valid(old), false)
+  data = s
+  await assert.rejects(authority.refresh(), /stale revision/)
+  data = { ...s, revision: 2, active: [], withdrawals: [{ request_id: 'r', channel: 'replies', key: old.key, generation: 'g1' }] }
+  await authority.refresh()
+  assert.equal(authority.grant(old.key), null)
+})
+
 test('overlapping refreshes and stale hash continuations cannot revive a grant', async () => {
   const s = snapshot()
   s.active[0].sha256 = '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4'

@@ -77,7 +77,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     // refs
     callState: { current: CALL_UNKNOWN }, callHeld: { current: false }, callAsked: { current: 0 },
     callEventAt: { current: 0 }, callReadAsked: { current: 0 },
-    playingKey: { current: '' }, playingProgress: { current: false }, streaming: { current: null },
+    playingKey: { current: '' }, playAttempt: { current: null }, playingProgress: { current: false }, streaming: { current: null },
     startedKeys: { current: new Set<string>() }, units: { current: new Map([[A, {}], [B, {}]]) },
     flights: { current: new Map() }, chunkBlobs: { current: new Map() },
     queue: { current: [B] }, progressQ: { current: [] }, progressHanded: { current: new Map() }, progressGeneration: { current: new Map() },

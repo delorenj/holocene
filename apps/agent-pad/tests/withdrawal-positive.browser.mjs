@@ -23,11 +23,15 @@ const hex = uuid.toString('hex'), memo = `${hex.slice(0,8)}-${hex.slice(8,12)}-$
 const progressKey = `progress/${day}/${memo}-1.ogg`
 const active = { channel: 'replies', key, generation: 'g1', sha256: sha, size: bytes.length, published_at: stamp }
 let snapshot = { version: 'earshot-withdrawal.v1', route_id: 'car', enrollment_id: 'epoch1', revision: 1, active: [active], withdrawals: [] }
-let delayDownload = false, pendingDownload, failSnapshot = false
+let delayDownload = false, pendingDownload, failSnapshot = false, delaySnapshot = false, pendingSnapshot
 const server = createServer(async (req, res) => {
   try {
     const pathname = new URL(req.url, 'http://fixture').pathname
-    if (pathname === '/fixture-snapshot') return res.writeHead(failSnapshot ? 503 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(snapshot))
+    if (pathname === '/fixture-snapshot') {
+      const captured = JSON.stringify(snapshot)
+      if (delaySnapshot) await new Promise(r => { pendingSnapshot = r })
+      return res.writeHead(failSnapshot ? 503 : 200, { 'content-type': 'application/json' }).end(captured)
+    }
     if (pathname === '/seed.html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>')
     const path = resolve(dist, '.' + pathname)
     if (!path.startsWith(dist + '/')) return res.writeHead(403).end()
@@ -39,15 +43,16 @@ await new Promise(done => server.listen(0, '127.0.0.1', done))
 const base = `http://127.0.0.1:${server.address().port}`
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 try {
-  for (const mode of ['browser', 'native', 'bad-bytes', 'bad-list', 'inflight', 'chunks', 'progress', 'unrelated', 'failure', 'native-failure', 'progress-failure']) {
+  for (const mode of (process.env.PAD_TEST_MODE ? [process.env.PAD_TEST_MODE] : ['browser', 'native', 'bad-bytes', 'bad-list', 'inflight', 'chunks', 'progress', 'unrelated', 'failure', 'native-failure', 'progress-failure', 'hung-browser', 'hung-native', 'refresh-race', 'aged-chunk'])) {
     const progress = mode === 'progress' || mode === 'progress-failure'
-    const native = ['native', 'chunks', 'native-failure'].includes(mode) || progress
+    const native = ['native', 'chunks', 'native-failure', 'hung-native'].includes(mode) || progress
     const chunk = key.replace(/\.ogg$/, '-c01of02.opus')
     const currentKey = mode === 'chunks' ? chunk : progress ? progressKey : key
     const currentActive = { ...active, key: currentKey, channel: progress ? 'progress' : 'replies' }
-    delayDownload = mode === 'inflight'; pendingDownload = undefined; failSnapshot = false
+    delayDownload = mode === 'inflight' || mode === 'refresh-race'; pendingDownload = undefined; failSnapshot = false; delaySnapshot = false; pendingSnapshot = undefined
     const other = { ...active, key: `replies/${day}/${time}Z-alpha-other.ogg`, generation: 'g2' }
-    snapshot = { ...snapshot, revision: 1, active: mode === 'unrelated' ? [currentActive, other] : [currentActive], withdrawals: [] }
+    snapshot = { ...snapshot, revision: 1, active: mode === 'unrelated' ? [currentActive, other] : mode === 'aged-chunk' ? [{ ...active, key: chunk }, { ...active, key: other.key, generation: 'g2' }] : [currentActive], withdrawals: [] }
+    let showLater = false, listCount = 0
     const context = await browser.newContext(), page = await context.newPage()
     const errors = []; page.on('pageerror', e => errors.push(e.message))
     await page.route('**/*', async route => {
@@ -59,7 +64,9 @@ try {
       if (u.origin !== base) {
         if (u.searchParams.has('list-type')) {
           const show = !progress || (u.searchParams.get('prefix') || '').startsWith('progress/')
-          return route.fulfill({ contentType: 'application/xml', body: `<ListBucketResult><IsTruncated>false</IsTruncated>${show ? `<Contents><Key>${currentKey}</Key><Size>${bytes.length + (mode === 'bad-list' ? 1 : 0)}</Size><LastModified>${stamp}</LastModified></Contents>` : ''}</ListBucketResult>` })
+          listCount++
+          const listed = mode === 'aged-chunk' ? (showLater ? [chunk, other.key] : [chunk]) : show ? [currentKey] : []
+          return route.fulfill({ contentType: 'application/xml', body: `<ListBucketResult><IsTruncated>false</IsTruncated>${listed.map(k => `<Contents><Key>${k}</Key><Size>${bytes.length + (mode === 'bad-list' ? 1 : 0)}</Size><LastModified>${stamp}</LastModified></Contents>`).join('')}</ListBucketResult>` })
         }
         if (progress && u.pathname.includes('/status/')) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ memo_id: memo, stage: 'working', spoken_seq: 1, progress_seq: 1 }) })
         if (delayDownload) await new Promise(r => { pendingDownload = r })
@@ -68,6 +75,8 @@ try {
       return route.continue()
     })
     await page.addInitScript(({ native, chunks }) => {
+      window.__clockOffset = 0
+      const now = Date.now; Date.now = () => now() + window.__clockOffset
       localStorage.setItem('agentpad.lastDoneReply', 'replies/2020/01/01/000000Z-alpha-old.ogg')
       localStorage.setItem('agentpad.replies', 'all')
       window.__audio = []; window.__offers = []; window.__native = []; window.__hostAudio = { active: null, queued: [] }
@@ -97,6 +106,31 @@ try {
     }
     await page.goto(base + '/tests/withdrawal-fixture.html')
     await page.waitForSelector('.tile')
+    if (mode === 'aged-chunk') {
+      const until = Date.now() + 8000
+      while (!listCount && Date.now() < until) await new Promise(r => setTimeout(r, 20))
+      assert.ok(listCount); await page.waitForTimeout(300)
+      assert.equal(await page.evaluate(() => window.__audio.filter(x => x[0] === 'play' && x[1].startsWith('blob:')).length), 0)
+      await page.evaluate(() => { window.__clockOffset = 181000 })
+      showLater = true
+      await page.evaluate(() => window.fixtureRefresh())
+      await page.waitForFunction(() => window.__audio.some(x => x[0] === 'play' && x[1].startsWith('blob:')), null, { timeout: 10000 })
+      assert.deepEqual(errors, []); await context.close(); console.log('PASS aged chunk-only head does not block later full reply'); continue
+    }
+    if (mode === 'refresh-race') {
+      const deadline = Date.now() + 10000
+      while (!pendingDownload && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+      assert.ok(pendingDownload)
+      delaySnapshot = true
+      await page.evaluate(() => { window.raceRefresh = window.fixtureRefresh() })
+      while (!pendingSnapshot && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+      assert.ok(pendingSnapshot)
+      delayDownload = false; pendingDownload(); await page.waitForTimeout(300)
+      assert.equal(await page.evaluate(() => window.__audio.filter(x => x[0] === 'play' && x[1].startsWith('blob:')).length), 0)
+      delaySnapshot = false; pendingSnapshot(); await page.evaluate(() => window.raceRefresh)
+      await page.waitForFunction(() => window.__audio.some(x => x[0] === 'play' && x[1].startsWith('blob:')), null, { timeout: 10000 })
+      assert.deepEqual(errors, []); await context.close(); console.log('PASS unchanged refresh crossing download retries reply'); continue
+    }
     if (mode === 'inflight') {
       const deadline = Date.now() + 10000
       while (!pendingDownload && Date.now() < deadline) await new Promise(r => setTimeout(r, 50))
@@ -124,6 +158,23 @@ try {
       assert.equal(createHash('sha256').update(offeredBytes).digest('hex'), sha)
       assert.equal(offeredBytes.length, bytes.length)
       assert.deepEqual(permit, { generation_id: 'g1', key: currentKey, sha256: sha, size: bytes.length, route_id: 'car', enrollment_id: 'epoch1', revision: 1 })
+    }
+    if (mode === 'hung-browser' || mode === 'hung-native') {
+      delaySnapshot = true
+      await page.evaluate(() => { window.timeoutResult = window.fixtureRefresh().then(() => 'resolved', () => 'rejected') })
+      const end = Date.now() + 1000
+      while (!pendingSnapshot && Date.now() < end) await new Promise(r => setTimeout(r, 20))
+      assert.ok(pendingSnapshot)
+      assert.equal(await page.evaluate(() => window.timeoutResult), 'rejected')
+      if (native) assert.ok((await page.evaluate(() => window.__native)).includes('invalidate'))
+      else assert.ok((await page.evaluate(() => window.__audio)).some(x => x[0] === 'pause' && x[1].startsWith('blob:')))
+      const offers = await page.evaluate(() => window.__offers.length)
+      const plays = await page.evaluate(() => window.__audio.filter(x => x[0] === 'play' && x[1].startsWith('blob:')).length)
+      delaySnapshot = false; pendingSnapshot(); await page.waitForTimeout(400)
+      assert.equal(await page.evaluate(() => window.__offers.length), offers, 'late snapshot must not revive native audio')
+      assert.equal(await page.evaluate(() => window.__audio.filter(x => x[0] === 'play' && x[1].startsWith('blob:')).length), plays, 'late snapshot must not revive browser audio')
+      assert.equal(await page.evaluate(k => window.fixtureAllows(k), currentKey), false, 'late snapshot cannot grant admission')
+      assert.deepEqual(errors, []); await context.close(); console.log(`PASS ${mode} timeout fences active audio and late response`); continue
     }
     if (mode === 'progress-failure') await page.evaluate(() => { window.__hostAudio.queued.push('other-progress') })
     const before = await page.evaluate(() => ({ audio: window.__audio.length, native: window.__native.length, offers: window.__offers.length, hostAudio: structuredClone(window.__hostAudio) }))
