@@ -19,7 +19,7 @@ import { ActionNavigator, commandKey, normHost, readHost, sayUi, SOUND_STATUS, t
 import { rosterDb } from './pad-store'
 import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
-import { WingmanSurface } from './wingman.tsx'
+import { CrankGrid } from './crank-grid.tsx'
 import { surfaceFromSearch } from './wingman'
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
@@ -2557,5 +2557,5 @@ const CSS = `
 
 // The native Wingman tab loads this same URL with ?surface=wingman; everything else is the pad.
 createRoot(document.getElementById('root')!).render(
-  surfaceFromSearch(location.search) === 'wingman' ? <WingmanSurface /> : <App />,
+  surfaceFromSearch(location.search) === 'wingman' ? <CrankGrid /> : <App />,
 )

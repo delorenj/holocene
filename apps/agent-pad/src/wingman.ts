@@ -203,7 +203,7 @@ export function createBody(sessionId: string, text: string, picks: FocusProject[
 
 export type FetchLike = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string },
+  init?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
 ) => Promise<{ status: number; headers: { get(name: string): string | null }; json(): Promise<unknown> }>
 
 export type FocusReply = { status: number; body: unknown; etag: string | null }

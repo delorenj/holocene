@@ -1,0 +1,230 @@
+import { strict as assert } from "node:assert";
+import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import Fastify from "fastify";
+import {
+  cleanTab, createWingman, digestSinceHuman, humanPrompt, joinCrankPanes, profileVoice, registerWingmanRoutes,
+  registryName, type Run, type WingmanDeps,
+} from "./wingman.js";
+
+const BEARER = "d".repeat(40);
+const devices = async () => [BEARER];
+const auth = { authorization: `Bearer ${BEARER}` };
+
+const panes = {
+  session: "Workspace", zellijReadable: true, panes: [
+    { session: "Workspace", tabId: 0, tabName: "ToLT 🟢", paneId: 0, pid: 100, agent: "claude", cwd: "/x/tolt", project: "/x/tolt", sessionId: "11111111-1111-1111-1111-111111111111", status: "busy" },
+    { session: "Workspace", tabId: 1, tabName: "IPM", paneId: 2, pid: 200, agent: "claude", cwd: "/x/ipm", project: "/x/ipm", sessionId: "22222222-2222-2222-2222-222222222222", status: "idle" },
+    { session: "Workspace", tabId: 2, tabName: "NoCrank", paneId: 3, pid: 300, agent: "claude", cwd: "/x/n", project: null, sessionId: null, status: "idle" },
+  ],
+};
+const cranks = [
+  { enabled: true, alive: true, pid: 200, paneId: "2", zellijSession: "Workspace", projectSlug: "ipm", sessionId: "x", cli: "claude" },
+  { enabled: true, alive: true, pid: 100, paneId: "0", zellijSession: "Workspace", projectSlug: "tolt", sessionId: "x", cli: "claude" },
+  { enabled: false, alive: true, pid: 300, paneId: "3", zellijSession: "Workspace", projectSlug: null, sessionId: "x", cli: "claude" },
+];
+
+const claudeLines = [
+  { type: "user", origin: { kind: "human" }, timestamp: "t1", message: { content: "old human prompt" } },
+  { type: "assistant", message: { content: [{ type: "text", text: "old work" }] } },
+  { type: "user", origin: { kind: "human" }, timestamp: "t2", message: { content: "please fix the login bug" } },
+  { type: "assistant", message: { content: [{ type: "text", text: "Looking at auth." }, { type: "tool_use", name: "Bash", input: { description: "Run tests" } }] } },
+  { type: "user", message: { content: [{ type: "tool_result", content: "ok" }] } },
+  { type: "user", origin: { kind: "human" }, timestamp: "t3", message: { content: "[crank] continue" } },
+  { type: "user", isMeta: true, message: { content: "Base directory for this skill: x" } },
+  { type: "user", origin: { kind: "human" }, message: { content: "Automatic message from zellij-reconstitute, not typed" } },
+  { type: "assistant", message: { content: [{ type: "text", text: "Fixed and pushed." }] } },
+].map(l => JSON.stringify(l));
+
+async function fixture(overrides: Partial<WingmanDeps> = {}, runOverride?: Run) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "wingman-"));
+  await mkdir(path.join(home, ".claude/projects/-x-tolt"), { recursive: true });
+  await writeFile(path.join(home, ".claude/projects/-x-tolt/11111111-1111-1111-1111-111111111111.jsonl"), claudeLines.join("\n") + "\n");
+  await mkdir(path.join(home, ".hermes/profiles/33god-pm"), { recursive: true });
+  await writeFile(path.join(home, ".hermes/profiles/33god-pm/config.yaml"), "tts:\n  provider: vox\n  vox:\n    base_url: x\n    voice: kurzgesagt\n  voice: other\n");
+  await writeFile(path.join(home, "registry.yaml"), "ipm-pm:\n  role: pm\n  display_name: IPM PM\ntolt-pm:\n  display_name: ToLT PM\n");
+  await writeFile(path.join(home, "roster.json"), JSON.stringify({ agents: [{ id: "tolt-pm", name: "Toltie", color: "#123456", avatar: "/roster/avatars/tolt.jpg" }] }));
+  const calls: Array<{ cmd: string; args: string[]; input?: string }> = [];
+  const state = { panes: structuredClone(panes), sendCode: 0 };
+  const run: Run = runOverride ?? (async (cmd, args, opts) => {
+    calls.push({ cmd, args, input: opts?.input });
+    if (args[0] === "crank" && args[1] === "panes") return { code: 0, stdout: JSON.stringify(state.panes), stderr: "" };
+    if (args[0] === "crank" && args[1] === "list") return { code: 0, stdout: JSON.stringify(cranks), stderr: "" };
+    if (args[0] === "info") return { code: 0, stdout: JSON.stringify({ ok: true, manifest: { agents: { [`${args[1]}-director`]: { role: "director" }, [`${args[1]}-pm`]: { role: "pm" } } } }), stderr: "" };
+    if (cmd.endsWith("zcrank-send")) return { code: state.sendCode, stdout: "", stderr: state.sendCode ? "zcrank-send: refused: busy" : "" };
+    return { code: 1, stdout: "", stderr: "unknown" };
+  });
+  const fetches: Array<{ url: string; body?: unknown }> = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    fetches.push({ url, body: init?.body });
+    if (url.endsWith("/chat/completions")) return new Response(JSON.stringify({ model: "gpt-6.1-terra", choices: [{ message: { content: "Grolf here: login bug fixed and pushed." } }] }), { headers: { "x-automaticai-route": "automaticai/personal/terra-6.1" } });
+    if (url.endsWith("/synthesize-url")) return new Response(JSON.stringify({ audio_url: "https://vox/audio.ogg" }));
+    if (url === "https://vox/audio.ogg") return new Response(new Uint8Array([79, 103, 103, 83]));
+    if (url.endsWith("/v1/audio/transcriptions")) return new Response(JSON.stringify({ text: " Ship it\nnow. " }));
+    return new Response("nope", { status: 404 });
+  }) as typeof fetch;
+  let clock = 1_000_000;
+  const deps: WingmanDeps = {
+    run, fetchImpl, secrets: async () => "k", home, now: () => clock,
+    env: { WINGMAN_ROSTER_PATH: path.join(home, "roster.json"), HERMES_REGISTRY_PATH: path.join(home, "registry.yaml"), VOX_API_KEY: "v" },
+    statePath: path.join(home, "state/attempts.json"), ...overrides,
+  };
+  const app = Fastify();
+  registerWingmanRoutes(app, createWingman(deps), devices);
+  await app.ready();
+  return { app, calls, fetches, state, deps, tick: (ms: number) => { clock += ms; } };
+}
+
+test("pure helpers", () => {
+  assert.equal(cleanTab("ToLT 🟢"), "ToLT");
+  assert.equal(cleanTab("SoundJangler 🔴"), "SoundJangler");
+  assert.equal(humanPrompt("[crank] continue"), false);
+  assert.equal(humanPrompt("hello [crank relay] draft"), false);
+  assert.equal(humanPrompt("<task-notification>x"), false);
+  assert.equal(humanPrompt("fix it"), true);
+  assert.equal(registryName("a-pm:\n  display_name: A PM\nb-pm:\n  display_name: B\n", "b-pm"), "B");
+  assert.equal(registryName("a-pm:\n  role: pm\n", "a-pm"), undefined);
+  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n  voice: flat\n"), "kurz");
+  assert.equal(profileVoice("tts:\n  provider: x\n  voice: flat\n"), "flat");
+  const joined = joinCrankPanes(panes.panes, cranks);
+  assert.deepEqual(joined.map(p => p.pid), [100, 200], "pane order wins, only enabled live cranks");
+});
+
+test("digest starts after the last human prompt and labels crank nudges", () => {
+  const d = digestSinceHuman(claudeLines);
+  assert.equal(d.prompt, "please fix the login bug");
+  assert.equal(d.since, "t2");
+  assert.match(d.body, /Agent: Looking at auth\./u);
+  assert.match(d.body, /Tool: Bash: Run tests/u);
+  assert.match(d.body, /Crank nudge: \[crank\] continue/u);
+  assert.match(d.body, /Fixed and pushed/u);
+  assert.doesNotMatch(d.body, /old work|Base directory/u);
+  assert.equal(d.truncated, false);
+  const capped = digestSinceHuman(claudeLines, 20);
+  assert.equal(capped.body.length, 20);
+  assert.equal(capped.truncated, true);
+});
+
+test("every route needs the device bearer", async () => {
+  const { app, calls } = await fixture();
+  for (const [method, url] of [["GET", "/api/wingman/panes"], ["POST", "/api/wingman/summary"], ["POST", "/api/wingman/crank/transcribe"], ["POST", "/api/wingman/crank/send"]] as const) {
+    const res = await app.inject({ method, url, payload: method === "POST" ? {} : undefined });
+    assert.equal(res.statusCode, 401, url);
+    const bad = await app.inject({ method, url, headers: { authorization: "Bearer wrong" }, payload: method === "POST" ? {} : undefined });
+    assert.equal(bad.statusCode, 401, url);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("panes: crank panes only, tab order, project PM with roster look", async () => {
+  const { app } = await fixture();
+  const res = await app.inject({ method: "GET", url: "/api/wingman/panes", headers: auth });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["cache-control"], "no-store");
+  const body = res.json();
+  assert.deepEqual(body.panes.map((p: any) => [p.key, p.pmId, p.pmName, p.tabName, p.busy]), [
+    ["Workspace:0:100", "tolt-pm", "Toltie", "ToLT", true],
+    ["Workspace:2:200", "ipm-pm", "IPM PM", "IPM", false],
+  ]);
+  assert.equal(body.panes[0].avatar, "/roster/avatars/tolt.jpg");
+  assert.equal(body.panes[0].color, "#123456");
+});
+
+test("summary: router fast model, Grolf's voice, OGG back", async () => {
+  const { app, fetches } = await fixture();
+  const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.text, "Grolf here: login bug fixed and pushed.");
+  assert.equal(body.audio_b64, Buffer.from("OggS").toString("base64"));
+  const llm = JSON.parse(String(fetches.find(f => f.url.endsWith("/chat/completions"))!.body));
+  assert.equal(llm.model, "automaticai/auto/fast");
+  assert.match(llm.messages[1].content, /please fix the login bug/u);
+  assert.doesNotMatch(llm.messages[1].content, /old work/u);
+  assert.equal(JSON.parse(String(fetches.find(f => f.url.endsWith("/synthesize-url"))!.body)).voice, "kurzgesagt");
+  const gone = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:9:9" } });
+  assert.equal(gone.statusCode, 404);
+});
+
+test("summary refuses an Anthropic-served answer", async () => {
+  const { app } = await fixture({
+    fetchImpl: (async (url: string) => url.endsWith("/chat/completions")
+      ? new Response(JSON.stringify({ model: "claude-sonnet", choices: [{ message: { content: "x" } }] }))
+      : new Response("{}")) as typeof fetch,
+  });
+  const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.json().reason, "llm_route_refused");
+});
+
+test("crank: transcribe binds an attempt, send types it once, untagged, into that pane", async () => {
+  const { app, calls, deps } = await fixture();
+  const t = await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: Buffer.from("OggS..").toString("base64") } });
+  assert.equal(t.statusCode, 200);
+  const { attempt, text } = t.json();
+  assert.equal(text, "Ship it now.");
+  assert.equal(calls.filter(c => c.cmd.endsWith("zcrank-send")).length, 0, "transcribe never types");
+  const s = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt } });
+  assert.deepEqual(s.json(), { ok: true, outcome: "sent", detail: "" });
+  const sends = calls.filter(c => c.cmd.endsWith("zcrank-send"));
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].args, ["--operator", "--session", "Workspace", "-p", "terminal_2", "--tab", "IPM", "--message-file", "-"]);
+  assert.equal(sends[0].input, "Ship it now.");
+  const again = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt } });
+  assert.equal(again.json().outcome, "sent");
+  assert.equal(again.json().repeat, true);
+  assert.equal(calls.filter(c => c.cmd.endsWith("zcrank-send")).length, 1, "a repeat never re-types");
+  const stored = JSON.parse(await readFile(deps.statePath, "utf8"));
+  assert.equal(stored[attempt].state, "done");
+});
+
+test("crank: an in-flight attempt left by a crash is never re-typed", async () => {
+  const { app, calls, deps } = await fixture();
+  const t = await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: "T2dnUw==" } });
+  const { attempt } = t.json();
+  const stored = JSON.parse(await readFile(deps.statePath, "utf8"));
+  stored[attempt].state = "inflight";
+  await writeFile(deps.statePath, JSON.stringify(stored));
+  const s = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt } });
+  assert.equal(s.statusCode, 409);
+  assert.equal(calls.filter(c => c.cmd.endsWith("zcrank-send")).length, 0);
+});
+
+test("crank: expired, unknown and changed-pane attempts type nothing", async () => {
+  const { app, calls, state, tick } = await fixture();
+  const mk = async () => (await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: "T2dnUw==" } })).json().attempt;
+  const old = await mk();
+  tick(6 * 60_000);
+  assert.equal((await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt: old } })).statusCode, 410);
+  const unknown = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt: "00000000-0000-4000-8000-000000000000" } });
+  assert.equal(unknown.statusCode, 410);
+  const moved = await mk();
+  state.panes.panes[1].sessionId = "33333333-3333-3333-3333-333333333333";
+  const res = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt: moved } });
+  assert.equal(res.json().outcome, "stale");
+  assert.equal(calls.filter(c => c.cmd.endsWith("zcrank-send")).length, 0);
+});
+
+test("crank: refused and unconfirmed exits are reported, not retried", async () => {
+  const { app, calls, state } = await fixture();
+  state.sendCode = 3;
+  const attempt = (await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: "T2dnUw==" } })).json().attempt;
+  const s = await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt } });
+  assert.equal(s.json().outcome, "unconfirmed");
+  assert.equal(s.json().ok, false);
+  await app.inject({ method: "POST", url: "/api/wingman/crank/send", headers: auth, payload: { attempt } });
+  assert.equal(calls.filter(c => c.cmd.endsWith("zcrank-send")).length, 1);
+});
+
+test("transcribe refuses slash commands and empty audio", async () => {
+  const { app } = await fixture({
+    fetchImpl: (async () => new Response(JSON.stringify({ text: "/clear" }))) as typeof fetch,
+  });
+  const bad = await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: "" } });
+  assert.equal(bad.statusCode, 400);
+  const cmd = await app.inject({ method: "POST", url: "/api/wingman/crank/transcribe", headers: auth, payload: { key: "Workspace:2:200", audio_b64: "T2dnUw==" } });
+  assert.equal(cmd.json().reason, "command_text");
+});

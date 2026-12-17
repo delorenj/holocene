@@ -20,11 +20,15 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
             path == "/api/session-focus/projects" -> method == "GET"
             path == "/api/session-focus/sessions" -> method in setOf("GET", "POST")
             ITEM.matches(path) -> method in setOf("GET", "PATCH", "PUT", "DELETE")
+            path == "/api/wingman/panes" -> method == "GET"
+            path in setOf("/api/wingman/summary", "/api/wingman/crank/transcribe", "/api/wingman/crank/send") -> method == "POST"
             else -> false
         }
     }
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(12, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).build()
+    /** Wingman summary (transcript + router + vox), transcription and the verified pane send take longer than CRUD. */
+    private val slow = http.newBuilder().callTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
     private val active = mutableSetOf<Call>()
     fun cancel() { synchronized(active) { active.forEach { it.cancel() }; active.clear() } }
     // Every monitor lives in these tiny helpers, never in request(): Kotlin copies finally blocks and inlined `use`
@@ -34,7 +38,9 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
         synchronized(active) { if (current()) { active.add(call); true } else false }
     private fun release(call: Call) { synchronized(active) { active.remove(call) } }
     fun request(method: String, path: String, body: String?, etag: String?, current: () -> Boolean = { true }): FocusAnswer? {
-        if (!allowed(method, path) || (body?.toByteArray()?.size ?: 0) > 65536) return null
+        val bodyLimit = if (path == "/api/wingman/crank/transcribe") 1_572_864 else 65_536
+        val responseLimit = if (path == "/api/wingman/summary") 4_194_304 else 1_048_576
+        if (!allowed(method, path) || (body?.toByteArray()?.size ?: 0) > bodyLimit) return null
         if (method in setOf("PATCH", "PUT", "DELETE") && (etag == null || !Regex("\"[1-9][0-9]*\"").matches(etag))) return null
         val root = try { java.net.URI(endpoint ?: return null) } catch (_: Exception) { return null }
         if ((root.scheme != "https" && !(fixtureLoopback && root.scheme == "http" && root.host == "127.0.0.1")) ||
@@ -46,7 +52,7 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
                 val builder = Request.Builder().url(url).header("Authorization", "Bearer ${credential.secret}")
                     .header("Cache-Control", "no-store").method(method, payload)
                 if (etag != null) builder.header("If-Match", etag)
-                http.newCall(builder.build())
+                (if (path.startsWith("/api/wingman/") && method == "POST") slow else http).newCall(builder.build())
             } ?: return null
             val call = lease.call
             if (!admit(call, current)) { call.cancel(); lease.close(); return null }
@@ -54,18 +60,18 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
                 if (!lease.current() || !current()) return null
                 if (response.code in 300..399) return null
                 val stream = response.body ?: return null
-                if (stream.contentLength() > 1_048_576) return null
+                if (stream.contentLength() > responseLimit) return null
                 val bytes = stream.byteStream().use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val chunk = ByteArray(8192)
-                    while (out.size() <= 1_048_576) {
+                    while (out.size() <= responseLimit) {
                         val n = input.read(chunk)
                         if (n < 0) break
                         out.write(chunk, 0, n)
                     }
                     out.toByteArray()
                 }
-                if (bytes.size > 1_048_576 || !lease.current() || !current()) return null
+                if (bytes.size > responseLimit || !lease.current() || !current()) return null
                 FocusAnswer(response.code, String(bytes, Charsets.UTF_8), response.header("ETag"))
             } } finally { release(call); lease.close() }
         } catch (_: Exception) { null }

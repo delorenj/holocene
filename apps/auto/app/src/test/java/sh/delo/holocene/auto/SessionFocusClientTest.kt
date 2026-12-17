@@ -9,6 +9,18 @@ import java.util.concurrent.TimeUnit
 class SessionFocusClientTest {
     private val id = "11111111-1111-4111-8111-111111111111"
     private val secret = "fixture-focus-device-" + "x".repeat(40)
+    @Test fun wingmanAllowlistIsExactAndMethodScoped() {
+        val paths = listOf("/api/wingman/summary", "/api/wingman/crank/transcribe", "/api/wingman/crank/send")
+        assertTrue(SessionFocusClient.allowed("GET", "/api/wingman/panes"))
+        assertFalse(SessionFocusClient.allowed("POST", "/api/wingman/panes"))
+        for (path in paths) {
+            assertTrue(SessionFocusClient.allowed("POST", path))
+            assertFalse(SessionFocusClient.allowed("GET", path))
+            assertFalse(SessionFocusClient.allowed("POST", "$path?x=1"))
+            assertFalse(SessionFocusClient.allowed("POST", "$path/"))
+        }
+        assertFalse(SessionFocusClient.allowed("POST", "/upload/wingman/crank/send"))
+    }
     @Test fun nativeSocketUsesExistingDeviceBearerCrudAndRevisionEnvelope() {
         MockWebServer().use { server ->
             server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)

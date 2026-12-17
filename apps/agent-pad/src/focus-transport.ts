@@ -22,7 +22,7 @@ export function focusTransport(host: Host, desktop: FetchLike): { fetcher: Fetch
     if (!host.__hnDigestNonce) throw new Error('page not ready')
     const answer: any = await new Promise((resolve) => {
       const id = `focus-${++serial}`
-      const timer = setTimeout(() => { pending.delete(id); resolve({ status: 0 }) }, 15000)
+      const timer = setTimeout(() => { pending.delete(id); resolve({ status: 0 }) }, init.timeoutMs ?? 15000)
       pending.set(id, value => { clearTimeout(timer); pending.delete(id); resolve(value) })
       try { native.focusRequest!(id, init.method ?? 'GET', url, init.body ?? '', init.headers?.['If-Match'] ?? '', host.__hnDigestNonce!) }
       catch { pending.get(id)?.({ status: 0 }) }

@@ -197,7 +197,8 @@ class AgentPadHost(
     private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
     private val focusClient = SessionFocusClient.production(activity.applicationContext)
-    private val focusWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // A pool, not one thread: a slow Wingman summary must not hold up the pane list or a send behind it.
+    private val focusWorker = java.util.concurrent.Executors.newFixedThreadPool(4)
     private val focusBridge = SessionFocusBridge(
         fetch = focusClient::request, cancel = focusClient::cancel,
         trusted = { nonce -> nonce == digestPageNonce && surface == AgentPadPolicy.SURFACE_WINGMAN && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl) },
