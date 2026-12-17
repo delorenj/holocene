@@ -2,6 +2,8 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -13,6 +15,27 @@ from unittest.mock import patch
 # test that imports it. Each crash test below still forbids socket connect locally.
 import test_voice_publication as fixtures
 from test_inbox_watcher import iw
+
+
+class StandaloneIsolation(unittest.TestCase):
+    def test_no_socket_operations_from_before_crash_module_import(self):
+        code = '''
+import os, socket, unittest
+os.environ["HOLOC_TEST_NO_NETWORK"] = "1"
+os.environ.pop("HOLOC_PRIVATE_LOOPBACK", None)
+def forbidden(*args, **kwargs):
+    raise AssertionError("socket operation forbidden")
+for method in ("connect", "connect_ex", "bind", "listen"):
+    setattr(socket.socket, method, forbidden)
+import test_audio_upload_crash
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(test_audio_upload_crash.AudioUploadCrash)
+result = unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful():
+    raise SystemExit(1)
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 8 tests", result.stderr)
 
 
 class AudioUploadCrash(unittest.TestCase):

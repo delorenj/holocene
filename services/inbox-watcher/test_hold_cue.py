@@ -91,7 +91,7 @@ class HoldHarness(ConverseHarness):
 class DeskWait(HoldHarness, unittest.TestCase):
     def test_a_slow_desk_gets_a_cue_at_the_first_mark_and_a_second_one_later_then_the_answer(self):
         self.slow(1.5)
-        key, m = self.say("What's Holocene working on?")
+        key, m = self.say_after_cues(2)
         self.assertEqual(m["status"], "done")
         self.wait_for(lambda: len(self.holds(key)) == 2, "two cues")
         c1, c2 = sorted(self.holds(key), key=lambda d: d["narration"])
@@ -124,7 +124,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
     def test_a_very_slow_desk_gets_a_third_cue_after_the_second_then_the_answer(self):
         with unittest.mock.patch.object(iw, "HOLD_CUE3_S", 1.8):
             self.slow(2.4)
-            key, m = self.say("What's Holocene working on?")
+            key, m = self.say_after_cues(3)
             self.assertEqual(m["status"], "done")
             self.wait_for(lambda: len(self.holds(key)) == 3, "three cues")
         c1, c2, c3 = sorted(self.holds(key), key=lambda d: d["narration"])
@@ -197,7 +197,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
         self.flag(mode="on", agents="holocene-pm", routes=self.routes, tiles={"holocene-pm": {"voice": "carlin"}})
         self.slow(1.0)
         with unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0):
-            key, m = self.say("What's Holocene working on?")
+            key, m = self.say_after_cues(1)
             self.wait_for(lambda: len(self.holds(key)) == 1, "the cue")
         (c1,) = self.holds(key)
         self.assertEqual(c1["voice"], "walken")
@@ -206,7 +206,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
         VOX_TEXTS.clear(); VOX_VOICES.clear()
         config.write_text("tts: {voice: nosuchvoice}\n")
         with unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0):
-            key, m = self.say("What is the board doing?")
+            key, m = self.say_after_cues(1, "What is the board doing?")
             self.wait_for(lambda: len(self.holds(key)) == 1, "the fallback cue")
         (c1,) = self.holds(key)
         self.assertEqual(c1["voice"], iw.VOICE)
@@ -220,7 +220,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
         with unittest.mock.patch.object(cv, "HOLD_CUE_LINES", ("One sec.",)), unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0):
             self.slow(1.0)
             for _ in range(2):
-                key, m = self.say("What's Holocene working on?")
+                key, m = self.say_after_cues(1)
                 self.wait_for(lambda: len(self.holds(key)) == 1, "the cue")
         self.assertEqual(VOX_TEXTS.count("One sec."), 1)          # rendered once, then a file copy
         self.assertEqual(self.holds(key)[0]["tts_engine"], "phrasebank")
@@ -287,7 +287,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
         with unittest.mock.patch.object(cv, "HOLD_CUE_LINES", ("One sec.",)), unittest.mock.patch.object(iw, "HOLD_CUE2_S", 0), \
                 unittest.mock.patch.object(iw, "HOLD_CUE_S", 0.8):
             self.slow(1.4)
-            key, m = self.say("What's Holocene working on?")
+            key, m = self.say_after_cues(1)
             self.wait_for(lambda: len(self.holds(key)) == 1, "the cue")
         (c1,) = self.holds(key)
         self.assertEqual(c1["tts_engine"], "phrasebank")        # primed during the wait: a file copy at the mark
@@ -353,7 +353,7 @@ class OperatorOnCall(HoldHarness, unittest.TestCase):
 
     def test_a_keepalive_due_on_a_call_is_dropped_and_its_slot_spent(self):
         self.fall_through()
-        key, m = self.say("What's Holocene working on?")
+        key, m = self.say_after_cues(2)
         self.wait_for(lambda: len(self.holds(key)) >= 2, "the desk-wait cues")
         n0 = len(self.holds(key))
         self.calling()
