@@ -1305,6 +1305,20 @@ class ReviewGuards(unittest.TestCase):
         self.assertEqual(held, [False])
 
 
+def settle_fixture_watcher(w):
+    """Join producers before restoring fake transports or the shared fact log.
+
+    shutdown's first fact drain precedes pool shutdown, so a running stage can
+    enqueue another fact while the pools join; drain the queue again afterward.
+    """
+    w.shutdown(wait=True)
+    for slot in list(w.prefetch.values()):
+        if not slot["done"].wait(10):
+            raise AssertionError("watcher fixture prefetch did not finish")
+    if not w.facts.wait_idle(10):
+        raise AssertionError("watcher fixture facts did not finish")
+
+
 class PromptIntegrity(unittest.TestCase):
     """HOLOC-12: a prompt is never sent shortened, the object that is transcribed is the one that was discovered, and a
     memo held for an unroutable agent can be retried from the start. Memos are driven one at a time on a private State."""
@@ -1316,6 +1330,7 @@ class PromptIntegrity(unittest.TestCase):
         self.keys = []
 
     def tearDown(self):
+        settle_fixture_watcher(self.w)
         EMITS.write_text(self.before)  # the Pipeline tests count every fact in this shared log
         for k in self.keys:
             (BUCKET_DIR / k).unlink(missing_ok=True)
@@ -1590,11 +1605,11 @@ class MemoHarness:
         VOX_VOICES.clear()
 
     def tearDown(self):
+        settle_fixture_watcher(self.w)
         EMITS.write_text(self.before)
         MC_FAIL_TXT.unlink(missing_ok=True)
         for k in self.keys:
             (BUCKET_DIR / k).unlink(missing_ok=True)
-        self.w.shutdown(wait=False)
 
     def upload(self, name, content=b"OggS fake audio", agent="holocene-pm"):
         key = f"inbox/{agent}/2026/10/19/{name}.ogg"
@@ -2723,8 +2738,10 @@ class CarStatus(MemoHarness, unittest.TestCase):
         MC_PIPE_LOG.unlink(missing_ok=True)
 
     def tearDown(self):
-        self.cs.stop()
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            self.cs.stop()
 
     def drain(self):
         self.w.status_writer.drain()
@@ -3906,10 +3923,12 @@ class PhoneRetry(MemoHarness, unittest.TestCase):
         return key, m
 
     def tearDown(self):
-        for p in getattr(self, "patches", []):
-            p.stop()
-        self.patches = []
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            for p in reversed(getattr(self, "patches", [])):
+                p.stop()
+            self.patches = []
 
     def settle(self, m, key, n=300):
         self.tick_until(lambda: m["phone_retry"]["state"] == "done" and f"phone:{key}" not in self.w.running, n=n)
@@ -4208,10 +4227,12 @@ class PhoneRetryOnCall(MemoHarness, unittest.TestCase):
         return key, m
 
     def tearDown(self):
-        for p in getattr(self, "patches", []):
-            p.stop()
-        self.patches = []
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            for p in reversed(getattr(self, "patches", [])):
+                p.stop()
+            self.patches = []
 
     def settle(self, m, key, n=300):
         self.tick_until(lambda: m["phone_retry"]["state"] == "done" and f"phone:{key}" not in self.w.running, n=n)

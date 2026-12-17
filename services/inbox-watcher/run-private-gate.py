@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import io
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
@@ -60,7 +61,7 @@ def main():
         output.write_bytes(blob)
         if path.endswith(('.py', 'op-router')):
             output.chmod(0o755)
-        print(f'export {repo} {revision}:{path} -> {destination}', flush=True)
+        print(f'export {repo} {revision}:{path} sha256={hashlib.sha256(blob).hexdigest()} -> {destination}', flush=True)
     print(f'scratch={scratch}', flush=True)
     cmd = [
         'bwrap', '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
@@ -77,8 +78,12 @@ def main():
         '--setenv', 'XDG_CACHE_HOME', '/scratch/cache', '--setenv', 'TMPDIR', '/scratch/tmp',
         '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'MEMO_VOX_VOICE', 'rick',
         '--setenv', 'HOLOC_TEST_NO_NETWORK', '1',
-        '/usr/bin/python3', '-B', '-m', 'unittest', 'discover', '-v', '-s', 'services/inbox-watcher', '-p', 'test_*.py',
     ]
+    print('probe:', ' '.join(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py']), flush=True)
+    probe = subprocess.call(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py'])
+    if probe:
+        return probe
+    cmd += ['/usr/bin/python3', '-B', '-m', 'unittest', 'discover', '-v', '-s', 'services/inbox-watcher', '-p', 'test_*.py']
     print('running:', ' '.join(cmd), flush=True)
     return subprocess.call(cmd)
 
