@@ -1,8 +1,9 @@
-# HOLOC-122 — complete source candidate, independent review pending
+# HOLOC-122 — repaired source candidate, independent re-review pending
 
 ## Scope and recovery identity
 
-This supersedes the earlier incomplete/blocked checkpoints. Unknown-generation
+This supersedes the earlier incomplete/blocked checkpoints and the rejected
+first complete candidate `59c91be07355e70ed343255f089b3b11efb4e530`. Unknown-generation
 legacy push events **deny audio**, without blocking implementation or requiring
 producer edits. Non-audio memo status remains available. Both positive consumer
 pipelines are now implemented and tested; no deny constant is presented as the
@@ -10,7 +11,9 @@ positive implementation.
 
 * Worktree: `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-122-proxy-reply-withdrawal-20261217`
 * Branch: `holoc-122-proxy-reply-withdrawal-20261217`
-* Continued from pushed checkpoint `d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea`.
+* Repair implementation SHA: **`82b487b26eaabdcf306f89732b7b46baa7535162`**.
+  Continued in the same branch from rejected `59c91be` (earlier checkpoint
+  `d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea`).
 * Candidate: the commit containing this checkpoint (`git rev-parse HEAD`);
   the exact immutable SHA and push result are returned to PM with the candidate.
 * **Stop before main landing.** PM independently reviews the candidate first.
@@ -33,13 +36,73 @@ services/upload-proxy/withdrawal_admission.py
 services/upload-proxy/test_withdrawal_admission.py
 services/upload-proxy/run-private-tests.sh
 services/upload-proxy/HOLOC-122-checkpoint.md
+services/upload-proxy/evidence/HOLOC-122-review-59c91be.md
 apps/reply-player/README.md
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/WithdrawalWire.kt
+apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/PlaybackQuiescence.kt
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyAdmission.kt
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyPipeline.kt
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyWatcherService.kt
 apps/reply-player/app/src/test/java/sh/delo/holocene/replyplayer/ReplyAdmissionTest.kt
 ```
+
+## Independent rejection and completed repairs
+
+The original independent **REJECT** report is preserved byte-for-byte in
+`services/upload-proxy/evidence/HOLOC-122-review-59c91be.md`; the runtime original
+was read only. `cmp` exited 0, with SHA-256
+`a2bbf780f1dd519fda1d2c995583f0f76411756cd88606219f96c498662b01f7`
+for both. It contains three actual synthetic repros on the rejected SHA; those
+are baseline defect observations, not a passing verdict. New source is ready for
+**independent re-review**, not automatically accepted by these repairs/tests.
+
+1. **Quiescence across service replacement.** `ConsumerLane` serializes all
+   journal operations per store/route/enrollment, with the production store keyed
+   by canonical file identity. Journal v2 durably records an exact-generation
+   output token **before** calling native preparation. `PlaybackQuiescence`
+   retains actual prior handles and unsettled preparation across engine close
+   and replacement. A new engine cancels its predecessor but cannot infer
+   quiescence from an empty local handle. Receipt reads reload durable intent
+   and reject both a live uncertain attempt and any persisted in-flight token.
+   Failed release retains the same handle/token; existing polls can retry and
+   clear it only after true release and durable clear. An unmatched durable
+   orphan stays uncertain after registry/process loss; no auto-ack or silent
+   migration discards it. Tokens fence exact generations, not bare keys.
+2. **Private verified bytes.** `VerifiedReply.capture` copies transport bytes
+   before digest validation and before the post-digest snapshot callback. Only
+   copies leave its private storage; public `download` cannot expose the object
+   used by preparation. `ReplyPlayback.prepare` receives the immutable verified
+   value, not the transport array. The native adapter independently verifies the
+   exact final local file content before giving MediaPlayer its descriptor.
+3. **Bounded, lifecycle-responsive preparation.** Preparation and native
+   state/start/release operations run on the consumer's native worker lane,
+   outside the pipeline's serialized policy monitor. Its deadline starts before
+   scheduling native work. `halt` and `close` change only short local cancellation
+   state: they do not wait for native/file/store operations. The actual Service's
+   pause/stop/destroy and poll-finally paths use `ReplyServiceSession`, the same
+   composition exercised by tests. A cancelled/obsolete late handle cannot start;
+   it is retained and released before intent clear or receipt. A synchronous
+   prepare that never returns remains conservatively fenced, without blocking
+   lifecycle actions or the existing authority polling invocation.
+
+All **ten** added composed regression/control cases pass in the final 41-test
+XML (2026-12-17T23:47:02Z, 0.756s test execution):
+
+- failed old release -> close/recreate -> **no receipt** -> later true release
+  recovery; confirmed old teardown -> successful replacement receipt;
+- copied durable orphan intent -> empty new registry -> **no receipt**;
+- shared transport mutation during post-digest snapshot -> unchanged verified
+  download and unchanged prepared/started payload; unchanged bytes and mutation
+  of returned adapter copies -> successful positive flow;
+- blocked prepare -> prompt pause, destroy/recreate, withdrawal/poll and timeout;
+  late handle release before receipt, never a late start; pause/resume recovery
+  creates a fresh successful attempt with the original verified bytes.
+
+The reviewed actual `ReplyWatcherService.createPipeline` is used throughout;
+`ReplyServiceSession` is also used by the real native lifecycle, not just tests.
+Fake adapters use synthetic bytes and in-memory stores only. Release is confirmed
+by the adapter result, not inferred from an SSE write or a service instance's
+absence. No physical-device or real enrollment/output claim is made.
 
 ## Implemented edges
 
@@ -74,8 +137,8 @@ The service now composes `ReplyPipeline`, not a separate test-only path. A stric
 wire decoder rejects missing/extra/duplicate fields, malformed UTF-8, invalid
 scope/identity/timestamps, duplicate identities, unsafe numbers and oversized
 wire. The atomic scope-bound durable journal retains revision, same-revision
-wire, immutable metadata, retirements, request identities and observed-active
-history; checksum/scope/corruption failures deny. Retirement fences a generation,
+wire, immutable metadata, retirements, request identities, observed-active
+history and exact in-flight output tokens; checksum/scope/corruption failures deny. Retirement fences a generation,
 not its bare key, so legitimate later same-key generations can play.
 
 Listing captures immutable identity before object I/O, parses exact LIST size
@@ -83,11 +146,13 @@ and LastModified, and independently refreshes before returning candidates.
 Download refreshes independently, checks raw length/SHA-256, then refreshes
 again. `play` repeats download/verification and fresh admission before preparing
 **local bytes**; a later fresh check gates actual start after preparation.
-No URL reaches MediaPlayer. Denied/prepared/withdrawn objects are not recorded
+Verified storage is privately owned and the final native local payload is
+checked again. No URL reaches MediaPlayer. Denied/prepared/withdrawn objects are not recorded
 as played. Object-read failure is contained and cannot reuse earlier success.
 
 The existing service poll invocation refreshes preparing/playing audio, without
-a new background clock. It stops/releases on withdrawal, same-key replacement,
+a new background clock. A shared worker isolates native preparation/release;
+short lifecycle cancellation and durable quiescence survive service replacement. It stops/releases on withdrawal, same-key replacement,
 unavailable/malformed authority, bounded read/persistence timeout, pause or
 preparation timeout. Unchanged successful refresh continues legitimate playback.
 Late read/persistence completions cannot start playback or restore a cached
@@ -132,7 +197,8 @@ The parent checkpoint was read at
 | Private focused proxy admission suite | exit **0**, **14 tests**, no failures/errors |
 | Private full proxy suite | exit **0**, **191 tests**, **OK**, no failures/errors/skips |
 | Same unchanged `Handler._events` replay ordering probe | exit **0**, 2 scenarios: exact `d7f5df4` proxy leaked an audio key after withdrawal during serialization; candidate suppressed it and retained status |
-| Reply Player `:app:testDebugUnitTest`, offline | exit **0**, **31 tests**, 0 skipped/failures/errors; Android source compiled in this run |
+| Repaired Reply Player `:app:testDebugUnitTest`, offline | exit **0**, **41 tests**, 0 skipped/failures/errors; BUILD SUCCESSFUL in 10s, after the last Kotlin source edit |
+| Repaired Android `:app:compileDebugKotlin`, offline | exit **0**, BUILD SUCCESSFUL in 13s |
 | `pnpm --filter @holocene/api typecheck` | exit **0** |
 | `pnpm --filter @holocene/web typecheck` | exit **0** |
 | `git diff --check` | exit **0** |
@@ -148,10 +214,15 @@ and explicit schema-root discovery were absent from that namespace; the runner
 mount/env fixes produced the retained full **191 OK** result. Proxy source has
 not changed since that green run. No test was disabled to get it green.
 
-The first Kotlin run had 26 tests / 1 failed due to a test receipt callback
+Historical first-candidate runs: the first Kotlin run had 26 tests / 1 failed due to a test receipt callback
 re-entering the polling lock; the callback was corrected, then all 26 passed.
-Final 31-test run adds preparation deadline, semantic receipt echo, active
-same-key replacement, object-failure, and preserved no-backlog cursor regressions. Gradle used offline cached
+That rejected candidate's 31-test run added preparation deadline, semantic receipt echo, active
+same-key replacement, object-failure, and preserved no-backlog cursor regressions.
+The repair then passed 41 tests after the final source edit, including all ten
+review repairs/controls above. Proxy code/tests/runner and root API/web sources
+are unchanged by this repair: their actual independent-review passes (191 proxy
+tests; API/web typechecks exit 0) are reused, not re-run or represented as new
+measurements. Gradle used offline cached
 dependencies, `ANDROID_HOME=/home/delorenj/Android/Sdk`,
 `GRADLE_USER_HOME=/home/delorenj/.gradle`, and `heavy` (which reported its
 nice/ionice fallback). JVM tests use in-memory synthetic transports/stores/player,
@@ -163,10 +234,12 @@ without resolving or printing credentials.
 
 Concise raw logs/probe are retained under
 `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc122-candidate/`.
-They are private verification scratch, not application source or a public artifact.
-The required global `git unpushed` sweep exited **1**, reporting unrelated local
-work across 444 repo/worktree entries. It was read-only; none was adopted,
-stashed, reset, switched or committed. This lane is verified separately as clean
+Repair compile/test logs are in the same profile scratch under
+`holoc122-repair/`. The final XML was read for actual counts. These are private
+verification scratch, not application source or a public artifact.
+The required repair-turn global `git unpushed` sweep exited **1**, reporting
+local work across 448 repo/worktree entries before this candidate push. It was
+read-only; no unrelated work was adopted, stashed, reset, switched or committed. This lane is verified separately as clean
 and synchronized after its explicit-path candidate push.
 
 No `/advisor` executable/tool was available in this carrier; parent independent
@@ -182,14 +255,17 @@ review remains the requested source acceptance step.
    and natural completion tested, no public URL bypass.
 3. **Fail closed:** missing/unconfigured/malformed/unavailable/stale/corrupt or
    timed-out authority/storage, raw/list failures and integrity mismatches deny;
-   active players stop/release on authority failure/timeout.
+   cancellation remains responsive during blocked native preparation, and uncertain
+   output remains fenced across service replacement until release is confirmed.
 4. **No stale grant:** final checks at every edge, durable monotonicity and
    retirement, same-key replacement between LIST/GET/prepare/start and active
-   playback, bounded late-completion fences; restart regression included.
+   playback, bounded late-completion fences and durable exact output tokens;
+   failed-close/recreate and orphan-intent regressions included.
 5. **Contract-faithful doubles:** strict synthetic v1 wire, exact metadata/raw
    digest, durable-store reconstruction, observed-active receipts, failure,
    release failure, timeout, unchanged-refresh continuation and between-check
-   generation changes through the composed real service seam.
+   generation changes, transport byte mutation and blocked prepare across native
+   lifecycle actions through the composed real service seam.
 6. **HOLOC-120 agreement/dependency:** exact contract source SHA/hashes above;
    unresolved producer is failure, no empty-success substitute. Source positive
    injection is complete; actual production entrypoints still fail closed until
@@ -206,7 +282,7 @@ export TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch
 git branch --show-current
 git rev-parse HEAD
 git status --short
-git diff d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea HEAD -- services/upload-proxy apps/reply-player
+git diff 59c91be07355e70ed343255f089b3b11efb4e530 HEAD -- services/upload-proxy apps/reply-player
 # Run only if code changed or an independent reviewer needs a fresh result:
 services/upload-proxy/run-private-tests.sh
 (cd apps/reply-player && ANDROID_HOME=/home/delorenj/Android/Sdk \
@@ -216,7 +292,7 @@ pnpm --filter @holocene/api typecheck
 pnpm --filter @holocene/web typecheck
 ```
 
-Next is PM independent review of the immutable pushed candidate. Address concrete
+Next is PM independent re-review of the immutable pushed candidate. Address concrete
 findings in this same branch and push only explicit owned paths. Do not switch or
 modify shared main; do not infer landing/deploy authority from green checks.
 Parent HOLOC-119 retains real transport/credential/enrollment/inventory rollout,
