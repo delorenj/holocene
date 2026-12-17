@@ -1,4 +1,31 @@
-# HOLOC-118 checkpoint — private watcher gate remains unreliable
+# HOLOC-118 checkpoint — additional fixture fixes; gate still unreliable
+
+## Latest continuation (do not land)
+
+Code candidate `6cd81adcc454367191dd8512b4e4a876d3d63cc0`; validation-only integrated candidate `60ae657efe2ec6e68569c5b3c14ac307e200fcfb`, joining that code with preserved HOLOC-109 `fd3f208ed7ee69fce9d07c3e4c5665a9507734cf`. This report is a subsequent documentation-only commit; resolve branch tip with `git rev-parse HEAD`. Independent review remains outstanding. No claim that HOLOC-109 is safe or authorized to restart; original worktree untouched.
+
+**Trace:** `AnswerThenBackground.test_only_a_background_line_gets_a_spoken_acknowledgement` stops driving once the second command is present; `_mark_dispatched` and its fact may still be executing in the watcher's dispatch pool. `MemoHarness.tearDown` formerly restored `EMITS` before calling `shutdown(wait=False)`. Both shared `MemoHarness` and `PromptIntegrity` now join their pools and drain the asynchronous fact queue before restoring shared data; subclass mocks are stopped after parent teardown. Prefetch completions are also waited for. A new event-driven regression blocks that specific follow-up after command publication, releases it during shutdown, and asserts both dispatch facts. There is no new skip or weakened pre-existing assertion. These changes improve isolation but do not establish the entire suite is reliable.
+
+The runner now executes `private-gate-probe.py` in the same bwrap topology before discovery, failing on unexpected environment, non-loopback interfaces, host credential/state paths, writable source mounts or missing private loopback; it records SHA-256 for each pinned Git source export. Fixed `/home/delorenj/.hermes` inside the namespace is required by existing `test_voice_adapter_entrypoints.py` constants; only exported sources are mounted there, not the host HOME. Probe is a bounded check, not proof against all possible host information channels. System `/usr` is host-provided. No secret values were intentionally exported: allowlist names only committed router/cache, Jev, car skill, Hermes and Vox source files; review their exact pinned blobs independently.
+
+All runs used `TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch heavy /usr/bin/python3 -B services/inbox-watcher/run-private-gate.py`. Logs in that scratch directory, not committed:
+
+| Run | Candidate | Result |
+|---|---|---|
+| `holoc118-r3.log`, `holoc118-integrated-r3.log` | `b5e3643`, `0c01488` | probe exit 1: bwrap adds `PWD`; suite did not run |
+| `holoc118-r4.log`, `holoc118-integrated-r4.log` | `91012c8`, `874029f` | probe exit 1: Python adds `LC_CTYPE`; suite did not run |
+| `holoc118-r5.log` | `2773210` | exit 0, 732 tests, 382.970s, 1 skip |
+| `holoc118-integrated-r5.log` | `ff4571f` | exit 1, 736 tests, 393.392s, 1 failure, 1 skip: new regression blocked holding watcher mutex until its timeout; corrected in `6cd81ad` |
+| `holoc118-r6.log` | `6cd81ad` | exit 1, 732 tests, 506.814s, 2 failures, 1 error, 1 skip: real router digest HTTP 401; phone retry round count; voice-publication Probe P withdrawn/live-set mismatch |
+| `holoc118-integrated-r6.log` | `60ae657` | exit 1, 736 tests, 518.707s, 1 error, 1 skip: real router digest HTTP 401 |
+| `holoc118-integrated-serial.log` | `60ae657` | exit 0, 736 tests, 416.037s, 1 skip |
+| `holoc118-serial.log` | `6cd81ad` | exit 1, 732 tests, 495.640s, 3 failures, 1 skip: `DeskWait.test_a_desk_that_answers_before_the_third_mark_never_says_the_third_cue`, `FallThrough.test_the_gap_between_the_last_spoken_thing_and_the_next_never_passes_the_bound` (both cue-wait deadlines), `PublicationRaces.test_probe_p_cancel_during_reupload_of_an_announced_chunk_removes_each_object_once_never_advertised` (withdrawn set contains c03 but fake store lacks it) |
+
+The two r6 suites ran concurrently; serial runs were subsequently attempted to investigate resource contention. A passing serial integrated run does not explain or waive the other failures. The latest serial own suite remains red: investigate scheduling/clock determinism and the Probe P assertion against unchanged base in the identical sandbox if application-vs-test attribution is disputed. Do not weaken deadlines or assertions or silently rerun until green. Both corrected-candidate runs reached the new ATB regression and it passed. The only skip in all completed runs is the existing live registry test described below. No full green run on final own code was obtained.
+
+---
+
+# Earlier checkpoint — private watcher gate unreliable
 
 ## Decision
 
