@@ -1,4 +1,23 @@
-# HOLOC-118 checkpoint — additional fixture fixes; gate still unreliable
+# HOLOC-118 checkpoint — review repairs incomplete; do not land
+
+## Independent-review continuation
+
+Fetched and merged origin/main `59ddaa4f74e0101db31aa9010c193b0123817e65` without rebase (merge `ed6fb5cc3b00a9d37f64d9594ed25abf576b0cf9`); inspected its three-file delta: two systemd drop-ins and one watcher systemd service, no Python code. Review repair checkpoint is `edf07eebc80a02669ec3fe3a3a7187caa540fbd3`; temporary integrated candidate `52f2e85c002a22146e2c90fe327cc805faf84b05` includes preserved HOLOC-109 `fd3f208` and main. Do not land either. Original HOLOC-109 worktree was not edited.
+
+Changes: implemented a cue-publication event gate for two review-specified tests (real route decision remains in path), controllable retry clock preserving two failed rounds and release assertions, real-upload c03 landed event for Probe P without removing its equality assertion, bounded standalone crash socket guard (connect/connect_ex/bind/listen) and no-server shared import for `HOLOC_TEST_NO_NETWORK=1` unless private loopback is explicitly requested. Runner now rejects dirty tracked changes and prints HEAD and archive SHA-256. The router test prints synthetic Bao response timings. **These changes are partial, not accepted:** no exact queued-but-unlanded test was added; the Probe P original named c01-mid-upload cancellation scenario is no longer exercised by that test and must be restored as a separate exact-schedule regression; crash import isolation needs a subprocess regression proving bind/listen are prohibited from before import; no full pinned-blob non-secret audit was completed. `WATCHER-GATE.md` still needs updating for clean-tree and standalone behavior. Hold helper must be applied at the neighboring class of affected tests while retaining stale/latency checks; its added wall deadline also needs review.
+
+Targeted command was `TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch heavy /usr/bin/python3 -B /home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc118-worker-targeted.py`: exit 0, 13 tests in 11.096s, no skips, on `edf07ee`. Router Bao synthetic waits were 1.0557s, 1.0504s and 1.0501s. This passing sample does not establish cause of intermittent router 401; reader-boundary timing/outcome instrumentation and root-cause fix remain required. No auth assertion/deadline changed.
+
+One full gate per user instruction, serial, command `TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch heavy /usr/bin/python3 -B services/inbox-watcher/run-private-gate.py`:
+
+* Own `edf07ee`: exit 1, 732 tests in 482.746s, 2 failures, 1 permitted existing live-registry skip. Failures were `DeskWait.test_the_cue_speaks_in_the_registered_profile_voice_over_a_tile_voice_and_falls_back_when_vox_lacks_it` and `DeskWait.test_the_phrasebank_serves_the_cue_from_disk_after_its_first_render`. Scratch log `holoc118-review-own-full.log`.
+* Integrated `52f2e85`: exit 1, 736 tests in 1032.861s, 5 failures, 1 error, 1 permitted existing live-registry skip. Router returned 401; hold tests for non-banked voice, registered voice, phrasebank and on-call keepalive failed; `Pipeline.test_26_a_gateway_turn_timeout_is_its_own_final_outcome` failed. Scratch log `holoc118-review-integrated-full.log`. Host timing was visibly much slower; do not attribute failures conclusively to load or weaken assertions.
+
+The clean-tree probe passed both. Full results are red; no extra full runs were attempted. Typechecks were not run; this is an unaccepted Python fixture/runner checkpoint. No actual-source secret audit, standalone pre-import socket probe, or corrected final integrated gate was completed. Parent must coordinate continued repair and independent re-review; no deployment, deletion authority, restart or board mutation occurred.
+
+---
+
+# Previous checkpoint — additional fixture fixes; gate still unreliable
 
 ## Latest continuation (do not land)
 
