@@ -3651,18 +3651,35 @@ class Watcher:
             rkey = reply_key_for(stamp, agent, mid)
             t1 = time.time()
             pending.append(rkey)  # an ambiguous/failed upload may still have landed
-            self._journal_audio_upload([rkey])
-            r = mc_.mc("cp", "--quiet", str(audio), mc_.s3_url(rkey), timeout=60)
-            if r.returncode != 0:
-                raise StageError("reply_upload", "mc_cp_failed", f"mc cp rc={r.returncode}: {r.stderr.strip()[-300:]}")
-            stat = mc_.s3_stat(rkey)
-            if not stat:
-                raise StageError("reply_upload", "not_visible", f"uploaded {rkey} but mc stat cannot see it")
+            coordinator = getattr(self, 'withdrawal_coordinator', None)
+            self._journal_audio_upload([rkey], coordinated=coordinator is not None)
+            generation = None
+            if coordinator is None:
+                r = mc_.mc("cp", "--quiet", str(audio), mc_.s3_url(rkey), timeout=60)
+                if r.returncode != 0:
+                    raise StageError("reply_upload", "mc_cp_failed", f"mc cp rc={r.returncode}: {r.stderr.strip()[-300:]}")
+                stat = mc_.s3_stat(rkey)
+                if not stat:
+                    raise StageError("reply_upload", "not_visible", f"uploaded {rkey} but mc stat cannot see it")
+            else:
+                raw = audio.read_bytes()
+                generation = self._coordinated_reply_upload(m, rkey, raw, owner)
+                stat = {'size': len(raw)}
             journey = time.time() - m.get("received_ts", m.get("detected_ts", time.time()))
             t_up = time.time()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         with self.mu:
+            if generation:
+                assert coordinator is not None
+            if generation and not coordinator.authority.is_active(generation):
+                pending.clear()
+                return
+            if generation and not self._reply_current(m, owner):
+                assert coordinator is not None
+                coordinator.authority.cancel_owner(self.withdrawal_route, m['key'], owner)
+                self._recover_authority()
+                return
             if not self._require_reply_current(m, owner):
                 return
             m["reply_key"] = rkey
@@ -4494,6 +4511,40 @@ class Watcher:
         audio, engine, owner = self._render_reply_chunk(m, " ".join(parts), tmp, steps, prio, owner)
         return (audio, engine, owner) if audio is not None else None
 
+    def _coordinated_reply_upload(self, m: dict, key: str, raw: bytes, owner: dict) -> str:
+        """Reserve, transfer and finalize a car reply under its captured rendered owner.
+
+        The coordinator performs all transport I/O outside mu. SQLite is the
+        recovery source; the watcher copy is informational and may lag it.
+        """
+        coordinator = self.withdrawal_coordinator
+        assert coordinator is not None
+        route = self.withdrawal_route
+        channel = key.split('/', 1)[0]
+        def reserved(gen):
+            with self.mu:
+                if not self._reply_current(m, owner):
+                    coordinator.authority.cancel_owner(route, m['key'], owner)
+                    raise ValueError('owner changed before publication')
+                m.setdefault('authority_publications', {})[gen] = {
+                    'route': route, 'channel': channel, 'key': key,
+                    'owner': dict(owner), 'state': 'pending'}
+                self.s.save()
+        def finalize(gen, size, stamp):
+            with self.mu:
+                if not self._reply_current(m, owner):
+                    coordinator.authority.cancel_owner(route, m['key'], owner)
+                    raise ValueError('owner changed during publication')
+                coordinator.authority.finish_publication(gen, size, stamp)
+                m['authority_publications'][gen]['state'] = 'active'
+                self.s.save()
+        try:
+            return coordinator.publish(route, channel, key, raw, memo_key=m['key'],
+                                       owner=owner, reserved=reserved, finalize=finalize)
+        finally:
+            with self.mu:
+                self._recover_authority()
+
     def _publish_chunk(self, m: dict, job: dict) -> None:
         """Only the exact rendered generation can upload/announce or advance chunk cursors."""
         with self._audio_attempt(m, job["owner"]) as pending:
@@ -4513,33 +4564,7 @@ class Watcher:
                                      f"{r.stderr.strip()[-300:]}")
             else:
                 route = self.withdrawal_route
-                channel = job['ckey'].split('/', 1)[0]
-                raw = job['audio'].read_bytes()
-                def reserved(gen):
-                    with self.mu:
-                        if not self._reply_current(m, job['owner']):
-                            coordinator.authority.cancel_owner(route, m['key'], job['owner'])
-                            raise ValueError('owner changed before publication')
-                        m.setdefault('authority_publications', {})[gen] = {
-                            'route': route, 'channel': channel, 'key': job['ckey'],
-                            'owner': dict(job['owner']), 'state': 'pending'}
-                        self.s.save()
-                def finalize(gen, size, stamp):
-                    with self.mu:
-                        if not self._reply_current(m, job['owner']):
-                            coordinator.authority.cancel_owner(route, m['key'], job['owner'])
-                            raise ValueError('owner changed during publication')
-                        if not coordinator.authority.is_pending(gen):
-                            raise ValueError('publication cancelled')
-                        coordinator.authority.finish_publication(gen, size, stamp)
-                        m['authority_publications'][gen]['state'] = 'active'
-                        self.s.save()
-                try:
-                    generation = coordinator.publish(route, channel, job['ckey'], raw, memo_key=m['key'],
-                                                     owner=job['owner'], reserved=reserved, finalize=finalize)
-                finally:
-                    with self.mu:
-                        self._recover_authority()
+                generation = self._coordinated_reply_upload(m, job['ckey'], job['audio'].read_bytes(), job['owner'])
             size = job["audio"].stat().st_size
             with self.mu:
                 if generation:

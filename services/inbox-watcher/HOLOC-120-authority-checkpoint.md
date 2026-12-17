@@ -1,5 +1,9 @@
 # HOLOC-120 — source-only unfinished authority checkpoint
 
+## Latest: partial full-reply publisher follow-up (not the full publisher slice)
+
+`step_speak` now sends its car full reply through the same owner-bound SQLite/coordinator callback path as chunks when explicitly injected; the legacy unconfigured path is unchanged. A public blocked-upload cancellation test and a positive full-reply test use the real entrypoint. This is **not** the requested complete publisher slice: Earshot text/audio, narration, hold and phone retry remain guarded and unintegrated; no bucket-to-route mapping is implemented, and no production transport or consumer/deletion authority is enabled. The cross-route cancel/recovery boundary and stable cue owner still need implementation and tests before calling the slice complete. The coordinator only works under its documented sole-writer route assumption.
+
 ## Latest: chunk withdrawal coordination slice
 
 The injected Watcher coordinator is now accepted for the chunk subset. SQLite reserves the exact memo key and normalized rendered owner (command/responder identity, stamp, tile and lock nonce) in the same transaction as the generation. A durable owner fence covers cancellation even before reservation; the cancellation transaction cancels pending intents, withdraws active exact generations and retains failed/other states. `_queue_audio_withdrawal` refuses to resolve bare keys to a generation or clear current cursors; explicit stale owners cannot clear or retire newer owners. A generation/owner/key tuple cannot be reused. `cancel_memo` serializes under `mu`; object put/LIST/get and per-key flock remain outside it. Constructor recovery reads all authority rows, including orphan, pending, failed, cancelled, active and withdrawn entries; already-cancelled persisted memos reconcile matching rendered owners. Authority-owned unresolved entries remain separate from legacy key-only work.

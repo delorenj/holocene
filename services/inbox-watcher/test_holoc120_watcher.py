@@ -7,7 +7,7 @@ import time
 import unittest
 from typing import Any
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import test_assigned_voices as fixtures
 from test_inbox_watcher import iw
@@ -51,6 +51,40 @@ class ChunkIntegration(unittest.TestCase):
         job = dict(i=1, n=2, text='hello', audio=audio, ckey='replies/example-c01.ogg',
                    rkey='replies/example.ogg', owner=owner, tts_s=.1, engine=engine, t_speak=time.time())
         return authority, m, job, entered, release
+
+    def test_full_reply_public_speak_uses_authority(self):
+        a, m, _, _, _ = self.make()
+        with patch.object(iw, 'synthesize', side_effect=self.fake_synth), \
+             patch.object(iw, 'split_for_speech', return_value=['hello']):
+            self.w.step_speak(m)
+        rows = a.publications('car')
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['state'], 'active')
+        self.assertEqual(rows[0]['key'], m['reply_key'])
+        self.assertEqual(rows[0]['owner']['lock_id'], m['reply_up']['voice_owner']['lock_id'])
+
+    def test_public_cancel_during_blocked_full_reply(self):
+        a, m, _, entered, release = self.make(block=True)
+        errors = []
+        def run():
+            try:
+                self.w.step_speak(m)
+            except Exception as exc:
+                errors.append(exc)
+        with patch.object(iw, 'synthesize', side_effect=self.fake_synth), \
+             patch.object(iw, 'split_for_speech', return_value=['hello']):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.w.cancel_memo(m)
+            finally:
+                release.set()
+                thread.join(6)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(a.publications('car')[0]['state'], 'cancelled')
+        self.assertFalse(m.get('reply_up'))
+        self.w.fact_fast.assert_not_called()
 
     def test_actual_chunk_records_raw_and_list(self):
         a, m, job, _, _ = self.make()
