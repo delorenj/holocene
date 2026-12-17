@@ -954,10 +954,15 @@ class Pipeline(unittest.TestCase):
         ctl = Path(os.environ["MEMO_STATE_DIR"]) / "control"
         ctl.mkdir(exist_ok=True)
         (ctl / f"retry-{m['memo_id']}").write_text("")
-        self.w.tick()
-        self.assertEqual(m["status"], "active")
-        self.assertEqual(m["stage"], "dispatch")
-        self.assertNotIn("command_id", m)
+        # Stop at the control transition itself: the same tick otherwise starts
+        # the asynchronous new dispatch, racing the assertions below.
+        with unittest.mock.patch.object(self.w, "advance"):
+            self.w.tick()
+            self.assertEqual(m["status"], "active")
+            self.assertEqual(m["stage"], "dispatch")
+            self.assertNotIn("command_id", m)
+        self.tick_until(lambda: m.get("command_id") not in (None, cid) and m["stage"] == "await_agent")
+        self.assertNotEqual(m["command_id"], cid)
 
     def test_26b_timeout_message_is_rebuilt_when_the_fact_has_no_text(self):
         self.assertEqual(mc_.turn_timeout_message({"lane": "interactive", "elapsed_seconds": 20.1, "timeout_seconds": 20.0}),
@@ -3984,7 +3989,11 @@ class PhoneRetry(MemoHarness, unittest.TestCase):
         self.assertEqual(sum(1 for d in r["decisions"] if d["decision"] == "car_holds"), 1, "a repeated decision is written once")
 
     def test_every_failed_round_gives_the_take_back_and_the_budget_ends_it_with_the_reason(self):
-        key, m = self.released("s1-gives-up", {"total": 30.0})
+        # Do not let the tick scheduler start a concurrent real-clock retry before
+        # this controlled-clock test owns the retry state.
+        with unittest.mock.patch.object(self.w, "schedule_phone_retries"):
+            key, m = self.released("s1-gives-up", {"total": 0.6})
+        self.assertNotIn(f"phone:{key}", self.w.running)
         r = m["phone_retry"]
         # Step the real retry at a controlled clock rather than racing two
         # subprocess-backed drops against a 0.6 second wall budget.
