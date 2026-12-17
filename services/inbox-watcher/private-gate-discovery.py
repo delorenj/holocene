@@ -24,7 +24,7 @@ def leaves(suite):
 def partition(tests):
     ids = [test.id() for test in tests]
     if len(ids) != len(set(ids)):
-        raise ValueError('discovery contains duplicate test ids')
+        raise ValueError(f'discovery contains duplicate test ids: {[name for name, count in Counter(ids).items() if count > 1]}')
     if not LATENCY <= set(ids):
         raise ValueError(f'latency manifest missing: {sorted(LATENCY - set(ids))}')
     return ids, [t for t in tests if t.id() in LATENCY], [t for t in tests if t.id() not in LATENCY]
