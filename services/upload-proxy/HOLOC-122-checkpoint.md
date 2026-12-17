@@ -1,133 +1,223 @@
-# HOLOC-122 source-lane checkpoint — blocked before implementation
+# HOLOC-122 — complete source candidate, independent review pending
 
-## Continuation after owner clarification
+## Scope and recovery identity
 
-Unknown-generation legacy events are explicitly deny-only; no producer change is
-required to implement that safe default. The earlier characterization of a
-producer-contract collision as a blocker is superseded. This checkpoint is
-still **incomplete and not review-ready**, because the Reply Player positive
-admission and quiescence work below is not implemented.
+This supersedes the earlier incomplete/blocked checkpoints. Unknown-generation
+legacy push events **deny audio**, without blocking implementation or requiring
+producer edits. Non-audio memo status remains available. Both positive consumer
+pipelines are now implemented and tested; no deny constant is presented as the
+positive implementation.
 
-The proxy now preserves an optional `audio_generations` map keyed by each audio
-key field, and calls a source-only injected `Admission` from the real SSE
-handler for each live or replayed event. Unbound/unknown/unavailable audio keys
-are stripped while non-audio fields survive; no production authority is
-installed. Its strict synthetic snapshot adapter tracks revisions, identity
-bindings and retirements in memory; this is not durable across restarts, and
-it has no bounded transport or serialization with final socket write. Treat the
-positive seam as experimental, not proof that stale authority decisions are
-impossible. No receipt is issued. The Reply Player actual listing and playback
-entrypoints deny using `ReplyAdmission.available() == false`; this is only
-containment, not the requested positive implementation. Existing streaming code
-must not be enabled by flipping that function: it lacks independent download,
-raw-byte, generation and quiescence fences. `ReplyAdmissionTest` only proves
-that deny constant, not real player integration.
+* Worktree: `/home/delorenj/code/33GOD/holocene/.worktrees/holoc-122-proxy-reply-withdrawal-20261217`
+* Branch: `holoc-122-proxy-reply-withdrawal-20261217`
+* Continued from pushed checkpoint `d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea`.
+* Candidate: the commit containing this checkpoint (`git rev-parse HEAD`);
+  the exact immutable SHA and push result are returned to PM with the candidate.
+* **Stop before main landing.** PM independently reviews the candidate first.
+  No main switch/merge, deployment, restart, enrollment, credentials/permissions,
+  board write, real audio send, or physical object removal is authorized here.
+* Shared main's unrelated `.project.json` and runtime notes were not touched.
+  HOLOC-120 watcher/authority and Agent Pad/Auto are read-only and unchanged.
 
-Current actual verification: private network-isolated `python3 -B -m unittest
--v test_withdrawal_admission test_upload_proxy.PushHubBehaviour` exited 0,
-7 tests; one drives `Handler._events` through a withdrawal between subscription
-and replay, no real network or audio. `ANDROID_HOME="$HOME/Android/Sdk"
-./gradlew --offline :app:testDebugUnitTest --no-daemon` exited 0 with one
-new JVM test; this Gradle invocation was not network-namespaced, but used
-Gradle offline mode and contains no audio/network test calls. Prior online
-Gradle dependency resolution was run to recover the missing Android plugin;
-no application endpoints or real audio were contacted. Android and workspace
-builds created ignored outputs in this isolated worktree. Prior API/web checks
-remain valid for unchanged sources. The decoder, LIST, digest, positive player,
-withdrawal stop, timeout, persistence and no-false-receipt tests are not done.
+Decision (`belsky-doctrine`, `it-behaves-like-it-looks`): implement generation-bound
+admission for every replay/discovery/download/play edge at the consumer level,
+not a one-off replay filter or a permanently denied fake positive path. The
+language-local adapters consume the **same authority**, not a second authority.
+Default actual production entrypoints remain unprovisioned and fail closed.
 
-Next: replace the player's constant with an injected strict snapshot adapter and
-serialized durable revision ledger, build a generation-bound LIST/download/raw
-verification pipeline, fence asynchronous playback and refresh failure, prove
-quiescence before any receipt, and exercise actual entrypoints with private JVM
-fakes. Harden the proxy adapter for bounded I/O, persistence, and final-delivery
-races, then run relevant suites and independent review. No source is authorized
-to land or deploy merely because the deny-only paths compile.
+## Exact owned paths
 
-## Status and boundary
+```
+services/upload-proxy/upload_proxy.py
+services/upload-proxy/withdrawal_admission.py
+services/upload-proxy/test_withdrawal_admission.py
+services/upload-proxy/run-private-tests.sh
+services/upload-proxy/HOLOC-122-checkpoint.md
+apps/reply-player/README.md
+apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/WithdrawalWire.kt
+apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyAdmission.kt
+apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyPipeline.kt
+apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyWatcherService.kt
+apps/reply-player/app/src/test/java/sh/delo/holocene/replyplayer/ReplyAdmissionTest.kt
+```
 
-No acceptance criterion is claimed complete. This is a documentation-only
-checkpoint, not a review-ready implementation. Base is origin/main
-`6e6caa8a76e22b7e7e4ad8292bf081781382971f`; isolated branch
-`holoc-122-proxy-reply-withdrawal-20261217` is in
-`/home/delorenj/code/33GOD/holocene/.worktrees/holoc-122-proxy-reply-withdrawal-20261217`.
-The checkpoint commit is the current branch HEAD. Shared main was not changed.
-No deployment, restart, enrollment, credentials, physical deletion, board write,
-real audio or live service interaction was performed.
+## Implemented edges
 
-## Actual ownership and collision
+### Proxy
 
-* Proxy owns `services/upload-proxy/upload_proxy.py` and
-  `services/upload-proxy/test_upload_proxy.py`: `push_event` reduces incoming
-  facts to bare object keys, `PushHub` retains them in a replay ring and
-  `Handler._events` emits that backlog. Live queued events take a separate path
-  through the same handler. A stale event cannot safely acquire the generation
-  currently bound to its bare key: that generation could be a replacement.
-* Player owns `apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/ReplyWatcherService.kt`:
-  `newestUnplayed` parses only LIST keys and `play` passes a URL directly to
-  `MediaPlayer`, with no raw-size/digest check or ongoing withdrawal fence.
-  The player has no test source set in the baseline. This is independent Android
-  code; a Python-only adapter cannot be shared directly with it.
-* HOLOC-120 at `12bef9a958153743ba1aaff56f9087b9d433df38`, read-only, owns
-  producer/authority. Its `services/inbox-watcher/HOLOC-120-PRODUCER.md` defines
-  source-only `earshot-withdrawal.v1` snapshots and exact receipt binding. It
-  requires exact LIST size and LIST LastModified in UTC epoch milliseconds, plus
-  independently checked downloaded raw length and SHA-256. Authority returns 503
-  for unresolved publications, not an empty successful snapshot. Live routing,
-  enrollment and credentials are not implemented or authorized here.
-* That HOLOC-120 watcher's `PUSH_HINT_KEYS` and its `voiced`, `replied` and
-  `narrated` payloads carry bare keys, not the immutable authority nonce. The
-  HOLOC-122 baseline proxy drops all unknown fields in `push_event` as well.
-  Consequently checking the latest snapshot by key cannot prove that a replay
-  event refers to the currently active generation. Handling old/reordered
-  events without false authorization requires an agreed generation-bound
-  producer-to-proxy event binding or an explicitly designed deny-only behavior.
-  The producer is explicitly out of this lane and concurrent HOLOC-120 work is
-  still in progress. No overlap was edited while the contract collision is
-  unresolved.
-* Parent source checkpoint was read from
-  `fd3f208ed7ee69fce9d07c3e4c5665a9507734cf:services/inbox-watcher/HOLOC-109-20261217-checkpoint.md`.
-  Landed `apps/agent-pad/src/withdrawal.ts` at the base provides a strict
-  consumer decoder and fail-closed source adapter; its authority is not deployed.
-  No Agent Pad or Auto files were edited.
+`push_event` preserves valid optional `audio_generations[field]` bindings.
+`PushHub.publish` captures an independent event copy. Both backlog and live
+queue flow through actual `Handler._emit_event`: it serializes the audio frame
+**before** a final fresh authority read and a serialized synchronous write.
+There is no earlier successful check that acts as a later permission. An old
+bare key never acquires the latest generation by lookup. Missing/unavailable,
+invalid, stale, rebound or timed-out authority strips all audio key/binding
+fields while preserving the non-audio status and SSE identity.
 
-A snapshot-only check cannot guarantee in-flight playback quiescence by itself:
-consumer scheduling, bounded refresh/failure handling, player stop/release and
-receipt-after-quiescence must be implemented and tested together. An observed
-withdrawal is not proof that an offline or old consumer is quiescent. No receipt
-must be sent for unobserved or still-playing generations.
+`Admission` strictly decodes complete `earshot-withdrawal.v1` snapshots and uses
+an explicitly initialized, scope-bound SQLite journal with FULL synchronous
+commits. Revision, exact same-revision bytes, known immutable metadata,
+retirements and request bindings survive reconstruction. Missing/corrupt stores
+fail closed. Source read, decode, journal load and commit have a bounded worker;
+a timed-out operation never delivers, and no second read starts until it exits.
+The final write is serialized per adapter; real SSE socket writes are bounded.
+No proxy receipt is issued: socket delivery is not downstream quiescence.
 
-## Actual checks
+A final snapshot cannot atomically lock a **remote** producer against a subsequent
+withdrawal or recall bytes already handed to a socket. The independently fenced
+receiving consumer still owns final download/play admission. This source change
+does not pretend SSE publication is revocation confirmation.
 
-* `pnpm install --offline --frozen-lockfile --ignore-scripts`: exit 0, using
-  local cache only; worktree-local ignored dependencies were created.
-* Initial API and web typechecks each exited 2 without worktree dependencies;
-  after install both exited 2 because shared package outputs had not been built.
-* `pnpm --filter @holocene/bloodbank-client --filter @holocene/org-model build && pnpm --filter @holocene/api typecheck && pnpm --filter @holocene/web typecheck`: exit 0. Local ignored build outputs and TypeScript cache may have been generated.
-* Private source-only baseline replay suite: `bwrap --unshare-user --unshare-net`
-  with `/usr`, `/lib`, `/lib64` and this worktree read-only, scratch-only HOME
-  and TMPDIR, `/usr/bin/python3 -B -m unittest test_upload_proxy.PushHubBehaviour`:
-  exit 0, 2 tests. These baseline tests do not cover withdrawal and are not
-  evidence of acceptance.
-* No player test was run; no player test exists in the baseline and no player
-  implementation was changed. No contract-faithful withdrawal doubles were run.
+### Reply Player
 
-## Required continuation
+The service now composes `ReplyPipeline`, not a separate test-only path. A strict
+wire decoder rejects missing/extra/duplicate fields, malformed UTF-8, invalid
+scope/identity/timestamps, duplicate identities, unsafe numbers and oversized
+wire. The atomic scope-bound durable journal retains revision, same-revision
+wire, immutable metadata, retirements, request identities and observed-active
+history; checksum/scope/corruption failures deny. Retirement fences a generation,
+not its bare key, so legitimate later same-key generations can play.
 
-1. Coordinate with HOLOC-120 owner on binding each published audio key to its
-   immutable generation in every relevant delayed NATS fact and early push hint,
-   including separate chunk/full/progress keys, preserving that identity through
-   `push_event` and ring storage. Until that exists, suppress generation-unknown
-   replay rather than join an old event to a newer active key. Account for
-   existing unversioned/stale events and independently verify current contract.
-2. Implement a shared *contract* adapter at the consumer level (language-local
-   implementations for Python proxy and Kotlin player) without rebuilding the
-   authority. Tests must exercise actual handler/player entrypoints, monotonic
-   durable revisions and retirement, LIST provenance and raw size/hash, timeout,
-   withdrawal and same-key replacement between every check and use, and
-   playback stop/quiescence with no false receipt. Default production source
-   admission must deny until real authority wiring is separately authorized.
-3. Build and run private synthetic proxy/player suites; rerun both root
-   typechecks and obtain independent review on the exact candidate. Preserve all
-   owner paths and follow `git add -- <owned paths>` plus `git commit --only --
-   <owned paths>`. Do not land main, deploy, enroll or delete under this task.
+Listing captures immutable identity before object I/O, parses exact LIST size
+and LastModified, and independently refreshes before returning candidates.
+Download refreshes independently, checks raw length/SHA-256, then refreshes
+again. `play` repeats download/verification and fresh admission before preparing
+**local bytes**; a later fresh check gates actual start after preparation.
+No URL reaches MediaPlayer. Denied/prepared/withdrawn objects are not recorded
+as played. Object-read failure is contained and cannot reuse earlier success.
+
+The existing service poll invocation refreshes preparing/playing audio, without
+a new background clock. It stops/releases on withdrawal, same-key replacement,
+unavailable/malformed authority, bounded read/persistence timeout, pause or
+preparation timeout. Unchanged successful refresh continues legitimate playback.
+Late read/persistence completions cannot start playback or restore a cached
+positive decision. At most one unsettled operation per executor is retained.
+
+Receipt attempts require an observed-active exact retired generation and exact
+request binding, **after** stop/release has returned success. Never-observed or
+still-playing generations are not acknowledged. Failed/incorrect receipt echoes
+remain retryable on existing polls; authority idempotency handles repeats and
+restart. Receipt echo checks exact semantic fields, not JSON member order.
+A receipt is for this enrollment only, never evidence about offline/unknown/old
+consumers or authority to delete objects.
+
+## Read-only producer contract
+
+Re-read and hash-checked at HOLOC-120 candidate
+`0d5a5c289dbd8415c1f82c8cf24e69ccaff32e2a` in
+`../holoc-120-withdrawal-authority-20261217`:
+
+| Source | SHA-256 |
+|---|---|
+| `services/inbox-watcher/HOLOC-120-PRODUCER.md` | `c31a514b356cf23741a0d20b4b029770febe0d1aecd3ef7f361af369b3a705f3` |
+| `services/inbox-watcher/withdrawal_authority.py` | `8da7f310bb441c631f0d2385e8748b13d08606ec89126dd7dfa44db1a96ce120` |
+| `services/inbox-watcher/withdrawal_http.py` | `960df2948ba6f465086c809f8d792a4a0227c6f871ed1315d3e21d1d890a7e85` |
+
+Snapshot is exactly `version='earshot-withdrawal.v1', route_id, enrollment_id,
+revision, active, withdrawals`. Active items are exactly `channel,key,generation,
+sha256,size,published_at`; withdrawal items exactly `request_id,channel,key,
+generation`. Receipt fields are exactly `version,route_id,enrollment_id,
+request_id,channel,key,generation,result='withdrawn'`. Unresolved producer state
+is unavailable/503, not a successful empty snapshot. LIST LastModified is the
+producer's actual observed LIST instant normalized to UTC epoch milliseconds,
+not a publication clock; downloaded raw bytes independently prove size/digest.
+
+The parent checkpoint was read at
+`fd3f208ed7ee69fce9d07c3e4c5665a9507734cf:services/inbox-watcher/HOLOC-109-20261217-checkpoint.md`.
+
+## Actual checks and exits
+
+| Check | Actual result |
+|---|---|
+| Private focused proxy admission suite | exit **0**, **14 tests**, no failures/errors |
+| Private full proxy suite | exit **0**, **191 tests**, **OK**, no failures/errors/skips |
+| Same unchanged `Handler._events` replay ordering probe | exit **0**, 2 scenarios: exact `d7f5df4` proxy leaked an audio key after withdrawal during serialization; candidate suppressed it and retained status |
+| Reply Player `:app:testDebugUnitTest`, offline | exit **0**, **31 tests**, 0 skipped/failures/errors; Android source compiled in this run |
+| `pnpm --filter @holocene/api typecheck` | exit **0** |
+| `pnpm --filter @holocene/web typecheck` | exit **0** |
+| `git diff --check` | exit **0** |
+
+Python used `/usr/bin/python3 -B` (system Python 3.14) inside exercised
+`bwrap --unshare-user --unshare-net`: source read-only, private HOME/XDG/TMPDIR,
+only scratch writable, no host credentials/runtime state. Existing HTTP tests
+use loopback **inside** the isolated network namespace with synthetic transports.
+The runner explicitly mounts only Bloodbank validator/schema and the existing
+Earshot CLI source needed by existing integrations, not host HOME or credentials.
+The first full attempt was honestly red (6 failures, 7 errors) because `/bin/true`
+and explicit schema-root discovery were absent from that namespace; the runner
+mount/env fixes produced the retained full **191 OK** result. Proxy source has
+not changed since that green run. No test was disabled to get it green.
+
+The first Kotlin run had 26 tests / 1 failed due to a test receipt callback
+re-entering the polling lock; the callback was corrected, then all 26 passed.
+Final 31-test run adds preparation deadline, semantic receipt echo, active
+same-key replacement, object-failure, and preserved no-backlog cursor regressions. Gradle used offline cached
+dependencies, `ANDROID_HOME=/home/delorenj/Android/Sdk`,
+`GRADLE_USER_HOME=/home/delorenj/.gradle`, and `heavy` (which reported its
+nice/ionice fallback). JVM tests use in-memory synthetic transports/stores/player,
+no microphones, actual audio, host state reads or app HTTP calls. They are not
+claimed to be OS-network-namespaced. No connected device/distribution acceptance
+is claimed. Ignored Gradle and TypeScript build/cache outputs were created.
+Typechecks print the existing unresolved NPM_TOKEN config warning; they exit 0
+without resolving or printing credentials.
+
+Concise raw logs/probe are retained under
+`/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/holoc122-candidate/`.
+They are private verification scratch, not application source or a public artifact.
+The required global `git unpushed` sweep exited **1**, reporting unrelated local
+work across 444 repo/worktree entries. It was read-only; none was adopted,
+stashed, reset, switched or committed. This lane is verified separately as clean
+and synchronized after its explicit-path candidate push.
+
+No `/advisor` executable/tool was available in this carrier; parent independent
+review remains the requested source acceptance step.
+
+## Six-AC source mapping
+
+1. **Replay barrier:** actual backlog/live `_emit_event`, immutable explicit
+   binding, strict fresh authority and final handoff. Legacy/withdrawn denied;
+   source tests cover positive, delayed replay and serialization withdrawal.
+2. **Player listing/download/play:** actual service factory and engine, separately
+   refreshed LIST metadata/raw-byte/prepare/start gates; positive composed flow
+   and natural completion tested, no public URL bypass.
+3. **Fail closed:** missing/unconfigured/malformed/unavailable/stale/corrupt or
+   timed-out authority/storage, raw/list failures and integrity mismatches deny;
+   active players stop/release on authority failure/timeout.
+4. **No stale grant:** final checks at every edge, durable monotonicity and
+   retirement, same-key replacement between LIST/GET/prepare/start and active
+   playback, bounded late-completion fences; restart regression included.
+5. **Contract-faithful doubles:** strict synthetic v1 wire, exact metadata/raw
+   digest, durable-store reconstruction, observed-active receipts, failure,
+   release failure, timeout, unchanged-refresh continuation and between-check
+   generation changes through the composed real service seam.
+6. **HOLOC-120 agreement/dependency:** exact contract source SHA/hashes above;
+   unresolved producer is failure, no empty-success substitute. Source positive
+   injection is complete; actual production entrypoints still fail closed until
+   separate authority transport/enrollment/provisioning/rollout is authorized.
+
+These are source/test claims for independent review, not deployment, live
+withdrawal coverage, producer acceptance of this candidate, or deletion proof.
+
+## Executable recovery / review
+
+```sh
+cd /home/delorenj/code/33GOD/holocene/.worktrees/holoc-122-proxy-reply-withdrawal-20261217
+export TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch
+git branch --show-current
+git rev-parse HEAD
+git status --short
+git diff d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea HEAD -- services/upload-proxy apps/reply-player
+# Run only if code changed or an independent reviewer needs a fresh result:
+services/upload-proxy/run-private-tests.sh
+(cd apps/reply-player && ANDROID_HOME=/home/delorenj/Android/Sdk \
+  GRADLE_USER_HOME=/home/delorenj/.gradle \
+  heavy bash ./gradlew --offline --no-daemon :app:testDebugUnitTest)
+pnpm --filter @holocene/api typecheck
+pnpm --filter @holocene/web typecheck
+```
+
+Next is PM independent review of the immutable pushed candidate. Address concrete
+findings in this same branch and push only explicit owned paths. Do not switch or
+modify shared main; do not infer landing/deploy authority from green checks.
+Parent HOLOC-119 retains real transport/credential/enrollment/inventory rollout,
+all actual-consumer coverage, runtime acceptance and physical deletion authority.
