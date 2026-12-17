@@ -65,7 +65,10 @@ def main():
     cmd = [
         'bwrap', '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
         '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
-        '--proc', '/proc', '--dev', '/dev', '--ro-bind', str(snapshot), '/repo', '--bind', str(scratch), '/scratch',
+        '--proc', '/proc', '--dev', '/dev', '--ro-bind', str(snapshot), '/repo',
+        '--dir', '/scratch',
+        *[part for name in ('home', 'config', 'state', 'cache', 'tmp')
+          for part in ('--bind', str(scratch / name), '/scratch/' + name)],
         '--dir', '/home/delorenj/.hermes',
         '--ro-bind', str(scratch / 'external/hermes'), '/home/delorenj/.hermes/hermes-agent',
         '--ro-bind', str(scratch / 'external/vox'), '/home/delorenj/.hermes/plugins/vox',
