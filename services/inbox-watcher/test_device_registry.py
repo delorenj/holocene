@@ -202,9 +202,25 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(consumer.read(path, 'Bearer ' + B)[0], 200)
 
     def test_delayed_real_router_digest_succeeds_within_native_deadline(self):
+        bao_times = []
+        router_times = []
+        real_run = registry.subprocess.run
+        def traced_run(args, *pos, **kw):
+            if not isinstance(args, (list, tuple)) or not any(str(v).endswith('/op-router') for v in args):
+                return real_run(args, *pos, **kw)
+            started = time.monotonic()
+            try:
+                result = real_run(args, *pos, **kw)
+                router_times.append((round(time.monotonic() - started, 3), 'ok', result.returncode, round(kw.get('timeout', 0), 3)))
+                return result
+            except Exception as exc:
+                router_times.append((round(time.monotonic() - started, 3), type(exc).__name__, getattr(exc, 'returncode', None), round(kw.get('timeout', 0), 3)))
+                raise
         class Bao(BaseHTTPRequestHandler):
             def do_GET(self):
+                started = time.monotonic()
                 time.sleep(1.05)
+                bao_times.append((self.path.rsplit('/', 1)[-1], time.monotonic() - started))
                 item = self.path.rsplit('/', 1)[-1]
                 value = {'a' * 26: A, 'b' * 26: B, 'u' * 26: UP}.get(item)
                 if not value:
@@ -231,7 +247,8 @@ class RegistryTests(unittest.TestCase):
             for srv in (bao, jev): threading.Thread(target=srv.serve_forever, daemon=True).start()
             token = root / 'token'; token.write_text('synthetic')
             cfg = root / 'router.json'; cfg.write_text(json.dumps({'mode': 'primary', 'bao_addr': f'http://127.0.0.1:{bao.server_port}', 'token_file': str(token)}))
-            with patch.dict(os.environ, {'OP_ROUTER_CONFIG': str(cfg), 'XDG_STATE_HOME': str(root / 'state')}):
+            with patch.dict(os.environ, {'OP_ROUTER_CONFIG': str(cfg), 'XDG_STATE_HOME': str(root / 'state')}), \
+                 patch.object(registry.subprocess, 'run', side_effect=traced_run):
                 consumer = pad_digest.Consumer({}, None, lambda *a: b'', jev_url=f'http://127.0.0.1:{jev.server_port}', route=lambda _: {'ok': True}, registry_path=f.registry, upstream_ref=RU)
                 relay = pad_digest.server(consumer, 0); threading.Thread(target=relay.serve_forever, daemon=True).start()
                 try:
@@ -241,6 +258,7 @@ class RegistryTests(unittest.TestCase):
                         self.assertEqual(response.status, 200); self.assertEqual(json.load(response)['status'], 'available')
                     self.assertLess(time.monotonic() - start, 4.2)
                 finally:
+                    print('synthetic Bao timing:', bao_times, 'router boundary:', router_times, flush=True)
                     for srv in (relay, bao, jev): srv.shutdown(); srv.server_close()
 
     def test_real_http_admission_bounds_and_upstream_refresh(self):

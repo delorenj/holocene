@@ -576,9 +576,8 @@ class PublicationRaces(unittest.TestCase):
         store.fail_cp = set()
         store.ops.clear(), store.held.clear()
 
-    def test_probe_p_cancel_during_reupload_of_an_announced_chunk_removes_each_object_once_never_advertised(self):
-        """Probe P: c01 and c02 announced, the retry attempt re-uploads c01 and a cancel lands mid upload. The inner publisher
-        attempt must not delete c01 while the cursor lists it; the outer attempt withdraws and removes it exactly once."""
+    def test_probe_p_cancel_while_reupload_is_blocked_and_c03_queued_unlanded(self):
+        """Keep c01 in transport until c03 is queued, then cancel before it can land."""
         m = self.ready()
         store = self.store()
         self.w.fact_fast.side_effect = lambda *a, **kw: None
@@ -586,20 +585,110 @@ class PublicationRaces(unittest.TestCase):
         self.partial_round(m, store, parts)
         announced = set(m["voiced_keys"].values())
         self.assertEqual(len(announced), 2)
-        entered, release = threading.Event(), threading.Event()
+        stamp = iw.mc_.parse_iso(m["reply_stamp"])
+        c03 = iw.chunk_key_for(stamp, m["agent"], m["memo_id"], 3, 3)
+        entered, release, queued = threading.Event(), threading.Event(), threading.Event()
+        real_executor = iw.concurrent.futures.ThreadPoolExecutor
+        def executor(*args, **kwargs):
+            pool = real_executor(*args, **kwargs)
+            submit = pool.submit
+            def observed(fn, *a, **kw):
+                future = submit(fn, *a, **kw)
+                if len(a) > 1 and isinstance(a[1], dict) and a[1].get("ckey") == c03:
+                    queued.set()
+                return future
+            pool.submit = observed
+            return pool
         def gate(action, key):
             if action == "cp" and "c01of03" in key:
                 entered.set()
-                self.assertTrue(release.wait(5))
+                if not release.wait(10):
+                    raise TimeoutError("c01 release")
+        errors = []
+        def work(tmp):
+            try:
+                self.w._voice_chunks(m, parts, stamp, Path(tmp), time.time())
+            except BaseException as exc:
+                errors.append(exc)
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(iw.mc_, "mc", side_effect=self.guarded(store, m, gate)), \
+             patch.object(iw.concurrent.futures, "ThreadPoolExecutor", side_effect=executor):
+            worker = threading.Thread(target=work, args=(tmp,))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                self.assertTrue(queued.wait(10))
+                self.assertNotIn(iw.mc_.s3_url(c03), store.live)
+                with self.w.mu:
+                    self.w.cancel_memo(m)
+            finally:
+                release.set()
+                worker.join(10)
+            self.assertFalse(worker.is_alive())
+            self.w._drain_withdrawn_audio()
+        self.assertEqual(errors, [])
+        self.assertEqual(set(m["withdrawn_audio"]), announced | {c03})
+        self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in announced})
+        self.assertEqual(self.rm_counts(store), {})
+        self.assertEqual(store.violations, [])
+        self.assertNotIn("voiced_keys", m)
+        self.assertFalse(any(store.held))
+        self.assertTrue(self.w._withdrawn_audio)
+        self.assertEqual((self.w._audio_attempts, self.w._audio_claimed), ({}, {}))
+
+    def test_probe_p_cancel_during_reupload_of_an_announced_chunk_removes_each_object_once_never_advertised(self):
+        """Probe P landed control: cancel after c03 has landed but before its transport returns."""
+        m = self.ready()
+        store = self.store()
+        self.w.fact_fast.side_effect = lambda *a, **kw: None
+        parts = ["First chunk.", "Second chunk.", "Third chunk."]
+        self.partial_round(m, store, parts)
+        announced = set(m["voiced_keys"].values())
+        self.assertEqual(len(announced), 2)
+        entered, release, last_landed = threading.Event(), threading.Event(), threading.Event()
+        def gate(action, key):
+            if action == "cp" and "c01of03" in key:
+                entered.set()
+                self.assertTrue(release.wait(10))
+        def transport(action, *args, **kwargs):
+            result = self.guarded(store, m, gate)(action, *args, **kwargs)
+            if action == "cp" and "c03of03" in args[-1] and result.returncode == 0:
+                last_landed.set()
+            return result
+        # The publisher is serial: let c01 through and hold cancellation until
+        # c03 has actually landed, then cancel while c03's transport is paused.
+        c03_release = threading.Event()
+        def landed_transport(action, *args, **kwargs):
+            result = transport(action, *args, **kwargs)
+            if action == "cp" and "c03of03" in args[-1] and result.returncode == 0:
+                self.assertTrue(c03_release.wait(10))
+            return result
         stamp = iw.mc_.parse_iso(m["reply_stamp"])
-        with tempfile.TemporaryDirectory() as tmp, patch.object(iw.mc_, "mc", side_effect=self.guarded(store, m, gate)):
-            errors = self.interleave(lambda: self.w._voice_chunks(m, parts, stamp, Path(tmp), time.time()),
-                                     entered, release, lambda: self.w.cancel_memo(m))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(iw.mc_, "mc", side_effect=landed_transport):
+            errors = []
+            def work():
+                try:
+                    self.w._voice_chunks(m, parts, stamp, Path(tmp), time.time())
+                except BaseException as exc:
+                    errors.append(exc)
+            worker = threading.Thread(target=work)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                release.set()
+                self.assertTrue(last_landed.wait(10))
+                with self.w.mu:
+                    self.w.cancel_memo(m)
+            finally:
+                release.set()
+                c03_release.set()
+                worker.join(10)
+            self.assertFalse(worker.is_alive())
             self.w._drain_withdrawn_audio()
         self.assertEqual(errors, [])
         counts = self.rm_counts(store)
         self.assertEqual(counts, {})
-        self.assertTrue(announced <= set(m["withdrawn_audio"]))
+        self.assertEqual(set(m["withdrawn_audio"]), announced | {iw.chunk_key_for(stamp, m["agent"], m["memo_id"], 3, 3)})
         self.assertEqual(store.violations, [], "an object was removed while a cursor advertised it")
         self.assertEqual(store.live, {iw.mc_.s3_url(k) for k in m["withdrawn_audio"]})
         self.assertFalse(any(store.held))

@@ -10,7 +10,10 @@ Type=simple
 WorkingDirectory=%h/code/33GOD/holocene/services/inbox-watcher
 # Device secrets arrive in the ENVIRONMENT only: op run resolves the op:// refs in the env file at start
 # (op-router -> OpenBao, paid by the user manager's OP_SERVICE_ACCOUNT_TOKEN). Nothing is at rest on disk.
-ExecStart=%h/.local/bin/op run --env-file=%h/code/33GOD/holocene/services/inbox-watcher/holocene-pad-digest.env.op -- /usr/bin/python3 -u %h/code/33GOD/holocene/services/inbox-watcher/pad_digest.py
+# Registry mode (HOLOC-104/106): the same device registry as holocene-api, so enrolled Play installs and the
+# seeded sideload credential both authenticate. The two vars are set AFTER op run on purpose: op run resolves
+# every op:// value in its environment, and the Jev upstream must stay a reference (read per request).
+ExecStart=%h/.local/bin/op run --env-file=%h/code/33GOD/holocene/services/inbox-watcher/holocene-pad-digest.env.op -- /usr/bin/env HOLOCENE_DEVICE_REGISTRY=%h/.local/share/holocene/auto/device-registry.json HOLOCENE_JEV_UPSTREAM_REF=op://DeLoSecrets/tr8zqze67sgjg7uvww2qwwzg0v/secret /usr/bin/python3 -u %h/code/33GOD/holocene/services/inbox-watcher/pad_digest.py
 Environment=HOLOCENE_PAD_DIGEST_ENABLED=1
 # The docker0 gateway, not loopback and never 0.0.0.0: Traefik runs in Docker and reaches this as
 # host.docker.internal:8769 (the form-intake / target-watch-sink pattern). The route is Path-limited to

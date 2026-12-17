@@ -6,6 +6,7 @@ environment before the watcher is imported. Run with the rest:
 """
 import json
 import sqlite3
+import threading
 import time
 import unittest
 import unittest.mock
@@ -280,6 +281,50 @@ class AnswerThenBackground(MemoHarness, unittest.TestCase):
         self.tick_until(lambda: len(self.cmds(key)) == 2)
         self.assertEqual(VOX_TEXTS, [f"Holocene PM. {iw.FOLLOWUP_ACK}"])
 
+    def test_fixture_joins_late_atb_dispatch_before_restoring_log(self):
+        key, m = self.to_await("atb-only-line-regression")
+        journal(m["command_id"], "holocene-pm")
+        hermes_session("holocene-pm", m["memo_id"], "BACKGROUND: build the navi UI", ts=time.time())
+        entered, release = threading.Event(), threading.Event()
+        original = self.w._mark_dispatched
+        def blocked_mark(memo, cid, ids, ms, prompt_chars=None):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("test failed to release dispatch")
+            return original(memo, cid, ids, ms, prompt_chars)
+        failures = []
+        def drive():
+            try:
+                self.tick_until(entered.is_set)
+            except BaseException as error:
+                failures.append(error)
+        with unittest.mock.patch.object(self.w, "_mark_dispatched", side_effect=blocked_mark):
+            driver = threading.Thread(target=drive, daemon=True)
+            driver.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                # The dispatch owns the watcher mutex; drive may still be inside
+                # tick. Release and join it before closing the worker pools.
+                real_shutdown = self.w.shutdown
+                def release_during_shutdown(wait=True):
+                    self.assertTrue(wait)
+                    release.set()
+                    driver.join(10)
+                    self.assertFalse(driver.is_alive())
+                    if failures:
+                        raise failures[0]
+                    return real_shutdown(wait=wait)
+                with unittest.mock.patch.object(self.w, "shutdown", side_effect=release_during_shutdown):
+                    from test_inbox_watcher import settle_fixture_watcher
+                    settle_fixture_watcher(self.w)
+                self.assertEqual(len(self.cmds(key)), 2)
+                dispatched = self.of_type("dispatched", key)
+                self.assertEqual(len(dispatched), 2)
+                self.assertTrue(self.w.facts.wait_idle(0))
+            finally:
+                release.set()
+                driver.join(10)
+
     def test_a_marker_with_nothing_after_it_never_says_done(self):
         key, m = self.to_await("atb-empty-line")
         journal(m["command_id"], "holocene-pm")
@@ -358,9 +403,13 @@ class Detached(MemoHarness, unittest.TestCase):
         self.ty.start()
 
     def tearDown(self):
-        self.cs.stop()
-        self.ty.stop()
-        super().tearDown()
+        # Detached dispatch and its fact emitter must finish while fake transports
+        # and the private log still belong to this fixture.
+        try:
+            super().tearDown()
+        finally:
+            self.ty.stop()
+            self.cs.stop()
 
     def wait_narration(self, timeout=5.0):
         t0 = time.time()

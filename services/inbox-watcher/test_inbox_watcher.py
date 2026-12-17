@@ -208,8 +208,15 @@ class Vox(BaseHTTPRequestHandler):
             blob = b"OggS" + b"\0" * 400
         self.send_response(200); self.send_header("Content-Length", str(len(blob))); self.end_headers(); self.wfile.write(blob)
 
-vox = HTTPServer(("127.0.0.1", 0), Vox)
-threading.Thread(target=vox.serve_forever, daemon=True).start()
+# Crash-only standalone runs promise not to bind any socket. Discovery in the
+# private gate explicitly opts into its isolated loopback Vox fixture.
+if os.environ.get("HOLOC_TEST_NO_NETWORK") == "1" and os.environ.get("HOLOC_PRIVATE_LOOPBACK") != "1":
+    class _NoNetworkVox:
+        server_port = 0
+    vox = _NoNetworkVox()
+else:
+    vox = HTTPServer(("127.0.0.1", 0), Vox)
+    threading.Thread(target=vox.serve_forever, daemon=True).start()
 
 os.environ.update({
     "MC_BIN": str(FAKE_MC), "BB_EMIT": str(FAKE_BB), "MEMO_TRANSCRIBE": str(FAKE_TRANSCRIBE),
@@ -217,6 +224,7 @@ os.environ.update({
     "MEMO_GATEWAY_STATE_FILE": str(ROOT / "gateway_state.json"),
     "MEMO_GATEWAY_DRAIN_MARKER": str(ROOT / ".drain_request.json"),
     "MEMO_HERMES_PROFILES": str(HERMES), "MEMO_VOX_URL": f"http://127.0.0.1:{vox.server_port}",
+    "MEMO_VOX_VOICE": "rick",
     "MEMO_CANDYSTORE_URL": "http://127.0.0.1:9", "MEMO_NATS_MONITOR_URL": "http://127.0.0.1:9",
     "MEMO_PAD_CLAIM_URL": "http://127.0.0.1:9/upload/claim",
     # The pipeline tests mirror every reply (no upload proxy to ask: the watcher never mirrors blind, it would wait
@@ -946,10 +954,15 @@ class Pipeline(unittest.TestCase):
         ctl = Path(os.environ["MEMO_STATE_DIR"]) / "control"
         ctl.mkdir(exist_ok=True)
         (ctl / f"retry-{m['memo_id']}").write_text("")
-        self.w.tick()
-        self.assertEqual(m["status"], "active")
-        self.assertEqual(m["stage"], "dispatch")
-        self.assertNotIn("command_id", m)
+        # Stop at the control transition itself: the same tick otherwise starts
+        # the asynchronous new dispatch, racing the assertions below.
+        with unittest.mock.patch.object(self.w, "advance"):
+            self.w.tick()
+            self.assertEqual(m["status"], "active")
+            self.assertEqual(m["stage"], "dispatch")
+            self.assertNotIn("command_id", m)
+        self.tick_until(lambda: m.get("command_id") not in (None, cid) and m["stage"] == "await_agent")
+        self.assertNotEqual(m["command_id"], cid)
 
     def test_26b_timeout_message_is_rebuilt_when_the_fact_has_no_text(self):
         self.assertEqual(mc_.turn_timeout_message({"lane": "interactive", "elapsed_seconds": 20.1, "timeout_seconds": 20.0}),
@@ -1304,6 +1317,20 @@ class ReviewGuards(unittest.TestCase):
         self.assertEqual(held, [False])
 
 
+def settle_fixture_watcher(w):
+    """Join producers before restoring fake transports or the shared fact log.
+
+    shutdown's first fact drain precedes pool shutdown, so a running stage can
+    enqueue another fact while the pools join; drain the queue again afterward.
+    """
+    w.shutdown(wait=True)
+    for slot in list(w.prefetch.values()):
+        if not slot["done"].wait(10):
+            raise AssertionError("watcher fixture prefetch did not finish")
+    if not w.facts.wait_idle(10):
+        raise AssertionError("watcher fixture facts did not finish")
+
+
 class PromptIntegrity(unittest.TestCase):
     """HOLOC-12: a prompt is never sent shortened, the object that is transcribed is the one that was discovered, and a
     memo held for an unroutable agent can be retried from the start. Memos are driven one at a time on a private State."""
@@ -1315,6 +1342,7 @@ class PromptIntegrity(unittest.TestCase):
         self.keys = []
 
     def tearDown(self):
+        settle_fixture_watcher(self.w)
         EMITS.write_text(self.before)  # the Pipeline tests count every fact in this shared log
         for k in self.keys:
             (BUCKET_DIR / k).unlink(missing_ok=True)
@@ -1589,11 +1617,11 @@ class MemoHarness:
         VOX_VOICES.clear()
 
     def tearDown(self):
+        settle_fixture_watcher(self.w)
         EMITS.write_text(self.before)
         MC_FAIL_TXT.unlink(missing_ok=True)
         for k in self.keys:
             (BUCKET_DIR / k).unlink(missing_ok=True)
-        self.w.shutdown(wait=False)
 
     def upload(self, name, content=b"OggS fake audio", agent="holocene-pm"):
         key = f"inbox/{agent}/2026/10/19/{name}.ogg"
@@ -2722,8 +2750,10 @@ class CarStatus(MemoHarness, unittest.TestCase):
         MC_PIPE_LOG.unlink(missing_ok=True)
 
     def tearDown(self):
-        self.cs.stop()
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            self.cs.stop()
 
     def drain(self):
         self.w.status_writer.drain()
@@ -3905,10 +3935,12 @@ class PhoneRetry(MemoHarness, unittest.TestCase):
         return key, m
 
     def tearDown(self):
-        for p in getattr(self, "patches", []):
-            p.stop()
-        self.patches = []
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            for p in reversed(getattr(self, "patches", [])):
+                p.stop()
+            self.patches = []
 
     def settle(self, m, key, n=300):
         self.tick_until(lambda: m["phone_retry"]["state"] == "done" and f"phone:{key}" not in self.w.running, n=n)
@@ -3957,8 +3989,22 @@ class PhoneRetry(MemoHarness, unittest.TestCase):
         self.assertEqual(sum(1 for d in r["decisions"] if d["decision"] == "car_holds"), 1, "a repeated decision is written once")
 
     def test_every_failed_round_gives_the_take_back_and_the_budget_ends_it_with_the_reason(self):
-        key, m = self.released("s1-gives-up", {"total": 0.6})
-        r = self.settle(m, key)
+        # Do not let the tick scheduler start a concurrent real-clock retry before
+        # this controlled-clock test owns the retry state.
+        with unittest.mock.patch.object(self.w, "schedule_phone_retries"):
+            key, m = self.released("s1-gives-up", {"total": 0.6})
+        self.assertNotIn(f"phone:{key}", self.w.running)
+        r = m["phone_retry"]
+        # Step the real retry at a controlled clock rather than racing two
+        # subprocess-backed drops against a 0.6 second wall budget.
+        clock = [r["since_ts"] + 0.1]
+        with unittest.mock.patch.object(iw, "time", wraps=time) as retry_time:
+            retry_time.time.side_effect = lambda: clock[0]
+            for _ in range(2):
+                self.w.phone_retry_step(m)
+                clock[0] = r["next_at"] + 0.01
+            clock[0] = r["deadline_ts"]
+            self.w.phone_retry_step(m)
         self.assertEqual(r["outcome"], "gave_up")
         self.assertGreaterEqual(r["rounds"], 2)
         self.assertEqual(self.world["owner"], None, "the take was given back after the last failed drop")
@@ -4207,10 +4253,12 @@ class PhoneRetryOnCall(MemoHarness, unittest.TestCase):
         return key, m
 
     def tearDown(self):
-        for p in getattr(self, "patches", []):
-            p.stop()
-        self.patches = []
-        super().tearDown()
+        try:
+            super().tearDown()
+        finally:
+            for p in reversed(getattr(self, "patches", [])):
+                p.stop()
+            self.patches = []
 
     def settle(self, m, key, n=300):
         self.tick_until(lambda: m["phone_retry"]["state"] == "done" and f"phone:{key}" not in self.w.running, n=n)
