@@ -45,7 +45,9 @@ route, routed only by `~/docker/core/traefik/traefik-data/dynamic/agent-pad-wing
 pane, its process and the exact text. `POST /api/wingman/crank/send` types that
 attempt once, through the crank-owned `zcrank-send --operator` (untagged, so it
 counts as a human prompt). Nothing sends in the background; nothing under the
-public `/upload/*` channel reaches a pane. The pilot-owned harvest worker (`px harvest
+public `/upload/*` channel reaches a pane.
+
+The pilot-owned harvest worker (`px harvest
 worker`) consumes the harvest command and answers with
 `bloodbank.audio.harvest.*` events, which the
 Transcripts tab reads back from the shared collection as each row's
