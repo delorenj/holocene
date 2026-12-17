@@ -33,7 +33,19 @@ click and each through `bb-emit`:
    or unknown run is refused locally (409/404) without publishing.
 
 It never publishes domain events, and no other command producer may be added
-without a further amendment here. The pilot-owned harvest worker (`px harvest
+without a further amendment here.
+
+Separately from those three Bloodbank commands, Holocene performs **one operator
+action that is not a Bloodbank command** (Jarad, 2026-12-17): the Holocene Auto
+Wingman tab's **Crank** button types the operator's own dictated,
+read-back-confirmed words into a live crank pane. It goes through
+`apps/api/src/wingman.ts` (`/api/wingman/*`, HOLOC-73 device bearer on every
+route, routed only by `~/docker/core/traefik/traefik-data/dynamic/agent-pad-wingman.yml`).
+`POST /api/wingman/crank/transcribe` issues a single-use attempt bound to the
+pane, its process and the exact text. `POST /api/wingman/crank/send` types that
+attempt once, through the crank-owned `zcrank-send --operator` (untagged, so it
+counts as a human prompt). Nothing sends in the background; nothing under the
+public `/upload/*` channel reaches a pane. The pilot-owned harvest worker (`px harvest
 worker`) consumes the harvest command and answers with
 `bloodbank.audio.harvest.*` events, which the
 Transcripts tab reads back from the shared collection as each row's
