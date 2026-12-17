@@ -22,7 +22,9 @@ class LedgerTests(unittest.TestCase):
         self.digest = hashlib.sha256(b'synthetic audio').hexdigest()
 
     def publish(self):
-        return self.a.publish('route1', 'desk', 'desk/synthetic.ogg', self.digest, 15, '2026-12-17T00:00:00.123Z')
+        generation = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', self.digest, 15)
+        self.a.finish_publication(generation, 15, '2026-12-17T00:00:00.123Z')
+        return generation
 
     def receipt(self, request, generation):
         return dict(version=VERSION, route_id='route1', enrollment_id='epoch1', request_id=request,
@@ -70,7 +72,7 @@ class LedgerTests(unittest.TestCase):
             barrier.wait()
             try:
                 successes.append(self.publish())
-            except sqlite3.IntegrityError as exc:
+            except (sqlite3.IntegrityError, ValueError) as exc:
                 failures.append(exc)
         threads = [threading.Thread(target=run) for _ in range(2)]
         for t in threads: t.start()

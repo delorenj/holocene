@@ -66,7 +66,8 @@ class Authority:
             with self._connect() as c:
                 c.executescript("""
                 BEGIN IMMEDIATE;
-                CREATE TABLE routes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision >= 0));
+                CREATE TABLE routes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision >= 0),
+                    kind TEXT NOT NULL CHECK(kind IN ('earshot','car')));
                 CREATE TABLE enrollments (route TEXT NOT NULL REFERENCES routes(id), enrollment TEXT NOT NULL,
                     device TEXT NOT NULL, PRIMARY KEY(route,enrollment), UNIQUE(device));
                 CREATE TABLE generations (generation TEXT PRIMARY KEY, route TEXT NOT NULL REFERENCES routes(id),
@@ -93,10 +94,12 @@ class Authority:
         if c.execute("UPDATE routes SET revision=revision+1 WHERE id=? AND revision<9223372036854775807", (route,)).rowcount != 1:
             raise ValueError("unknown route or revision exhausted")
 
-    def add_route(self, route):
+    def add_route(self, route, kind='earshot'):
         _identity(route)
+        if kind not in ('earshot', 'car'):
+            raise ValueError('invalid route kind')
         with self._connect() as c:
-            c.execute("INSERT INTO routes VALUES (?,0)", (route,))
+            c.execute("INSERT INTO routes VALUES (?,0,?)", (route, kind))
 
     def add_enrollment(self, route, enrollment, device):
         _identity(route); _identity(enrollment); _identity(device)
@@ -111,6 +114,9 @@ class Authority:
         generation = uuid.uuid4().hex
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            kind = c.execute('SELECT kind FROM routes WHERE id=?', (route,)).fetchone()
+            if not kind or (kind[0] == 'earshot' and channel == 'replies'):
+                raise ValueError('channel incompatible with route')
             if c.execute('SELECT 1 FROM generations WHERE route=? AND channel=? AND key=? AND active=1', (route, channel, key)).fetchone():
                 raise ValueError('active generation requires explicit withdrawal')
             c.execute('INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending'))
@@ -144,25 +150,7 @@ class Authority:
             c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=? AND state='pending'", (generation,))
 
     def publish(self, route, channel, key, sha256, size, published_at):
-        """Record only after an externally serialized successful upload and exact LIST observation."""
-        _identity(route); _object(channel, key)
-        if not isinstance(sha256, str) or not _SHA.fullmatch(sha256):
-            raise ValueError("invalid digest")
-        if type(size) is not int or not 0 <= size <= _MAX:
-            raise ValueError("invalid size")
-        if not isinstance(published_at, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", published_at):
-            raise ValueError("LIST timestamp must be UTC milliseconds")
-        dt.datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%S.%fZ")
-        generation = uuid.uuid4().hex
-        with self._connect() as c:
-            c.execute("BEGIN IMMEDIATE")
-            # The old generation becomes retired; a withdrawal must have been explicitly
-            # issued first, otherwise replacing an active generation is rejected.
-            c.execute("INSERT INTO generations VALUES (?,?,?,?,?,?,?,1)",
-                      (generation, route, channel, key, sha256, size, published_at))
-            self._bump(c, route)
-            c.execute("COMMIT")
-        return generation
+        raise RuntimeError('direct publication is disabled; use Coordinator')
 
     def withdraw(self, route, channel, key, generation):
         _identity(route); _identity(generation); _object(channel, key)
@@ -191,8 +179,9 @@ class Authority:
             c.execute("BEGIN")
             if not c.execute("SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?", (route, enrollment, device)).fetchone():
                 raise ValueError("unknown enrollment")
-            if c.execute("SELECT 1 FROM generations WHERE route=? AND active=1 AND channel='replies' UNION ALL SELECT 1 FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? AND g.channel='replies' LIMIT 1", (route, route)).fetchone():
-                raise ValueError('car route is not an Earshot snapshot')
+            kind = c.execute("SELECT kind FROM routes WHERE id=?", (route,)).fetchone()[0]
+            if kind == 'earshot' and c.execute("SELECT 1 FROM generations WHERE route=? AND channel='replies' LIMIT 1", (route,)).fetchone():
+                raise ValueError('invalid Earshot channel')
             revision = c.execute("SELECT revision FROM routes WHERE id=?", (route,)).fetchone()[0]
             active = [dict(zip(("channel", "key", "generation", "sha256", "size", "published_at"), r)) for r in
                       c.execute("SELECT channel,key,generation,sha,size,published_at FROM generations WHERE route=? AND active=1 ORDER BY generation", (route,))]

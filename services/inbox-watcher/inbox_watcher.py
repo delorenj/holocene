@@ -990,7 +990,13 @@ def memo_lane(m: dict) -> str:
 
 
 class Watcher:
-    def __init__(self, state: State, *, status_writer: StatusWriter | None = None):
+    def __init__(self, state: State, *, status_writer: StatusWriter | None = None, withdrawal_coordinator=None, withdrawal_route=None):
+        if (withdrawal_coordinator is None) != (withdrawal_route is None):
+            raise ValueError('coordinator and route must be provided together')
+        if withdrawal_coordinator is not None:
+            raise RuntimeError('authority mode is incomplete and must not be enabled')
+        self.withdrawal_coordinator = withdrawal_coordinator
+        self.withdrawal_route = withdrawal_route
         self.s = state
         self.last_list_err = None
         self.last_list_s = 0.0          # how long the last inbox listing took (paces the next one)
@@ -3206,13 +3212,15 @@ class Watcher:
             self._voice_rendered(m, choice, publication)
             return audio, engine
 
-    def _journal_audio_upload(self, keys) -> None:
+    def _journal_audio_upload(self, keys, *, coordinated=False) -> None:
         """Write ahead a conservative key inventory before any possibly landing upload.
 
         Entries deliberately remain even after success: key-only records cannot safely
         distinguish a concurrent withdrawal or later generation. They are reconciliation
         obligations, not a claim that a live publication was withdrawn.
         """
+        if getattr(self, 'withdrawal_coordinator', None) is not None and not coordinated:
+            raise RuntimeError('uncoordinated audio publisher disabled in authority mode')
         with self.mu:
             journal = self.s.data.setdefault("audio_upload_intents", {})
             for key in keys:
@@ -4415,15 +4423,41 @@ class Watcher:
                     return
                 mid, key, agent = m["memo_id"], m["key"], m["agent"]
             pending.append(job["ckey"])
-            self._journal_audio_upload([job["ckey"]])
-            r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", "--tags", CHUNK_TAGS, str(job["audio"]),
-                       mc_.s3_url(job["ckey"]), timeout=60)
-            if r.returncode != 0:
-                raise StageError("reply_upload", "mc_cp_failed", f"chunk {job['i']}/{job['n']}: mc cp rc={r.returncode}: "
-                                 f"{r.stderr.strip()[-300:]}")
+            coordinator = getattr(self, 'withdrawal_coordinator', None)
+            self._journal_audio_upload([job["ckey"]], coordinated=coordinator is not None)
+            generation = None
+            if coordinator is None:
+                r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", "--tags", CHUNK_TAGS, str(job["audio"]),
+                           mc_.s3_url(job["ckey"]), timeout=60)
+                if r.returncode != 0:
+                    raise StageError("reply_upload", "mc_cp_failed", f"chunk {job['i']}/{job['n']}: mc cp rc={r.returncode}: "
+                                     f"{r.stderr.strip()[-300:]}")
+            else:
+                route = self.withdrawal_route
+                channel = job['ckey'].split('/', 1)[0]
+                raw = job['audio'].read_bytes()
+                def reserved(gen):
+                    with self.mu:
+                        if not self._require_reply_current(m, job['owner']):
+                            raise ValueError('cancelled before publication')
+                        m.setdefault('authority_publications', {})[gen] = {
+                            'route': route, 'channel': channel, 'key': job['ckey'],
+                            'owner': dict(job['owner']), 'state': 'pending'}
+                        self.s.save()
+                def finalize(gen, size, stamp):
+                    with self.mu:
+                        if not self._require_reply_current(m, job['owner']):
+                            coordinator.authority.cancel_publication(gen)
+                            raise ValueError('cancelled during publication')
+                        coordinator.authority.finish_publication(gen, size, stamp)
+                        m['authority_publications'][gen]['state'] = 'active'
+                        self.s.save()
+                generation = coordinator.publish(route, channel, job['ckey'], raw, reserved=reserved, finalize=finalize)
             size = job["audio"].stat().st_size
             with self.mu:
                 if not self._require_reply_current(m, job["owner"]):
+                    if generation:
+                        coordinator.authority.withdraw(route, channel, job['ckey'], generation)
                     return
                 done = m.setdefault("voiced_keys", {})
                 first = str(job["i"]) not in done

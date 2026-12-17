@@ -53,6 +53,8 @@ class Tests(unittest.TestCase):
         class Transport:
             def put(self, route, key, raw):
                 self.raw = raw
+            def get(self, route, key):
+                return self.raw
             def list(self, route, key):
                 return [{'key': key, 'size': len(self.raw), 'last_modified': '2026-12-17T12:34:56.123987Z'}]
         transport = Transport()
@@ -69,9 +71,29 @@ class Tests(unittest.TestCase):
             self.assertEqual(db.execute("select state from publication_intents where key='desk/b.ogg'").fetchone()[0], 'failed')
         with self.assertRaises(sqlite3.IntegrityError): Coordinator(Authority(self.root / 'journal.db'), self.root, transport).publish('route1', 'desk', 'desk/b.ogg', raw)
 
+    def test_download_mismatch_and_direct_publish_fail_closed(self):
+        class Transport:
+            def put(self, route, key, raw):
+                pass
+            def list(self, route, key):
+                return [{'key': key, 'size': 3, 'last_modified': '2026-12-17T12:34:56.123Z'}]
+            def get(self, route, key):
+                return b'bad'
+        with self.assertRaisesRegex(ValueError, 'downloaded object'):
+            Coordinator(self.a, self.root, Transport()).publish('route1', 'desk', 'desk/c.ogg', b'abc')
+        with sqlite3.connect(self.a.path) as c:
+            self.assertEqual(c.execute("SELECT state FROM publication_intents WHERE key='desk/c.ogg'").fetchone()[0], 'failed')
+        with self.assertRaisesRegex(RuntimeError, 'direct publication'):
+            self.a.publish('route1', 'desk', 'desk/unsafe', '0' * 64, 1, '2026-12-17T00:00:00.000Z')
+
     def test_car_route_is_not_misrepresented_to_earshot(self):
-        self.a.publish('route1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1, '2026-12-17T00:00:00.000Z')
-        with self.assertRaises(ValueError): self.a.snapshot('route1', 'epoch1', 'phone1')
+        with self.assertRaises(ValueError):
+            self.a.begin_publication('route1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1)
+        self.a.add_route('car1', kind='car')
+        self.a.add_enrollment('car1', 'epoch2', 'car-device')
+        gen = self.a.begin_publication('car1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1)
+        self.a.finish_publication(gen, 1, '2026-12-17T00:00:00.000Z')
+        self.assertEqual(json.loads(self.a.snapshot('car1', 'epoch2', 'car-device'))['active'][0]['channel'], 'replies')
 
 
 if __name__ == '__main__': unittest.main()

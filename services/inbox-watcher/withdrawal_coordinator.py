@@ -19,7 +19,7 @@ class Coordinator:
         if not self.lock_dir.is_dir():
             raise ValueError('lock directory missing')
 
-    def publish(self, route, channel, key, raw):
+    def publish(self, route, channel, key, raw, *, reserved=None, finalize=None):
         if not isinstance(raw, bytes):
             raise ValueError('bytes required')
         identity = (route + '\0' + channel + '\0' + key).encode()
@@ -28,6 +28,8 @@ class Coordinator:
             fcntl.flock(lock, fcntl.LOCK_EX)
             generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw))
             try:
+                if reserved is not None:
+                    reserved(generation)
                 self.transport.put(route, key, raw)
                 entries = self.transport.list(route, key)
                 matches = [entry for entry in entries if entry.get('key') == key]
@@ -38,7 +40,13 @@ class Coordinator:
                 if parsed.tzinfo is None:
                     raise ValueError('LIST timestamp lacks zone')
                 stamp = parsed.astimezone(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-                self.authority.finish_publication(generation, matches[0]['size'], stamp)
+                observed = self.transport.get(route, key)
+                if not isinstance(observed, bytes) or len(observed) != len(raw) or hashlib.sha256(observed).digest() != hashlib.sha256(raw).digest():
+                    raise ValueError('downloaded object does not match publication')
+                if finalize is None:
+                    self.authority.finish_publication(generation, matches[0]['size'], stamp)
+                else:
+                    finalize(generation, matches[0]['size'], stamp)
                 return generation
             except BaseException:
                 self.authority.fail_publication(generation)

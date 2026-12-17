@@ -1,6 +1,16 @@
 # HOLOC-120 — source-only unfinished authority checkpoint
 
-**Not a candidate for review/landing or rollout.** This branch is a partial ledger spike; the watcher is unchanged and physical deletion remains disabled. The ledger, coordinator and adapter are not imported by production code, installed, or used to authorize a removal. A loopback-only HTTP server exists for source tests but is not started by production. No full-ticket acceptance is claimed.
+## Replacement worker checkpoint (still incomplete; do not enable or land)
+
+A synthetic-only `_publish_chunk` seam now exercises Coordinator with an exact reserved nonce, LIST metadata and downloaded-byte digest; its constructor deliberately rejects authority mode. Other audio publishers are guarded against bypass in the experimental mode but are not implemented there. Existing unconfigured behavior is unchanged. A blocked synthetic put allows another thread to acquire `Watcher.mu`, and cancellation during that put prevents a snapshot active entry. Failed puts remain unresolved across reopening. Earshot and car route kinds now separate `replies` policy; car snapshots are only source fixtures, not a consumer agreement. Direct `Authority.publish` is disabled.
+
+**Critical unresolved correctness:** retraction and normal cancellation do not bind or withdraw the captured active generation; `State.save()` does not fsync, and the authority and watcher state have no atomic cross-store recovery; a crash after SQLite finish and before watcher save/announcement can strand an active snapshot. Begin-to-reserved callback has a crash gap. The paused-after-finalize cancel, same-key stale retract, actual car and phone publications, narration, hold and retry are not covered. No mc transport, crash reconciliation, failed-removal retry state, real consumer decoder proof, or full gate was delivered. The new SQLite route schema has no migration from previous prototype databases. Never enable, expose, land or deploy this partial code as a completed authority. Full key-to-route/bucket identity and all sole-writer assumptions remain to be implemented. The state-machine integration requires a single durable owner/generation journal and cancellation/announcement transaction protocol across all these call sites; the current two independent stores cannot establish that invariant as written.
+
+Private bwrap run (`--unshare-user --unshare-net`, repo read-only, scratch-only writes, `/usr/bin/python3 -B -m unittest -v test_holoc120_watcher test_withdrawal_authority test_withdrawal_transport`) exit 0: 14 tests, 1.435s. The actual-entrypoint tests use `object.__new__` injected fake watcher and a synthetic transport, not the production constructor, mc, live buckets, or a process-kill test. `git diff --check` exit 0. No 118-owned files edited; no services, credentials, provisioning, physical delete or deployment accessed.
+
+## Earlier prototype checkpoint (historical; superseded where noted above)
+
+**Not a candidate for review/landing or rollout.** At this checkpoint the watcher was unchanged and physical deletion remained disabled. The ledger, coordinator and adapter were not imported by production code, installed, or used to authorize a removal. A loopback-only HTTP server existed for source tests but was not started by production. No full-ticket acceptance was claimed.
 
 ## Second worker turn
 
