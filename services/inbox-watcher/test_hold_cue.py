@@ -5,6 +5,7 @@ Run with the rest:
     cd services && /usr/bin/python3 -B -m unittest discover -s inbox-watcher -p 'test_*.py'
 """
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -52,6 +53,25 @@ class HoldHarness(ConverseHarness):
             r["timeout_s"] = 0.7
         self.flag(mode="on", agents="holocene-pm", routes=self.routes)
         self.slow(secs)
+
+    def say_after_cues(self, count, text="What's Holocene working on?"):
+        """Keep the real desk result behind the actual published cue boundary."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real = self.w.desk.decide
+        def controlled(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            if not release.wait(12):
+                raise AssertionError("cue publication was not released")
+            return answer
+        with unittest.mock.patch.object(self.w.desk, "decide", side_effect=controlled):
+            key, m = self.start(text)
+            try:
+                self.tick_until(lambda: len(self.holds(key)) >= count, n=240)
+            finally:
+                release.set()
+            self.tick_until(lambda: m["status"] in ("done", "failed") or m["stage"] == "await_agent", n=240)
+        return key, m
 
     def wait_for(self, pred, what, timeout=6.0):
         t0 = time.time()
@@ -119,7 +139,7 @@ class DeskWait(HoldHarness, unittest.TestCase):
     def test_a_desk_that_answers_before_the_third_mark_never_says_the_third_cue(self):
         with unittest.mock.patch.object(iw, "HOLD_CUE3_S", 5.0):
             self.slow(1.5)
-            key, m = self.say("What's Holocene working on?")
+            key, m = self.say_after_cues(2)
             self.wait_for(lambda: len(self.holds(key)) == 2, "two cues")
             time.sleep(0.2)
         self.assertEqual([d["kind"] for d in sorted(self.holds(key), key=lambda d: d["narration"])], ["hold_cue", "hold_cue2"])
@@ -352,7 +372,7 @@ class OperatorOnCall(HoldHarness, unittest.TestCase):
 class FallThrough(HoldHarness, unittest.TestCase):
     def go(self):
         self.fall_through()
-        key, m = self.say("What's Holocene working on?")
+        key, m = self.say_after_cues(2)
         self.assertEqual(m["stage"], "await_agent")
         self.assertEqual(m["conv"]["action"], "direct")
         self.wait_for(lambda: len(self.holds(key)) >= 2, "the desk-wait cues")

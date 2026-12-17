@@ -36,23 +36,15 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix='holoc-watcher-gate-', dir=os.environ['TMPDIR']))
     for name in ('home', 'config', 'state', 'cache', 'tmp', 'external/hermes', 'external/vox'):
         (scratch / name).mkdir(parents=True, exist_ok=True)
-    # Snapshot only tracked candidate content; never expose ignored runtime/config or
-    # the worktree's .git pointer. Overlay tracked edits for pre-commit runs.
+    # HEAD must name the candidate; never silently overlay dirty tracked files.
+    if subprocess.call(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--']) != 0:
+        raise SystemExit('tracked candidate differs from HEAD; commit it before running')
     snapshot = scratch / 'candidate'
     snapshot.mkdir()
     archive = subprocess.check_output(['git', '-C', str(ROOT), 'archive', 'HEAD'])
+    print(f'candidate HEAD={subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()} archive-sha256={hashlib.sha256(archive).hexdigest()}', flush=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(snapshot, filter='data')
-    tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z']).split(b'\0')
-    for item in filter(None, tracked):
-        rel = os.fsdecode(item)
-        source, dest = ROOT / rel, snapshot / rel
-        if source.is_file() and not source.is_symlink():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(source.read_bytes())
-            dest.chmod(source.stat().st_mode & 0o777)
-        elif not source.exists() and not source.is_symlink():
-            dest.unlink(missing_ok=True)
     for repo, revision, path, destination in BLOBS:
         output = scratch / destination
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +69,7 @@ def main():
         '--setenv', 'XDG_CONFIG_HOME', '/scratch/config', '--setenv', 'XDG_STATE_HOME', '/scratch/state',
         '--setenv', 'XDG_CACHE_HOME', '/scratch/cache', '--setenv', 'TMPDIR', '/scratch/tmp',
         '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'MEMO_VOX_VOICE', 'rick',
-        '--setenv', 'HOLOC_TEST_NO_NETWORK', '1',
+        '--setenv', 'HOLOC_TEST_NO_NETWORK', '1', '--setenv', 'HOLOC_PRIVATE_LOOPBACK', '1',
     ]
     print('probe:', ' '.join(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py']), flush=True)
     probe = subprocess.call(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py'])

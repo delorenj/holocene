@@ -202,9 +202,12 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(consumer.read(path, 'Bearer ' + B)[0], 200)
 
     def test_delayed_real_router_digest_succeeds_within_native_deadline(self):
+        bao_times = []
         class Bao(BaseHTTPRequestHandler):
             def do_GET(self):
+                started = time.monotonic()
                 time.sleep(1.05)
+                bao_times.append((self.path.rsplit('/', 1)[-1], time.monotonic() - started))
                 item = self.path.rsplit('/', 1)[-1]
                 value = {'a' * 26: A, 'b' * 26: B, 'u' * 26: UP}.get(item)
                 if not value:
@@ -241,6 +244,7 @@ class RegistryTests(unittest.TestCase):
                         self.assertEqual(response.status, 200); self.assertEqual(json.load(response)['status'], 'available')
                     self.assertLess(time.monotonic() - start, 4.2)
                 finally:
+                    print('synthetic Bao timing:', bao_times, flush=True)
                     for srv in (relay, bao, jev): srv.shutdown(); srv.server_close()
 
     def test_real_http_admission_bounds_and_upstream_refresh(self):

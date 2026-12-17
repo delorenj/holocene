@@ -25,9 +25,10 @@ class AudioUploadCrash(unittest.TestCase):
 
     def setUp(self):
         fixtures.PublicationRaces.setUp(self)
-        guard = patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden"))
-        guard.start()
-        self.addCleanup(guard.stop)
+        for method in ("connect", "connect_ex", "bind", "listen"):
+            guard = patch.object(socket.socket, method, side_effect=AssertionError("network forbidden"))
+            guard.start()
+            self.addCleanup(guard.stop)
         self.w.s = iw.State(self.root / "state")
         self.m = self.ready()
         self.w.s.save()

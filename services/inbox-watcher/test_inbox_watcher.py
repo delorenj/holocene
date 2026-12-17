@@ -208,8 +208,15 @@ class Vox(BaseHTTPRequestHandler):
             blob = b"OggS" + b"\0" * 400
         self.send_response(200); self.send_header("Content-Length", str(len(blob))); self.end_headers(); self.wfile.write(blob)
 
-vox = HTTPServer(("127.0.0.1", 0), Vox)
-threading.Thread(target=vox.serve_forever, daemon=True).start()
+# Crash-only standalone runs promise not to bind any socket. Discovery in the
+# private gate explicitly opts into its isolated loopback Vox fixture.
+if os.environ.get("HOLOC_TEST_NO_NETWORK") == "1" and os.environ.get("HOLOC_PRIVATE_LOOPBACK") != "1":
+    class _NoNetworkVox:
+        server_port = 0
+    vox = _NoNetworkVox()
+else:
+    vox = HTTPServer(("127.0.0.1", 0), Vox)
+    threading.Thread(target=vox.serve_forever, daemon=True).start()
 
 os.environ.update({
     "MC_BIN": str(FAKE_MC), "BB_EMIT": str(FAKE_BB), "MEMO_TRANSCRIBE": str(FAKE_TRANSCRIBE),
@@ -3977,8 +3984,18 @@ class PhoneRetry(MemoHarness, unittest.TestCase):
         self.assertEqual(sum(1 for d in r["decisions"] if d["decision"] == "car_holds"), 1, "a repeated decision is written once")
 
     def test_every_failed_round_gives_the_take_back_and_the_budget_ends_it_with_the_reason(self):
-        key, m = self.released("s1-gives-up", {"total": 0.6})
-        r = self.settle(m, key)
+        key, m = self.released("s1-gives-up", {"total": 30.0})
+        r = m["phone_retry"]
+        # Step the real retry at a controlled clock rather than racing two
+        # subprocess-backed drops against a 0.6 second wall budget.
+        clock = [r["since_ts"] + 0.1]
+        with unittest.mock.patch.object(iw, "time", wraps=time) as retry_time:
+            retry_time.time.side_effect = lambda: clock[0]
+            for _ in range(2):
+                self.w.phone_retry_step(m)
+                clock[0] = r["next_at"] + 0.01
+            clock[0] = r["deadline_ts"]
+            self.w.phone_retry_step(m)
         self.assertEqual(r["outcome"], "gave_up")
         self.assertGreaterEqual(r["rounds"], 2)
         self.assertEqual(self.world["owner"], None, "the take was given back after the last failed drop")

@@ -586,15 +586,45 @@ class PublicationRaces(unittest.TestCase):
         self.partial_round(m, store, parts)
         announced = set(m["voiced_keys"].values())
         self.assertEqual(len(announced), 2)
-        entered, release = threading.Event(), threading.Event()
+        entered, release, last_landed = threading.Event(), threading.Event(), threading.Event()
         def gate(action, key):
             if action == "cp" and "c01of03" in key:
                 entered.set()
-                self.assertTrue(release.wait(5))
+                self.assertTrue(release.wait(10))
+        def transport(action, *args, **kwargs):
+            result = self.guarded(store, m, gate)(action, *args, **kwargs)
+            if action == "cp" and "c03of03" in args[-1] and result.returncode == 0:
+                last_landed.set()
+            return result
+        # The publisher is serial: let c01 through and hold cancellation until
+        # c03 has actually landed, then cancel while c03's transport is paused.
+        c03_release = threading.Event()
+        def landed_transport(action, *args, **kwargs):
+            result = transport(action, *args, **kwargs)
+            if action == "cp" and "c03of03" in args[-1] and result.returncode == 0:
+                self.assertTrue(c03_release.wait(10))
+            return result
         stamp = iw.mc_.parse_iso(m["reply_stamp"])
-        with tempfile.TemporaryDirectory() as tmp, patch.object(iw.mc_, "mc", side_effect=self.guarded(store, m, gate)):
-            errors = self.interleave(lambda: self.w._voice_chunks(m, parts, stamp, Path(tmp), time.time()),
-                                     entered, release, lambda: self.w.cancel_memo(m))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(iw.mc_, "mc", side_effect=landed_transport):
+            errors = []
+            def work():
+                try:
+                    self.w._voice_chunks(m, parts, stamp, Path(tmp), time.time())
+                except BaseException as exc:
+                    errors.append(exc)
+            worker = threading.Thread(target=work)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                release.set()
+                self.assertTrue(last_landed.wait(10))
+                with self.w.mu:
+                    self.w.cancel_memo(m)
+            finally:
+                release.set()
+                c03_release.set()
+                worker.join(10)
+            self.assertFalse(worker.is_alive())
             self.w._drain_withdrawn_audio()
         self.assertEqual(errors, [])
         counts = self.rm_counts(store)
