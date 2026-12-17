@@ -57,7 +57,10 @@ def _json_record(line):
 
 
 class McTransport:
-    def __init__(self, routes, mc, alias, scratch_dir):
+    def __init__(self, routes, mc, alias, scratch_dir, *, canonical_endpoint):
+        if not isinstance(canonical_endpoint, str) or not canonical_endpoint.startswith('https://') or canonical_endpoint.endswith('/') or any(ch.isspace() for ch in canonical_endpoint):
+            raise ValueError('explicit canonical endpoint required')
+        self._endpoint = canonical_endpoint
         if not isinstance(routes, dict) or not routes or not callable(mc):
             raise ValueError('explicit route map and callback required')
         if not isinstance(alias, str) or not _ID.fullmatch(alias):
@@ -73,6 +76,11 @@ class McTransport:
         self._scratch = Path(scratch_dir)
         if not self._scratch.is_dir():
             raise ValueError('scratch directory missing')
+
+    def canonical_namespace(self, route):
+        if route not in self._routes:
+            raise ValueError('unknown route')
+        return self._endpoint + '/' + self._routes[route]
 
     def _target(self, route, key):
         if not isinstance(route, str) or route not in self._routes:

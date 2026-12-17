@@ -47,7 +47,7 @@ class TransportTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.fake = FakeMc()
         self.routes = {'car': 'car-bucket', 'phone': 'phone-bucket'}
-        self.t = McTransport(self.routes, self.fake, 'demo', self.root)
+        self.t = McTransport(self.routes, self.fake, 'demo', self.root, canonical_endpoint='https://private.invalid')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -132,7 +132,7 @@ class TransportTests(unittest.TestCase):
         for routes, alias in [({'a': '../bucket'}, 'demo'), ({'bad/route': 'bucket'}, 'demo'),
                               ({'a': 'bucket'}, '../alias'), ({}, 'demo')]:
             with self.assertRaises(ValueError):
-                McTransport(routes, self.fake, alias, self.root)
+                McTransport(routes, self.fake, alias, self.root, canonical_endpoint='https://private.invalid')
 
     def test_coordinator_end_to_end_with_fake_object_io(self):
         authority = Authority.initialize(self.root / 'ledger.sqlite')
@@ -144,6 +144,15 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(authority.is_active(generation))
         self.assertEqual(self.fake.upload, data)
         self.assertEqual([c[0][0] for c in self.fake.calls], ['cp', 'ls', 'cp'])
+
+    def test_mc_namespace_identity_rejects_alias_and_missing_endpoint(self):
+        with self.assertRaises(TypeError):
+            McTransport(self.routes, self.fake, 'demo', self.root)
+        aliases = McTransport({'one': 'car-bucket', 'two': 'car-bucket', 'three': 'other-bucket'},
+                              self.fake, 'different-alias', self.root, canonical_endpoint='https://private.invalid')
+        self.assertEqual(aliases.canonical_namespace('one'), self.t.canonical_namespace('car'))
+        self.assertEqual(aliases.canonical_namespace('one'), aliases.canonical_namespace('two'))
+        self.assertNotEqual(aliases.canonical_namespace('one'), aliases.canonical_namespace('three'))
 
     def test_get_maximum_read_enforced(self):
         self.fake.download = b'x' * (_MAX + 1)

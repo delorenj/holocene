@@ -22,7 +22,9 @@ class Coordinator:
     def publish(self, route, channel, key, raw, *, memo_key=None, owner=None, reserved=None, finalize=None):
         if not isinstance(raw, bytes):
             raise ValueError('bytes required')
-        identity = (route + '\0' + channel + '\0' + key).encode()
+        namespace = self.transport.canonical_namespace(route)
+        self.authority.bind_namespace(route, namespace)
+        identity = (namespace + '\0' + key).encode()
         name = hashlib.sha256(identity).hexdigest() + '.lock'
         with open(self.lock_dir / name, 'a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -48,6 +50,7 @@ class Coordinator:
                     self.authority.finish_publication(generation, matches[0]['size'], stamp)
                 else:
                     finalize(generation, matches[0]['size'], stamp)
+                self.authority.mark_announced(generation)
                 return generation
             except BaseException:
                 self.authority.fail_publication(generation)

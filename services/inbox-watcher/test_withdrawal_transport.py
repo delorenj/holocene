@@ -51,6 +51,7 @@ class Tests(unittest.TestCase):
 
     def test_coordinator_uses_list_and_retains_failure(self):
         class Transport:
+            def canonical_namespace(self, route): return 'https://private.invalid/' + route
             def put(self, route, key, raw):
                 self.raw = raw
             def get(self, route, key):
@@ -73,6 +74,7 @@ class Tests(unittest.TestCase):
 
     def test_ownerless_upload_lands_then_throws_is_in_restart_inventory(self):
         class StoreThenFail:
+            def canonical_namespace(self, route): return 'https://private.invalid/' + route
             def __init__(self):
                 self.objects = {}
             def put(self, route, key, raw):
@@ -86,9 +88,53 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]['key'], rows[0]['state'], rows[0]['memo_key'], rows[0]['owner']),
                          ('desk/ambiguous.ogg', 'failed', None, None))
+        with self.assertRaisesRegex(RuntimeError, 'possible external bytes'):
+            Authority(self.a.path).snapshot('route1', 'epoch1', 'phone1')
+        self.assertEqual(self.a.reconcile_unresolved(rows[0]['generation']), 'failed')
+        with self.assertRaisesRegex(RuntimeError, 'possible external bytes'):
+            self.a.snapshot('route1', 'epoch1', 'phone1')
+
+    def test_unannounced_callback_failure_and_recovery(self):
+        class Transport:
+            def canonical_namespace(self, route): return 'https://private.invalid/' + route
+            def put(self, route, key, raw): self.raw = raw
+            def get(self, route, key): return self.raw
+            def list(self, route, key):
+                return [dict(key=key, size=len(self.raw), last_modified='2026-12-17T00:00:00Z')]
+        coordinator = Coordinator(self.a, self.root, Transport())
+        def finalize(gen, size, stamp):
+            self.a.finish_publication(gen, size, stamp)
+            raise RuntimeError('watcher save failed')
+        with self.assertRaisesRegex(RuntimeError, 'watcher save'):
+            coordinator.publish('route1', 'desk', 'desk/failed.ogg', b'a', finalize=finalize)
+        row = Authority(self.a.path).publications('route1')[0]
+        self.assertEqual(row['state'], 'withdrawn')
+        self.assertFalse(self.a.is_active(row['generation']))
+        with self.assertRaisesRegex(RuntimeError, 'possible external bytes'):
+            self.a.snapshot('route1', 'epoch1', 'phone1')
+        generation = self.a.begin_publication('route1', 'desk', 'desk/crashed.ogg', hashlib.sha256(b'x').hexdigest(), 1)
+        self.a.finish_publication(generation, 1, '2026-12-17T00:00:00.000Z')
+        self.assertEqual(Authority(self.a.path).recover_unannounced('route1'), [generation])
+        self.assertEqual(Authority(self.a.path).recover_unannounced('route1'), [])
+        self.assertFalse(self.a.is_active(generation))
+
+    def test_namespace_alias_refused(self):
+        class Transport:
+            def canonical_namespace(self, route): return 'https://private.invalid/shared'
+            def put(self, route, key, raw): self.raw = raw
+            def get(self, route, key): return self.raw
+            def list(self, route, key): return [dict(key=key, size=len(self.raw), last_modified='2026-12-17T00:00:00Z')]
+        self.a.add_route('route2')
+        transport = Transport()
+        coordinator = Coordinator(self.a, self.root, transport)
+        coordinator.publish('route1', 'desk', 'desk/a.ogg', b'old')
+        with self.assertRaises(sqlite3.IntegrityError):
+            coordinator.publish('route2', 'desk', 'desk/a.ogg', b'new')
+        self.assertEqual(transport.raw, b'old')
 
     def test_download_mismatch_and_direct_publish_fail_closed(self):
         class Transport:
+            def canonical_namespace(self, route): return 'https://private.invalid/' + route
             def put(self, route, key, raw):
                 pass
             def list(self, route, key):
@@ -106,9 +152,11 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.a.begin_publication('route1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1)
         self.a.add_route('car1', kind='car')
+        self.a.bind_namespace('car1', 'https://private.invalid/car1')
         self.a.add_enrollment('car1', 'epoch2', 'car-device')
         gen = self.a.begin_publication('car1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1)
         self.a.finish_publication(gen, 1, '2026-12-17T00:00:00.000Z')
+        self.a.mark_announced(gen)
         self.assertEqual(json.loads(self.a.snapshot('car1', 'epoch2', 'car-device'))['active'][0]['channel'], 'replies')
 
 

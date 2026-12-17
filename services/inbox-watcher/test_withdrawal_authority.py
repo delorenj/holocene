@@ -18,12 +18,14 @@ class LedgerTests(unittest.TestCase):
         self.path = Path(self.tmp.name) / 'authority.db'
         self.a = Authority.initialize(self.path)
         self.a.add_route('route1')
+        self.a.bind_namespace('route1', 'https://private.invalid/bucket')
         self.a.add_enrollment('route1', 'epoch1', 'phone1')
         self.digest = hashlib.sha256(b'synthetic audio').hexdigest()
 
     def publish(self):
         generation = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', self.digest, 15)
         self.a.finish_publication(generation, 15, '2026-12-17T00:00:00.123Z')
+        self.a.mark_announced(generation)
         return generation
 
     def receipt(self, request, generation):
@@ -38,11 +40,16 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(active['sha256'], self.digest)
         request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', old)
         self.a = Authority(self.path)
+        with self.assertRaisesRegex(ValueError, 'quorum'):
+            self.publish()
+        self.a.set_inventory_complete('route1', True)
+        with self.assertRaisesRegex(ValueError, 'quorum'):
+            self.publish()
+        receipt = self.receipt(request, old)
+        self.assertEqual(receipt, self.a.receipt('phone1', receipt))
         new = self.publish()
         self.assertNotEqual(old, new)
         self.assertEqual(request, self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', old))
-        receipt = self.receipt(request, old)
-        self.assertEqual(receipt, self.a.receipt('phone1', receipt))
         self.a = Authority(self.path)
         self.assertEqual(receipt, self.a.receipt('phone1', receipt))
         snap = json.loads(self.a.snapshot('route1', 'epoch1', 'phone1'))
@@ -106,6 +113,34 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual((code, json.loads(raw)), (200, receipt))
         self.assertEqual(adapter.handle('POST', 'Bearer synthetic-token', b'{"version":1,"version":2}')[0], 409)
         self.assertEqual(adapter.handle('POST', 'Bearer synthetic-token', json.dumps({**receipt, 'enrollment_id': 'other'}).encode())[0], 409)
+
+    def test_epoch_history_and_failed_removal(self):
+        old = self.publish()
+        request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', old)
+        self.a.receipt('phone1', self.receipt(request, old))
+        self.a.record_removal_failure('route1', old, error='offline', retry_at=1234)
+        self.a.replace_enrollment('route1', 'epoch1', 'epoch2', 'phone1', credential='phone2')
+        self.a = Authority(self.path)
+        self.assertEqual(self.a.inventory_status('route1'), 'unknown')
+        self.assertEqual(self.a.removal_inventory('route1')[0]['attempts'], 1)
+        self.assertEqual(self.a.removal_inventory('route1')[0]['retry_at'], 1234)
+        with self.assertRaises(ValueError): self.a.snapshot('route1', 'epoch1', 'phone1')
+        with self.assertRaises(ValueError): self.a.receipt('phone1', self.receipt(request, old))
+        self.a.set_inventory_complete('route1', True)
+        with self.assertRaisesRegex(ValueError, 'quorum'): self.publish()
+        new_receipt = {**self.receipt(request, old), 'enrollment_id': 'epoch2'}
+        with self.assertRaises(ValueError): self.a.snapshot('route1', 'epoch2', 'phone1')
+        self.assertEqual(json.loads(self.a.snapshot('route1', 'epoch2', 'phone2'))['enrollment_id'], 'epoch2')
+        self.a.receipt('phone2', new_receipt)
+        new = self.publish()
+        with self.assertRaisesRegex(ValueError, 'stale'): self.a.record_removal_failure('route1', old, error='late', retry_at=2000)
+        self.assertTrue(self.a.is_active(new))
+        self.assertEqual(self.a.removal_inventory('route1')[0]['error'], 'offline')
+
+    def test_old_schema_refused(self):
+        path = Path(self.tmp.name) / 'old.db'
+        with sqlite3.connect(path) as c: c.execute('CREATE TABLE routes (id TEXT)')
+        with self.assertRaisesRegex(RuntimeError, 'schema'): Authority(path).inventory_status('route1')
 
     def test_missing_database_fails_closed(self):
         with self.assertRaises(sqlite3.OperationalError):
