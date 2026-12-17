@@ -42,11 +42,14 @@ def main():
     heavy = shutil.which('heavy')
     if not heavy:
         raise SystemExit('heavy is required for bulk phase')
-    lock = open(Path(os.environ['TMPDIR']) / 'holoc-watcher-private-gate.lock', 'a+')
+    common_dir = Path(subprocess.check_output(
+        ['git', '-C', str(ROOT), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+        text=True).strip()).resolve()
+    lock = open(common_dir / 'holoc-watcher-private-gate.lock', 'a+')
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise SystemExit('another private watcher gate owns the scratch lock')
+        raise SystemExit('another private watcher gate owns the repository lock')
     scratch = Path(tempfile.mkdtemp(prefix='holoc-watcher-gate-', dir=os.environ['TMPDIR']))
     for name in ('home', 'config', 'state', 'cache', 'tmp', 'external/hermes', 'external/vox'):
         (scratch / name).mkdir(parents=True, exist_ok=True)
