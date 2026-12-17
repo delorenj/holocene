@@ -23,10 +23,18 @@ Review of `5a6751ba249a346cdc648773c84cd63a0b01eca0` found a hung authority or s
 
 The bundled-Pad browser fixture exercises hanging authority with browser and fake-native playback and late responses, the unchanged-refresh/download race, the existing withdrawal-during-download control, and an aged chunk-only head followed by an admitted full reply. The aged-head assertion timed out against baseline `5a6751b` and passed on this candidate. The storage-save timeout/reload and stale revision path is a unit test. These are source and synthetic fixture results, not real authority or device proof. Independent re-review remains outstanding.
 
+## Independent re-review repair
+
+Re-review of `ac65138bad59bf11df5093d544db9ecb471d99e7` found that a chunk stream cleared its ownership gate before processing the answer. A byte-identical authority refresh could suspend the grant while a definitive phone denial arrived; the refresh retry then bypassed the gate and offered audio to native. The stream now retains its gate until the same stream and playing claim process an admissible ownership verdict. A refresh requested while busy is replayed after the attempt returns; stale attempts cannot act on a replacement stream. Full-reply retry remains intact.
+
+The bundled-Pad fixture now crosses an unchanged refresh with phone, car, call and unavailable ownership answers, crosses withdrawal with a stale car answer, and crosses refresh completion with a still-pending car answer. These use synthetic authority, media and native bridge, not the actual service or Android bridge. The phone-denial assertion failed against the prior `ac65138` reviewer fixture bundle (one forbidden offer), and passed with this repair. Further independent review of this exact candidate is required.
+
 ## Checks for this candidate
 
-* Root API and web typechecks passed at the independent review of `5a6751b`; this repair changes only Agent Pad and did not rerun those checks.
-* `apps/agent-pad`: `pnpm exec tsc --noEmit && pnpm test`: passed, 173 tests.
-* Scratch-only Vite build and real bundled Pad synthetic browser fixture: 15 scenarios passed; media and native bridge are fakes. The fixture command is recorded in the candidate handback.
-* Independent reviewer ran the Auto unit suite and Kotlin compilation on `5a6751b` successfully; this repair did not edit native or rerun those checks, and did not test a physical Android device.
-* pnpm warned that its npm configuration references an unset token; installed dependencies sufficed for the checks. Ignored build artifacts are excluded from this candidate.
+After merging `origin/main` at `74fe8730267ffda1c1080eda11e16c0e5de2feb2` into the owned branch (merge `4b9696fdb0536b8dbeafa5aa14f0c75f02b0077b`):
+
+* Root `pnpm --filter @holocene/api typecheck` and `pnpm --filter @holocene/web typecheck`: exit 0.
+* `apps/agent-pad`: `pnpm exec tsc --noEmit` and `pnpm test`: exit 0; 173 tests passed.
+* Fixture-only Vite build into profile scratch and `tests/withdrawal-positive.browser.mjs` against that bundle: exit 0; 21 synthetic browser/fake-native scenarios passed. The regular Vite build into a separate scratch directory and `tests/withdrawal.browser.mjs`: exit 0; browser and fake-native default-deny controls passed. No shared live `dist` was built.
+* `git diff --check origin/main HEAD`: exit 0. Unaffected native suite not rerun here; independent review reported `:app:testDebugUnitTest :app:compileDebugKotlin` exit 0 on `5a6751b`, using fake backend/unit tests, not a physical device.
+* pnpm warned that npm configuration references an unset token; installed dependencies sufficed. No deployment, push, live buckets/audio, or board writes were performed. Ignored build/cache artifacts remain outside the committed candidate.
