@@ -1,0 +1,171 @@
+"""Source-only, durable withdrawal ledger; not wired to any live publisher or server.
+
+Callers must serialize actual object publication with this ledger and prove LIST
+metadata before recording it. No operation here deletes objects or grants deletion.
+"""
+import contextlib
+import datetime as dt
+import json
+import re
+import sqlite3
+import uuid
+from pathlib import Path
+
+VERSION = "earshot-withdrawal.v1"
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+_CHANNEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
+_SHA = re.compile(r"[0-9a-f]{64}\Z")
+_MAX = 50 * 1024 * 1024
+
+
+def _identity(value):
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise ValueError("invalid identity")
+    return value
+
+
+def _object(channel, key):
+    if not isinstance(channel, str) or not _CHANNEL.fullmatch(channel) or channel == "replies":
+        raise ValueError("invalid Earshot channel")
+    if (not isinstance(key, str) or len(key) > 512 or not key.startswith(channel + "/")
+            or any(ord(c) < 33 or ord(c) > 126 for c in key)
+            or any(part in ("", ".", "..") for part in key.split("/"))):
+        raise ValueError("invalid key")
+
+
+class Authority:
+    """Explicit initialization prevents a missing ledger from looking like an empty quorum."""
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @contextlib.contextmanager
+    def _connect(self):
+        conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=FULL")
+            yield conn
+        finally:
+            conn.close()
+
+    @classmethod
+    def initialize(cls, path):
+        path = Path(path)
+        # Exclusive create: never overwrite a journal or silently recreate one at startup.
+        with path.open("xb"):
+            pass
+        self = cls(path)
+        try:
+            with self._connect() as c:
+                c.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE routes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision >= 0));
+                CREATE TABLE enrollments (route TEXT NOT NULL REFERENCES routes(id), enrollment TEXT NOT NULL,
+                    device TEXT NOT NULL, PRIMARY KEY(route,enrollment), UNIQUE(device));
+                CREATE TABLE generations (generation TEXT PRIMARY KEY, route TEXT NOT NULL REFERENCES routes(id),
+                    channel TEXT NOT NULL, key TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL,
+                    published_at TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)));
+                CREATE UNIQUE INDEX active_key ON generations(route,channel,key) WHERE active=1;
+                CREATE TABLE withdrawals (request TEXT PRIMARY KEY, generation TEXT NOT NULL UNIQUE REFERENCES generations(generation));
+                CREATE TABLE receipts (route TEXT NOT NULL, enrollment TEXT NOT NULL, request TEXT NOT NULL REFERENCES withdrawals(request),
+                    PRIMARY KEY(route,enrollment,request), FOREIGN KEY(route,enrollment) REFERENCES enrollments(route,enrollment));
+                COMMIT;
+                """)
+        except BaseException:
+            # Preserve failed initialization, so it cannot be mistaken for a new ledger.
+            raise
+        return self
+
+    @staticmethod
+    def _bump(c, route):
+        if c.execute("UPDATE routes SET revision=revision+1 WHERE id=? AND revision<9223372036854775807", (route,)).rowcount != 1:
+            raise ValueError("unknown route or revision exhausted")
+
+    def add_route(self, route):
+        _identity(route)
+        with self._connect() as c:
+            c.execute("INSERT INTO routes VALUES (?,0)", (route,))
+
+    def add_enrollment(self, route, enrollment, device):
+        _identity(route); _identity(enrollment); _identity(device)
+        with self._connect() as c:
+            c.execute("INSERT INTO enrollments VALUES (?,?,?)", (route, enrollment, device))
+
+    def publish(self, route, channel, key, sha256, size, published_at):
+        """Record only after an externally serialized successful upload and exact LIST observation."""
+        _identity(route); _object(channel, key)
+        if not isinstance(sha256, str) or not _SHA.fullmatch(sha256):
+            raise ValueError("invalid digest")
+        if type(size) is not int or not 0 <= size <= _MAX:
+            raise ValueError("invalid size")
+        if not isinstance(published_at, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", published_at):
+            raise ValueError("LIST timestamp must be UTC milliseconds")
+        dt.datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%S.%fZ")
+        generation = uuid.uuid4().hex
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            # The old generation becomes retired; a withdrawal must have been explicitly
+            # issued first, otherwise replacing an active generation is rejected.
+            c.execute("INSERT INTO generations VALUES (?,?,?,?,?,?,?,1)",
+                      (generation, route, channel, key, sha256, size, published_at))
+            self._bump(c, route)
+            c.execute("COMMIT")
+        return generation
+
+    def withdraw(self, route, channel, key, generation):
+        _identity(route); _identity(generation); _object(channel, key)
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT active FROM generations WHERE route=? AND channel=? AND key=? AND generation=?",
+                            (route, channel, key, generation)).fetchone()
+            if row is None:
+                raise ValueError("unknown generation")
+            existing = c.execute("SELECT request FROM withdrawals WHERE generation=?", (generation,)).fetchone()
+            if existing:
+                c.execute("COMMIT")
+                return existing[0]
+            if not row[0]:
+                raise ValueError("generation already retired")
+            request = uuid.uuid4().hex
+            c.execute("UPDATE generations SET active=0 WHERE generation=?", (generation,))
+            c.execute("INSERT INTO withdrawals VALUES (?,?)", (request, generation))
+            self._bump(c, route)
+            c.execute("COMMIT")
+            return request
+
+    def snapshot(self, route, enrollment, device):
+        _identity(route); _identity(enrollment); _identity(device)
+        with self._connect() as c:
+            c.execute("BEGIN")
+            if not c.execute("SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?", (route, enrollment, device)).fetchone():
+                raise ValueError("unknown enrollment")
+            revision = c.execute("SELECT revision FROM routes WHERE id=?", (route,)).fetchone()[0]
+            active = [dict(zip(("channel", "key", "generation", "sha256", "size", "published_at"), r)) for r in
+                      c.execute("SELECT channel,key,generation,sha,size,published_at FROM generations WHERE route=? AND active=1 ORDER BY generation", (route,))]
+            withdrawals = [dict(zip(("request_id", "channel", "key", "generation"), r)) for r in
+                           c.execute("SELECT w.request,g.channel,g.key,g.generation FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? ORDER BY w.request", (route,))]
+            c.execute("COMMIT")
+        raw = json.dumps(dict(version=VERSION, route_id=route, enrollment_id=enrollment, revision=revision,
+                              active=active, withdrawals=withdrawals), separators=(",", ":"), ensure_ascii=True).encode()
+        if len(raw) > 1024 * 1024 or len(active) > 10000 or len(withdrawals) > 10000:
+            raise ValueError("snapshot exceeds consumer limits")
+        return raw
+
+    def receipt(self, device, receipt):
+        fields = {"version", "route_id", "enrollment_id", "request_id", "channel", "key", "generation", "result"}
+        if not isinstance(receipt, dict) or set(receipt) != fields or receipt["version"] != VERSION or receipt["result"] != "withdrawn":
+            raise ValueError("invalid receipt")
+        for name in ("route_id", "enrollment_id", "request_id", "generation"):
+            _identity(receipt[name])
+        _identity(device); _object(receipt["channel"], receipt["key"])
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("""SELECT 1 FROM withdrawals w JOIN generations g ON w.generation=g.generation
+                JOIN enrollments e ON e.route=g.route WHERE e.device=? AND e.enrollment=? AND g.route=?
+                AND w.request=? AND g.channel=? AND g.key=? AND g.generation=?""",
+                (device, receipt["enrollment_id"], receipt["route_id"], receipt["request_id"], receipt["channel"], receipt["key"], receipt["generation"])).fetchone()
+            if not row:
+                raise ValueError("receipt scope or binding conflict")
+            c.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", (receipt["route_id"], receipt["enrollment_id"], receipt["request_id"]))
+            c.execute("COMMIT")
+        return dict(receipt)
