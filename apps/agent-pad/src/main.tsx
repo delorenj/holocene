@@ -1041,8 +1041,11 @@ function App() {
           if (streaming.current !== st || recordingRef.current || arming.current || onCallNow()) return // stopped meanwhile
           if (st.gate) { // chunk 1: the start claimed on the live hold is answered before any audio
             const gate = st.gate
+            const ownsStream = () => streaming.current === st && playingKey.current === st.unit && st.gate === gate
+            if (!(await passGate(st.unit, gate, grant, ownsStream)) || !ownsStream() || recordingRef.current || arming.current) return
+            // Keep the answered gate while admission is temporarily suspended. A later
+            // refresh may retry it, but must never skip its ownership verdict.
             st.gate = null
-            if (!(await passGate(st.unit, gate, grant)) || streaming.current !== st || recordingRef.current || arming.current) return
           }
           const b64 = await blobToBase64(blob)
           // Looked at again after the encode: a focus retry (playFailed -> pump) may have started a new stream for this reply
@@ -1061,6 +1064,9 @@ function App() {
       if (streaming.current === st && st.offered.size === 0 && ++st.fails >= 3) park(st.unit, 'its first chunk could not be downloaded')
     } finally {
       st.busy = false
+      // A refresh/push can request a retry while this attempt is awaiting its
+      // gate. A return from inside the loop must not swallow that request.
+      if (st.again && streaming.current === st) { st.again = false; void feedStream() }
     }
   }
 

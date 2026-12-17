@@ -43,13 +43,16 @@ await new Promise(done => server.listen(0, '127.0.0.1', done))
 const base = `http://127.0.0.1:${server.address().port}`
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 try {
-  for (const mode of (process.env.PAD_TEST_MODE ? [process.env.PAD_TEST_MODE] : ['browser', 'native', 'bad-bytes', 'bad-list', 'inflight', 'chunks', 'progress', 'unrelated', 'failure', 'native-failure', 'progress-failure', 'hung-browser', 'hung-native', 'refresh-race', 'aged-chunk'])) {
+  for (const mode of (process.env.PAD_TEST_MODE ? [process.env.PAD_TEST_MODE] : ['browser', 'native', 'bad-bytes', 'bad-list', 'inflight', 'chunks', 'progress', 'unrelated', 'failure', 'native-failure', 'progress-failure', 'hung-browser', 'hung-native', 'refresh-race', 'aged-chunk', 'gate-phone', 'gate-car', 'gate-call', 'gate-unavailable', 'gate-withdrawn', 'gate-pending'])) {
     const progress = mode === 'progress' || mode === 'progress-failure'
-    const native = ['native', 'chunks', 'native-failure', 'hung-native'].includes(mode) || progress
+    const gateRace = mode.startsWith('gate-')
+    const isChunk = mode === 'chunks' || gateRace
+    const native = ['native', 'chunks', 'native-failure', 'hung-native'].includes(mode) || progress || gateRace
     const chunk = key.replace(/\.ogg$/, '-c01of02.opus')
-    const currentKey = mode === 'chunks' ? chunk : progress ? progressKey : key
+    const currentKey = isChunk ? chunk : progress ? progressKey : key
     const currentActive = { ...active, key: currentKey, channel: progress ? 'progress' : 'replies' }
-    delayDownload = mode === 'inflight' || mode === 'refresh-race'; pendingDownload = undefined; failSnapshot = false; delaySnapshot = false; pendingSnapshot = undefined
+    delayDownload = mode === 'inflight' || mode === 'refresh-race' || gateRace; pendingDownload = undefined; failSnapshot = false; delaySnapshot = false; pendingSnapshot = undefined
+    let pendingClaim
     const other = { ...active, key: `replies/${day}/${time}Z-alpha-other.ogg`, generation: 'g2' }
     snapshot = { ...snapshot, revision: 1, active: mode === 'unrelated' ? [currentActive, other] : mode === 'aged-chunk' ? [{ ...active, key: chunk }, { ...active, key: other.key, generation: 'g2' }] : [currentActive], withdrawals: [] }
     let showLater = false, listCount = 0
@@ -58,7 +61,15 @@ try {
     await page.route('**/*', async route => {
       const u = new URL(route.request().url())
       if (u.pathname === '/roster/roster.json') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ agents: [{ id: 'alpha', name: 'Alpha', color: '#4f8cff' }] }) })
-      if (u.pathname === '/upload/claim') return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' })
+      if (u.pathname === '/upload/claim') {
+        if (gateRace) {
+          await new Promise(r => { pendingClaim = r })
+          if (mode === 'gate-unavailable') return route.fulfill({ status: 503, body: '{}' })
+          const answer = mode === 'gate-phone' ? { ok: false, owner: 'phone' } : mode === 'gate-call' ? { ok: false, on_call: true } : { ok: true }
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) })
+        }
+        return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' })
+      }
       if (progress && u.pathname === `/upload/${memoInput}`) return route.fulfill({ status: 200, body: '{}' })
       if (u.pathname.startsWith('/upload') || u.pathname.startsWith('/api')) return route.fulfill({ status: 503, body: '{}' })
       if (u.origin !== base) {
@@ -90,7 +101,7 @@ try {
         invalidateWithdrawalAuthority: () => { window.__native.push('invalidate'); window.__hostAudio.active = null; window.__hostAudio.queued = [] },
         setWithdrawalSnapshot: raw => window.__native.push(['snapshot', JSON.parse(raw)]), revokeGenerations: raw => window.__native.push(['revoke', JSON.parse(raw)])
       }
-    }, { native, chunks: mode === 'chunks' })
+    }, { native, chunks: isChunk })
     if (progress) {
       await page.goto(base + '/seed.html')
       await page.evaluate(memoInput => new Promise((resolve, reject) => {
@@ -106,6 +117,35 @@ try {
     }
     await page.goto(base + '/tests/withdrawal-fixture.html')
     await page.waitForSelector('.tile')
+    if (gateRace) {
+      const deadline = Date.now() + 8000
+      while ((!pendingDownload || !pendingClaim) && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+      assert.ok(pendingDownload && pendingClaim, 'chunk download and ownership request both blocked')
+      delayDownload = false; pendingDownload(); await page.waitForTimeout(150)
+      if (mode === 'gate-withdrawn') {
+        snapshot = { ...snapshot, revision: 2, active: [], withdrawals: [{ request_id: 'r1', channel: 'replies', key: chunk, generation: 'g1' }] }
+        await page.evaluate(() => window.fixtureRefresh())
+        pendingClaim()
+      } else {
+        delaySnapshot = true
+        await page.evaluate(() => { window.raceRefresh = window.fixtureRefresh() })
+        while (!pendingSnapshot && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+        assert.ok(pendingSnapshot, 'unchanged refresh blocked')
+        if (mode !== 'gate-pending') { pendingClaim(); await page.waitForTimeout(150) }
+        assert.equal(await page.evaluate(() => window.__offers.length), 0, 'no offer during pending refresh')
+        delaySnapshot = false; pendingSnapshot(); await page.evaluate(() => window.raceRefresh)
+        if (mode === 'gate-pending') { await page.waitForTimeout(150); pendingClaim() }
+      }
+      if (mode === 'gate-car' || mode === 'gate-pending') {
+        await page.waitForFunction(() => window.__offers.length === 1, null, { timeout: 5000 })
+        const offer = (await page.evaluate(() => window.__offers))[0]
+        assert.equal(JSON.parse(offer[5]).generation_id, 'g1')
+      } else {
+        await page.waitForTimeout(800)
+        assert.equal(await page.evaluate(() => window.__offers.length), 0, `${mode} must not offer a chunk`)
+      }
+      assert.deepEqual(errors, []); await context.close(); console.log(`PASS ${mode} ownership/refresh race`); continue
+    }
     if (mode === 'aged-chunk') {
       const until = Date.now() + 8000
       while (!listCount && Date.now() < until) await new Promise(r => setTimeout(r, 20))
