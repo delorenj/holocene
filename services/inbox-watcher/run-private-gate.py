@@ -12,6 +12,10 @@ import tarfile
 import tempfile
 import io
 import hashlib
+import fcntl
+import json
+import shutil
+from collections import Counter
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
@@ -33,6 +37,16 @@ def main():
         raise SystemExit('usage: python3 services/inbox-watcher/run-private-gate.py')
     if not os.environ.get('TMPDIR'):
         raise SystemExit('TMPDIR must name a private scratch directory')
+    if '/batch.slice/' in Path('/proc/self/cgroup').read_text():
+        raise SystemExit('run this orchestrator outside heavy; it invokes heavy for bulk')
+    heavy = shutil.which('heavy')
+    if not heavy:
+        raise SystemExit('heavy is required for bulk phase')
+    lock = open(Path(os.environ['TMPDIR']) / 'holoc-watcher-private-gate.lock', 'a+')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit('another private watcher gate owns the scratch lock')
     scratch = Path(tempfile.mkdtemp(prefix='holoc-watcher-gate-', dir=os.environ['TMPDIR']))
     for name in ('home', 'config', 'state', 'cache', 'tmp', 'external/hermes', 'external/vox'):
         (scratch / name).mkdir(parents=True, exist_ok=True)
@@ -69,15 +83,48 @@ def main():
         '--setenv', 'XDG_CONFIG_HOME', '/scratch/config', '--setenv', 'XDG_STATE_HOME', '/scratch/state',
         '--setenv', 'XDG_CACHE_HOME', '/scratch/cache', '--setenv', 'TMPDIR', '/scratch/tmp',
         '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'MEMO_VOX_VOICE', 'rick',
+        '--setenv', 'PYTHONPATH', '/repo/services/inbox-watcher',
         '--setenv', 'HOLOC_TEST_NO_NETWORK', '1', '--setenv', 'HOLOC_PRIVATE_LOOPBACK', '1',
     ]
     print('probe:', ' '.join(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py']), flush=True)
     probe = subprocess.call(cmd + ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-probe.py'])
     if probe:
         return probe
-    cmd += ['/usr/bin/python3', '-B', '-m', 'unittest', 'discover', '-v', '-s', 'services/inbox-watcher', '-p', 'test_*.py']
-    print('running:', ' '.join(cmd), flush=True)
-    return subprocess.call(cmd)
+    python = ['/usr/bin/python3', '-B', 'services/inbox-watcher/private-gate-discovery.py']
+    # The short fixed manifest runs without batch deprioritization; the complete
+    # remaining discovery MUST run under heavy. Both use identical bwrap mounts.
+    print('running latency phase (ordinary scheduling; hard limit 55s)', flush=True)
+    try:
+        latency_status = subprocess.run(cmd + python + ['latency'], timeout=55).returncode
+    except subprocess.TimeoutExpired:
+        print('latency phase exceeded 55s; bwrap terminated', flush=True)
+        return 1
+    if not (scratch / 'state/watcher-manifest.json').exists():
+        print(f'latency phase could not establish manifest: exit={latency_status}', flush=True)
+        return 1
+    print('running bulk phase through heavy', flush=True)
+    bulk_status = subprocess.call([heavy] + cmd + python + ['bulk'])
+    try:
+        state = scratch / 'state'
+        manifest = json.loads((state / 'watcher-manifest.json').read_text())
+        receipts = [json.loads((state / f'watcher-{part}-receipt.json').read_text()) for part in ('latency', 'bulk')]
+        actual = [test for receipt in receipts for test in receipt['executed']]
+        exact = (Counter(actual) == Counter(manifest['discovered'])
+                 and len(actual) == len(manifest['discovered'])
+                 and all(receipt['exact'] for receipt in receipts))
+        skips = [skip for receipt in receipts for skip in receipt['skips']]
+        allowed_skips = {'test_inbox_watcher.Pipeline.test_17_pad_tiles_are_all_routable'}
+        unexpected = [skip for skip in skips if skip['id'] not in allowed_skips]
+        print('combined:', json.dumps({'discovered': len(manifest['discovered']), 'run': len(actual),
+              'failures': sum(r['failures'] for r in receipts), 'errors': sum(r['errors'] for r in receipts),
+              'skips': skips, 'unexpected_skips': unexpected,
+              'expected_failures': sum(r['expected_failures'] for r in receipts),
+              'unexpected_successes': sum(r['unexpected_successes'] for r in receipts),
+              'exact_partition': exact, 'latency_exit': latency_status, 'bulk_exit': bulk_status}), flush=True)
+        return int(bool(latency_status or bulk_status or not exact or unexpected))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f'combined receipt invalid: {type(exc).__name__}: {exc}; latency_exit={latency_status} bulk_exit={bulk_status}', flush=True)
+        return 1
 
 
 if __name__ == '__main__':

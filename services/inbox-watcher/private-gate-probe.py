@@ -8,7 +8,7 @@ assert os.environ == {
     'HOME': '/scratch/home', 'XDG_CONFIG_HOME': '/scratch/config',
     'XDG_STATE_HOME': '/scratch/state', 'XDG_CACHE_HOME': '/scratch/cache',
     'TMPDIR': '/scratch/tmp', 'PATH': '/usr/bin:/bin',
-    'MEMO_VOX_VOICE': 'rick', 'HOLOC_TEST_NO_NETWORK': '1', 'HOLOC_PRIVATE_LOOPBACK': '1', 'PWD': '/repo',
+    'MEMO_VOX_VOICE': 'rick', 'PYTHONPATH': '/repo/services/inbox-watcher', 'HOLOC_TEST_NO_NETWORK': '1', 'HOLOC_PRIVATE_LOOPBACK': '1', 'PWD': '/repo',
     'LC_CTYPE': 'C.UTF-8',
 }
 assert socket.if_nameindex() == [(1, 'lo')], socket.if_nameindex()
