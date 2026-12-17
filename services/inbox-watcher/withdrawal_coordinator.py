@@ -1,0 +1,45 @@
+"""Uninstalled coordinator for serialized synthetic/test publication.
+
+No remover exists here. Every transport used with this class must be the sole
+writer for its route and participate in the same key lock. A failed or killed
+upload leaves an unresolved intent and blocks a subsequent publication.
+"""
+import datetime
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+
+
+class Coordinator:
+    def __init__(self, authority, lock_dir, transport):
+        self.authority = authority
+        self.lock_dir = Path(lock_dir)
+        self.transport = transport
+        if not self.lock_dir.is_dir():
+            raise ValueError('lock directory missing')
+
+    def publish(self, route, channel, key, raw):
+        if not isinstance(raw, bytes):
+            raise ValueError('bytes required')
+        identity = (route + '\0' + channel + '\0' + key).encode()
+        name = hashlib.sha256(identity).hexdigest() + '.lock'
+        with open(self.lock_dir / name, 'a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw))
+            try:
+                self.transport.put(route, key, raw)
+                entries = self.transport.list(route, key)
+                matches = [entry for entry in entries if entry.get('key') == key]
+                if len(matches) != 1 or type(matches[0].get('size')) is not int or matches[0]['size'] != len(raw):
+                    raise ValueError('LIST mismatch')
+                stamp = matches[0]['last_modified']
+                parsed = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+                if parsed.tzinfo is None:
+                    raise ValueError('LIST timestamp lacks zone')
+                stamp = parsed.astimezone(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                self.authority.finish_publication(generation, matches[0]['size'], stamp)
+                return generation
+            except BaseException:
+                self.authority.fail_publication(generation)
+                raise

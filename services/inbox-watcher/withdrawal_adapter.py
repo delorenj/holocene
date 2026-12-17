@@ -3,7 +3,9 @@
 The injected authorizer must resolve the existing device registry, not a second
 credential store. TLS and routing remain deployment responsibilities.
 """
+import fcntl
 import json
+from pathlib import Path
 from device_registry import authorize, read_reference
 
 MAX_BODY = 16384
@@ -24,6 +26,17 @@ class Adapter:
         self.route, self.enrollment, self.reader, self.authorizer = route, enrollment, reader, authorizer
 
     def handle(self, method, header, body=b''):
+        try:
+            # The same registry lock used by registry mutation fences revocation
+            # through the durable receipt commit (not across socket I/O).
+            path = Path(self.registry_path)
+            with open(path.with_name(path.name + '.lock'), 'a+b') as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                return self._handle(method, header, body)
+        except Exception:
+            return 503, b''
+
+    def _handle(self, method, header, body=b''):
         if not isinstance(header, str) or len(header) > 4096 or not header.startswith('Bearer '):
             return 401, b''
         try:

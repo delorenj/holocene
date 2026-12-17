@@ -94,7 +94,7 @@ class LedgerTests(unittest.TestCase):
     def test_adapter_authentication_and_exact_echo(self):
         def auth(_registry, bearer, _reader):
             return 'phone1' if bearer == 'synthetic-token' else None
-        adapter = Adapter(self.a, 'synthetic-registry', 'route1', 'epoch1', authorizer=auth)
+        adapter = Adapter(self.a, Path(self.tmp.name) / 'synthetic-registry', 'route1', 'epoch1', authorizer=auth)
         self.assertEqual(adapter.handle('GET', 'Bearer incorrect')[0], 401)
         generation = self.publish()
         self.assertEqual(adapter.handle('GET', 'Bearer synthetic-token')[0], 200)

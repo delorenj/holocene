@@ -6,6 +6,7 @@ metadata before recording it. No operation here deletes objects or grants deleti
 import contextlib
 import datetime as dt
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -25,8 +26,8 @@ def _identity(value):
 
 
 def _object(channel, key):
-    if not isinstance(channel, str) or not _CHANNEL.fullmatch(channel) or channel == "replies":
-        raise ValueError("invalid Earshot channel")
+    if not isinstance(channel, str) or not _CHANNEL.fullmatch(channel):
+        raise ValueError("invalid channel")
     if (not isinstance(key, str) or len(key) > 512 or not key.startswith(channel + "/")
             or any(ord(c) < 33 or ord(c) > 126 for c in key)
             or any(part in ("", ".", "..") for part in key.split("/"))):
@@ -52,8 +53,14 @@ class Authority:
     def initialize(cls, path):
         path = Path(path)
         # Exclusive create: never overwrite a journal or silently recreate one at startup.
-        with path.open("xb"):
-            pass
+        with path.open("xb") as created:
+            created.flush()
+            os.fsync(created.fileno())
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
         self = cls(path)
         try:
             with self._connect() as c:
@@ -69,6 +76,11 @@ class Authority:
                 CREATE TABLE withdrawals (request TEXT PRIMARY KEY, generation TEXT NOT NULL UNIQUE REFERENCES generations(generation));
                 CREATE TABLE receipts (route TEXT NOT NULL, enrollment TEXT NOT NULL, request TEXT NOT NULL REFERENCES withdrawals(request),
                     PRIMARY KEY(route,enrollment,request), FOREIGN KEY(route,enrollment) REFERENCES enrollments(route,enrollment));
+                CREATE TABLE publication_intents (generation TEXT PRIMARY KEY, route TEXT NOT NULL REFERENCES routes(id),
+                    channel TEXT NOT NULL, key TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('pending','cancelled','failed','active')));
+                CREATE UNIQUE INDEX pending_key ON publication_intents(route,channel,key)
+                    WHERE state IN ('pending','cancelled','failed');
                 COMMIT;
                 """)
         except BaseException:
@@ -90,6 +102,46 @@ class Authority:
         _identity(route); _identity(enrollment); _identity(device)
         with self._connect() as c:
             c.execute("INSERT INTO enrollments VALUES (?,?,?)", (route, enrollment, device))
+
+    def begin_publication(self, route, channel, key, sha256, size):
+        """Durably reserve an exact generation before any external upload."""
+        _identity(route); _object(channel, key)
+        if not isinstance(sha256, str) or not _SHA.fullmatch(sha256) or type(size) is not int or not 0 <= size <= _MAX:
+            raise ValueError('invalid bytes metadata')
+        generation = uuid.uuid4().hex
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if c.execute('SELECT 1 FROM generations WHERE route=? AND channel=? AND key=? AND active=1', (route, channel, key)).fetchone():
+                raise ValueError('active generation requires explicit withdrawal')
+            c.execute('INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending'))
+            c.execute('COMMIT')
+        return generation
+
+    def finish_publication(self, generation, size, published_at):
+        """Finalize only the exact reserved generation using the transport's LIST result."""
+        _identity(generation)
+        if not isinstance(published_at, str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z', published_at):
+            raise ValueError('invalid LIST timestamp')
+        dt.datetime.strptime(published_at, '%Y-%m-%dT%H:%M:%S.%fZ')
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT route,channel,key,sha,size,state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            if not row or row[5] != 'pending' or type(size) is not int or size != row[4]:
+                raise ValueError('unresolved intent or LIST mismatch')
+            c.execute('INSERT INTO generations VALUES (?,?,?,?,?,?,?,1)', (generation, *row[:4], size, published_at))
+            c.execute("UPDATE publication_intents SET state='active' WHERE generation=?", (generation,))
+            self._bump(c, row[0])
+            c.execute('COMMIT')
+
+    def fail_publication(self, generation):
+        _identity(generation)
+        with self._connect() as c:
+            c.execute("UPDATE publication_intents SET state='failed' WHERE generation=? AND state='pending'", (generation,))
+
+    def cancel_publication(self, generation):
+        _identity(generation)
+        with self._connect() as c:
+            c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=? AND state='pending'", (generation,))
 
     def publish(self, route, channel, key, sha256, size, published_at):
         """Record only after an externally serialized successful upload and exact LIST observation."""
@@ -139,6 +191,8 @@ class Authority:
             c.execute("BEGIN")
             if not c.execute("SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?", (route, enrollment, device)).fetchone():
                 raise ValueError("unknown enrollment")
+            if c.execute("SELECT 1 FROM generations WHERE route=? AND active=1 AND channel='replies' UNION ALL SELECT 1 FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? AND g.channel='replies' LIMIT 1", (route, route)).fetchone():
+                raise ValueError('car route is not an Earshot snapshot')
             revision = c.execute("SELECT revision FROM routes WHERE id=?", (route,)).fetchone()[0]
             active = [dict(zip(("channel", "key", "generation", "sha256", "size", "published_at"), r)) for r in
                       c.execute("SELECT channel,key,generation,sha,size,published_at FROM generations WHERE route=? AND active=1 ORDER BY generation", (route,))]

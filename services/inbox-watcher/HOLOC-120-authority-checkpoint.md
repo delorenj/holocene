@@ -1,6 +1,14 @@
 # HOLOC-120 — source-only unfinished authority checkpoint
 
-**Not a candidate for review/landing or rollout.** This branch is a partial ledger spike; the watcher is unchanged and physical deletion remains disabled. The ledger and adapter are not imported by production code, served by an HTTP server, or used to authorize a removal. No full-ticket acceptance is claimed.
+**Not a candidate for review/landing or rollout.** This branch is a partial ledger spike; the watcher is unchanged and physical deletion remains disabled. The ledger, coordinator and adapter are not imported by production code, installed, or used to authorize a removal. A loopback-only HTTP server exists for source tests but is not started by production. No full-ticket acceptance is claimed.
+
+## Second worker turn
+
+Added a durable generation reservation before the coordinator's fake put, exact LIST metadata conversion, a per-key process lock, and a retained failed intent that blocks same-key re-use after restart. This remains an **unconnected prototype**, not actual Watcher publication/withdrawal serialization: the legacy `publish` method bypasses write-ahead intent and callers can overwrite through the existing real watcher. Cancellation does not yet share the transport lock. The reservation has no safe reconciliation for process death after bytes land. Do not expose or call this for real audio. `withdrawal_http.py` provides a bounded loopback-only server; the adapter holds the existing registry lock during authentication and commit. It is not deployed or wired. A synthetic loopback test exercises the real device registry with an in-memory reference reader and revocation. It does not prove revocation behavior under all races.
+
+Car `replies/` keys can be represented internally, but Earshot's decoder explicitly rejects the `replies` channel. The adapter deliberately refuses to return a snapshot if this channel appears, rather than emitting an invalid Earshot snapshot. Car/proxy need a separate specified contract/transport and consumer integration; the current implementation does not supply it. There is no complete route implementation. The same-key generation guarantees are not proven at a real Watcher entrypoint.
+
+New focused invocation (same sandbox shape below; `/usr/bin/python3 -B -m unittest -v test_withdrawal_authority test_withdrawal_transport`) ran 9 tests, exit 0, 1.063s, including after the DB directory-sync change. Initial run exited 1 because a test variable shadowed the `http` module; fixed before the passing run. No full gate or typechecks.
 
 ## Source seams implemented
 

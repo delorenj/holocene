@@ -1,0 +1,77 @@
+"""Private synthetic coordinator and registry transport tests."""
+import hashlib
+import http.client
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import device_registry
+from withdrawal_adapter import Adapter
+from withdrawal_authority import Authority
+from withdrawal_coordinator import Coordinator
+from withdrawal_http import server
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.a = Authority.initialize(self.root / 'journal.db')
+        self.a.add_route('route1')
+        self.a.add_enrollment('route1', 'epoch1', 'phone1')
+
+    def test_actual_registry_and_loopback_http(self):
+        secret = 'synthetic-' + 'a' * 40
+        ref = 'op://DeLoSecrets/synthetic/credential'
+        path = self.root / 'devices.json'
+        device_registry.put_device(path, 'phone1', ref, lambda _: secret)
+        adapter = Adapter(self.a, path, 'route1', 'epoch1', reader=lambda _: secret)
+        srv = server(adapter)
+        thread = threading.Thread(target=srv.serve_forever)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', srv.server_port, timeout=2)
+            conn.request('GET', '/v1/withdrawal', headers={'Authorization': 'Bearer ' + secret})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read())['enrollment_id'], 'epoch1')
+            conn.close()
+            device_registry.revoke_device(path, 'phone1')
+            conn = http.client.HTTPConnection('127.0.0.1', srv.server_port, timeout=2)
+            conn.request('GET', '/v1/withdrawal', headers={'Authorization': 'Bearer ' + secret})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 401)
+            response.read(); conn.close()
+        finally:
+            srv.shutdown(); thread.join(); srv.server_close()
+
+    def test_coordinator_uses_list_and_retains_failure(self):
+        class Transport:
+            def put(self, route, key, raw):
+                self.raw = raw
+            def list(self, route, key):
+                return [{'key': key, 'size': len(self.raw), 'last_modified': '2026-12-17T12:34:56.123987Z'}]
+        transport = Transport()
+        coordinator = Coordinator(self.a, self.root, transport)
+        raw = b'synthetic bytes'
+        gen = coordinator.publish('route1', 'desk', 'desk/a.ogg', raw)
+        active = json.loads(self.a.snapshot('route1', 'epoch1', 'phone1'))['active'][0]
+        self.assertEqual(active['generation'], gen)
+        self.assertEqual(active['published_at'], '2026-12-17T12:34:56.123Z')
+        self.assertEqual(active['sha256'], hashlib.sha256(raw).hexdigest())
+        transport.list = lambda route, key: []
+        with self.assertRaises(ValueError): coordinator.publish('route1', 'desk', 'desk/b.ogg', raw)
+        with sqlite3.connect(self.root / 'journal.db') as db:
+            self.assertEqual(db.execute("select state from publication_intents where key='desk/b.ogg'").fetchone()[0], 'failed')
+        with self.assertRaises(sqlite3.IntegrityError): Coordinator(Authority(self.root / 'journal.db'), self.root, transport).publish('route1', 'desk', 'desk/b.ogg', raw)
+
+    def test_car_route_is_not_misrepresented_to_earshot(self):
+        self.a.publish('route1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1, '2026-12-17T00:00:00.000Z')
+        with self.assertRaises(ValueError): self.a.snapshot('route1', 'epoch1', 'phone1')
+
+
+if __name__ == '__main__': unittest.main()
