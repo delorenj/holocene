@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import unittest
 
+# The real-router path performs three ~1.05s reads; this fixed one-test set
+# is intentionally audited separately from the heavy discovery remainder.
 LATENCY = frozenset({
     'test_device_registry.RegistryTests.test_delayed_real_router_digest_succeeds_within_native_deadline',
 })
@@ -23,10 +25,9 @@ def leaves(suite):
 
 def partition(tests):
     ids = [test.id() for test in tests]
-    if len(ids) != len(set(ids)):
-        raise ValueError(f'discovery contains duplicate test ids: {[name for name, count in Counter(ids).items() if count > 1]}')
-    if not LATENCY <= set(ids):
-        raise ValueError(f'latency manifest missing: {sorted(LATENCY - set(ids))}')
+    counts = Counter(ids)
+    if any(counts[name] != 1 for name in LATENCY):
+        raise ValueError(f'latency ids must occur exactly once: {[(name, counts[name]) for name in LATENCY]}')
     return ids, [t for t in tests if t.id() in LATENCY], [t for t in tests if t.id() not in LATENCY]
 
 

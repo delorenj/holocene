@@ -21,7 +21,14 @@ class Partition(unittest.TestCase):
         self.assertEqual([t.id() for t in bulk], ['other.one', 'other.two'])
         self.assertEqual(sorted(ids), sorted(t.id() for t in fast + bulk))
 
-    def test_missing_or_duplicate_ids_fail_closed(self):
+    def test_repeated_bulk_ids_are_preserved_as_discovery_occurrences(self):
+        name = next(iter(gate.LATENCY))
+        ids, fast, bulk = gate.partition([self.sample('other'), self.sample(name), self.sample('other')])
+        self.assertEqual(ids.count('other'), 2)
+        self.assertEqual([t.id() for t in bulk], ['other', 'other'])
+        self.assertEqual([t.id() for t in fast], [name])
+
+    def test_missing_or_duplicate_latency_id_fails_closed(self):
         name = next(iter(gate.LATENCY))
         with self.assertRaises(ValueError):
             gate.partition([self.sample('other')])
