@@ -326,13 +326,13 @@ class Authority:
             c.execute('BEGIN')
             if not c.execute('SELECT 1 FROM routes WHERE id=?', (route,)).fetchone():
                 raise ValueError('unknown route')
-            rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request
+            rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request,i.announced
                 FROM publication_intents i LEFT JOIN withdrawals w ON w.generation=i.generation
                 WHERE i.route=? ORDER BY i.rowid''', (route,)).fetchall()
             c.execute('COMMIT')
         return [dict(generation=g, memo_key=m, owner=json.loads(o) if o is not None else None,
-                     channel=ch, key=k, state=s, request=request)
-                for g, m, o, ch, k, s, request in rows]
+                     channel=ch, key=k, state=s, request=request, announced=bool(announced))
+                for g, m, o, ch, k, s, request, announced in rows]
 
     def publish(self, route, channel, key, sha256, size, published_at):
         raise RuntimeError('direct publication is disabled; use Coordinator')

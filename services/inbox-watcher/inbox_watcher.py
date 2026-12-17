@@ -990,11 +990,16 @@ def memo_lane(m: dict) -> str:
 
 
 class Watcher:
-    def __init__(self, state: State, *, status_writer: StatusWriter | None = None, withdrawal_coordinator=None, withdrawal_route=None):
+    def __init__(self, state: State, *, status_writer: StatusWriter | None = None, withdrawal_coordinator=None,
+                 withdrawal_route=None, withdrawal_routes=None):
         if (withdrawal_coordinator is None) != (withdrawal_route is None):
             raise ValueError('coordinator and route must be provided together')
         self.withdrawal_coordinator = withdrawal_coordinator
         self.withdrawal_route = withdrawal_route
+        # Physical bucket -> enrolled route. No implicit Earshot/car aliasing.
+        self.withdrawal_routes = dict(withdrawal_routes or {})
+        if withdrawal_coordinator is not None:
+            self.withdrawal_routes.setdefault(mc_.BUCKET, withdrawal_route)
         self.s = state
         self.last_list_err = None
         self.last_list_s = 0.0          # how long the last inbox listing took (paces the next one)
@@ -1043,34 +1048,105 @@ class Watcher:
         self.fast_listed_at = 0.0                 # when the discovery thread last listed (the tick skips its own then)
         self.wake = WakeChannel()                 # is the upload proxy's wake proven live (listing is the backstop then)
         coordinator = getattr(self, 'withdrawal_coordinator', None)
-        rows = coordinator.authority.publications(self.withdrawal_route) if coordinator is not None else []
+        if coordinator is not None:
+            for route in self._authority_routes():
+                coordinator.authority.recover_unannounced(route)
+            self._flush_authority_retirements()
+            self._recover_authority()
+            for row in self.authority_recovery:
+                if row['state'] != 'active':
+                    continue
+                memo = self.s.memos.get(row['memo_key'])
+                record = (memo or {}).get('authority_publications', {}).get(row['generation'])
+                if not self._authority_cursor_matches(memo, record, row):
+                    coordinator.authority.withdraw(row['route'], row['channel'], row['key'], row['generation'])
         self._load_withdrawn_audio()
-        self._recover_authority(rows)
+        self._recover_authority()
         if coordinator is not None:
             with self.mu:
                 for memo in self.s.memos.values():
                     if self._cancelled(memo):
-                        self._cancel_authority_owner(memo, self._reply_owner(memo))
-                # A cancellation may commit in SQLite before State.save. Reconcile
-                # only the exact captured owner; a key alone cannot name a round.
-                self._recover_authority()
+                        self._fence_memo_owners(memo)
                 for row in self.authority_recovery:
                     memo = self.s.memos.get(row['memo_key'])
                     if memo is not None and row['state'] in ('cancelled', 'withdrawn'):
-                        self._queue_audio_withdrawal(memo, [row['key']], owner=row['owner'])
+                        # Recovery of one exact retired nonce is not a fresh
+                        # owner cancellation: siblings may still be announced.
+                        record = memo.get('authority_publications', {}).get(row['generation'])
+                        if record:
+                            self._clear_authority_cursor(memo, row['generation'], record)
+                            record['state'] = 'retired'
+                self.s.save()
+            self._flush_authority_cancellations()
+
+    def _authority_routes(self):
+        return set(getattr(self, 'withdrawal_routes', {}).values()) | {self.withdrawal_route}
 
     def _recover_authority(self, rows=None) -> None:
         coordinator = getattr(self, 'withdrawal_coordinator', None)
         if coordinator is None:
             return
         # SQLite is authoritative. Never reattach old key-only records to a generation.
-        self.authority_recovery = coordinator.authority.publications(self.withdrawal_route) if rows is None else rows
+        rows = [dict(row, route=route) for route in self._authority_routes()
+                for row in coordinator.authority.publications(route)] if rows is None else rows
+        with self.mu:
+            self.authority_recovery = rows
+
+    @staticmethod
+    def _owner_binding(owner):
+        return {k: owner.get(k) for k in ('identity', 'stamp', 'tile_agent', 'lock_id')}
+
+    def _owner_fenced(self, m, owner):
+        return self._owner_binding(owner) in m.get('authority_cancelled_owners', [])
 
     def _cancel_authority_owner(self, m, owner):
         coordinator = getattr(self, 'withdrawal_coordinator', None)
         if coordinator is None or not owner or not owner.get('stamp') or not owner.get('tile_agent') or not owner.get('lock_id'):
             return
-        coordinator.authority.cancel_owner(self.withdrawal_route, m['key'], owner)
+        # Caller holds mu. Admission stops NOW; SQLite may wait or fsync only at
+        # the unlocked drain boundary. Persisted work is retried after restart.
+        binding = self._owner_binding(owner)
+        fences = m.setdefault('authority_cancelled_owners', [])
+        if binding not in fences:
+            fences.append(binding)
+        due = self.s.data.setdefault('authority_cancellations', [])
+        for route in self._authority_routes():
+            task = dict(route=route, memo_key=m['key'], owner=binding)
+            if task not in due:
+                due.append(task)
+
+    def _fence_memo_owners(self, m):
+        owners = [self._reply_owner(m)]
+        cue = m.get('cue_voice_lock')
+        if cue:
+            owners.append(self._cue_owner(m, {**cue, 'cue_identity': self._voice_identity(m),
+                                             'cue_stamp': m.get('reply_stamp')}))
+        owners += [r['owner'] for r in m.get('authority_publications', {}).values()]
+        owners += [r['voice_owner'] for r in [m.get('phone_retry'), *(m.get('phone_retry_queue') or [])]
+                   if isinstance(r, dict) and r.get('voice_owner')]
+        for owner in owners:
+            self._cancel_authority_owner(m, owner)
+
+    def _flush_authority_cancellations(self):
+        """Only call at an outermost unlocked boundary. Failures remain queued."""
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        if coordinator is None:
+            return
+        with self.mu:
+            due = list(self.s.data.get('authority_cancellations', []))
+        for task in due:
+            coordinator.authority.cancel_owner(task['route'], task['memo_key'], task['owner'])
+            with self.mu:
+                memo = self.s.memos.get(task['memo_key'])
+                if memo:
+                    for gen, record in memo.get('authority_publications', {}).items():
+                        if record['route'] == task['route'] and self._owner_binding(record['owner']) == task['owner']:
+                            self._clear_authority_cursor(memo, gen, record)
+                            record['state'] = 'retired'
+                queue = self.s.data.get('authority_cancellations', [])
+                if task in queue:
+                    queue.remove(task)
+                self.s.save()
         self._recover_authority()
 
     def _load_withdrawn_audio(self) -> None:
@@ -1429,7 +1505,8 @@ class Watcher:
             if verb == "cancel":
                 self._control_cancel(m, mid)
             else:
-                self._control_retry(m, mid)
+                with self.mu:
+                    self._control_retry(m, mid)
 
     def _control_retry(self, m: dict | None, mid: str) -> None:
         if m is None:
@@ -1464,6 +1541,7 @@ class Watcher:
         """Serialize cancellation with local publication admission and finalization."""
         with self.mu:
             self._cancel_memo_locked(m)
+        self._flush_authority_cancellations()
 
     def _cancel_memo_locked(self, m: dict) -> None:
         """End a memo the operator cancelled. Honest about what that can mean: before the command is published nothing
@@ -1472,7 +1550,7 @@ class Watcher:
         side effect (see _cancelled)."""
         stage = m.get("stage")
         if getattr(self, 'withdrawal_coordinator', None) is not None:
-            self._cancel_authority_owner(m, self._reply_owner(m))
+            self._fence_memo_owners(m)
         after = cancel_after_dispatch(m)
         m["cancelled_stage"], m["cancelled_after_dispatch"], m["cancelled_ts"] = stage, after, time.time()
         m["resume_stage"] = resume_for({**m, "resume_stage": stage})  # `memo:retry` restarts where it stopped
@@ -1554,9 +1632,9 @@ class Watcher:
         if listing is None and discover and not (DISCOVER_FAST_S and not self.wake.live()
                                                   and time.time() - self.fast_listed_at < 3 * DISCOVER_FAST_S + 1.0):
             listing = self.list_inbox()
+        self.process_control()  # cancel owns its outermost lock and unlocked durable drain
         with self.mu:
             self.flush_outbox()
-            self.process_control()
             if listing is not None:
                 self.discover(listing)
             self.rescue_late()
@@ -2385,7 +2463,7 @@ class Watcher:
                 other.pop("delegate", None)  # still in the read-back: it will finish as a plain spoken line
                 stopped = True
             elif fu is not None and fu.get("kind") == "delegation" and fu.get("brief_id") == cs.get("brief_id"):
-                self.cancel_memo(other)  # between the read-back and the publish
+                self._cancel_memo_locked(other)  # caller holds mu; tick/worker drains outside it
                 stopped = True
         if stopped:
             for x in sess.get("delegations") or []:
@@ -3031,10 +3109,17 @@ class Watcher:
                 if not owner or not owner.get('lock_id'):
                     raise ValueError('rendered generation owner required for retraction')
                 self._cancel_authority_owner(m, owner)
-                if not self._reply_current(m, owner):
-                    return
+                # Fenced now; compare identity without the admission predicate.
+                if self._owner_binding(self._reply_owner(m)) != self._owner_binding(owner):
+                    stale = True
+                else:
+                    stale = False
+            else:
+                stale = False
             prefix = rkey[:-4] + "-c" if rkey and rkey.endswith(".ogg") else None
-            self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey, owner=owner, capture_current=False)
+            if not stale:
+                self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey, owner=owner, capture_current=False)
+            self.s.save()
         self._drain_withdrawn_audio()
 
     def _tile_voice(self, agent: str | None, key: str | None, default: str, m: dict | None = None) -> str:
@@ -3058,7 +3143,10 @@ class Watcher:
         return (fu or {}).get("target") or m.get("agent")
 
     def _voice_identity(self, m: dict) -> list:
-        return [m.get("command_id"), self._responding_agent(m)]
+        command = m.get("command_id")
+        if command is None and getattr(self, 'withdrawal_coordinator', None) is not None:
+            command = 'predispatch-' + m['memo_id']
+        return [command, self._responding_agent(m)]
 
     def _cue_matches(self, m: dict, choice: dict) -> bool:
         identity = choice.get("identity")
@@ -3153,7 +3241,15 @@ class Watcher:
                 and lock.get("lock_id") == choice.get("lock_id")
                 and lock.get("voice") == choice.get("voice")
                 and (choice.get("cue_final") or not self._bound_reply_lock(m))
-                and not self._cancelled(m))
+                and not self._cancelled(m)
+                and not self._owner_fenced(m, self._cue_owner(m, choice)))
+
+    def _cue_owner(self, m, choice):
+        """Complete immutable attempt token even before a command/reply stamp exists."""
+        return dict(identity=[choice['cue_identity'][0] or 'predispatch-' + m['memo_id'],
+                              choice['cue_identity'][1]],
+                    stamp=choice['cue_stamp'] or 'cue-' + choice['lock_id'],
+                    tile_agent=m['agent'], lock_id=choice['lock_id'])
 
     def _missing_voice(self, m: dict, choice: dict, *, cue: bool = False) -> dict | None:
         """Fallback can mutate only the exact unrendered lock that requested it, never a promoted/new reply."""
@@ -3278,6 +3374,10 @@ class Watcher:
           voiced_keys) is never deleted, so the cursors and the objects always agree; the round is merely refused further chunks.
         * cancellation: every announced chunk of the cancelled round (named by owner["chunk_prefix"]) is withdrawn together
           with its cursors, under mu, and the objects are removed outside it. Another round's keys never match the prefix."""
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            with self._authority_attempt(m) as pending:
+                yield pending
+            return
         pending = []
         mkey = m.get("key") if m is not None else None
         if mkey is not None:
@@ -3454,7 +3554,7 @@ class Watcher:
         Pending work remains in state.json, with no retry loop or object I/O. This does not
         revoke existing listings, push events, cached audio, or playback.
         """
-        return
+        self._flush_authority_cancellations()
 
     def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True, *, owner=None) -> set:
         # Compatibility for attempt ownership: same durable path, same round restriction.
@@ -3472,7 +3572,8 @@ class Watcher:
                 and m.get("reply_stamp") == owner.get("stamp") and m.get("agent") == owner.get("tile_agent")
                 and (not owner.get("lock_id") or
                      (lock.get("lock_id") == owner["lock_id"] and lock.get("voice") == owner.get("voice")
-                      and lock.get("identity") == owner.get("identity") and lock.get("stamp") == owner.get("stamp"))))
+                      and lock.get("identity") == owner.get("identity") and lock.get("stamp") == owner.get("stamp")))
+                and not self._owner_fenced(m, owner))
 
     def _require_reply_current(self, m: dict, owner: dict) -> bool:
         if self._cancelled(m):
@@ -3625,6 +3726,48 @@ class Watcher:
         parts = split_for_speech(spoken, CONVERSE_CHUNK_CHARS, CONVERSE_CHUNK_MIN_CHARS) if fast else split_for_speech(spoken)
         steps = CONVERSE_TTS_STEPS if fast else None
         prio = TtsGate.FAST if fast else TtsGate.REPLY
+        def announce(generation):
+            # The phone grace window starts when bytes/LIST are verified, not
+            # when a potentially slow coordinator upload began.
+            nonlocal t_up, journey
+            t_up = time.time()
+            journey = t_up - m.get("received_ts", m.get("detected_ts", t_up))
+            m["reply_key"] = rkey
+            if fast and journey > CONVERSE_SLOW_S:
+                # a fast turn that took longer than the budget allows: where the time went, for the operator
+                log("converse_slow", "warn", memo_id=mid, key=key, agent=agent, journey_s=round(journey, 1),
+                    tts_s=round(tts_s, 1), upload_s=round(t_up - t1, 1), chunks=len(parts),
+                    decide_ms=(m.get("conv") or {}).get("decide_ms"), path=(m.get("conv") or {}).get("path"),
+                    action=(m.get("conv") or {}).get("action"),
+                    note="record stop to the reply being up took more than MEMO_CONVERSE_SLOW_S")
+            # Everything the phone decision and the replied fact need, persisted with the stage: the decision survives a
+            # restart (it resumes from `up_ts`, the moment the car could start), and its audio is fetched back from the
+            # car's copy only if the phone is to get one.
+            m["reply_up"] = {
+                "rkey": rkey, "up_at": iso(now_utc()), "up_ts": (m.get("voiced_first_ts") if len(parts) > 1 else None) or t_up,
+                "uploaded_ts": t_up, "audio_bytes": stat["size"], "tts_seconds": round(tts_s, 2), "tts_engine": engine,
+                "spoken_chars": len(spoken), "chunks": len(parts), "journey_seconds": round(journey, 2), "t_speak": t_speak,
+                "late": late, "escalated": escalated,
+                "followup": (live_followup(m) or {}).get("n"), "background": bool(m.get("background_plan")),
+                "detached": detached_now(m), "voice_owner": owner}
+            if len(parts) == 1 and m.get("voiced_one") != rkey:
+                # A reply spoken as one file is "voiced" too, chunk 1 of 1 (its own file): the replied fact waits for the
+                # phone-or-car decision, so this is how /voice and memo:trace know from when the car could speak it.
+                # Announced once per reply file (its key): a re-speak under a new stamp is announced again, a memo:retry
+                # of a finished memo under the same key is not.
+                m["voiced_one"] = rkey
+                done_ts = m.get("agent_done_ts")
+                self.fact_fast("voiced", m, {
+                    "reply_s3_key": rkey, "chunk_s3_key": rkey, "chunk": 1, "chunks": 1, "spoken_text": spoken,
+                    "spoken_chars": len(spoken), "command_id": m.get("command_id"), "tts_seconds": round(tts_s, 2),
+                    "tts_engine": engine, **self._voice_fields(m), "audio_bytes": stat["size"],
+                    "since_reply_seconds": round(t_up - t_speak, 2),
+                    "since_agent_done_seconds": round(t_up - done_ts, 2) if done_ts else None, "late": late,
+                    "followup": (live_followup(m) or {}).get("n")})
+            pending.clear()
+            self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1))
+
+
         tmp = Path(tempfile.mkdtemp(prefix="memo-tts-"))
         try:
             t0 = time.time()
@@ -3663,59 +3806,17 @@ class Watcher:
                     raise StageError("reply_upload", "not_visible", f"uploaded {rkey} but mc stat cannot see it")
             else:
                 raw = audio.read_bytes()
-                generation = self._coordinated_reply_upload(m, rkey, raw, owner)
                 stat = {'size': len(raw)}
+                generation = self._coordinated_reply_upload(m, rkey, raw, owner,
+                    cursor={'kind': 'reply'}, announce=announce)
             journey = time.time() - m.get("received_ts", m.get("detected_ts", time.time()))
             t_up = time.time()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        with self.mu:
-            if generation:
-                assert coordinator is not None
-            if generation and not coordinator.authority.is_active(generation):
-                pending.clear()
-                return
-            if generation and not self._reply_current(m, owner):
-                assert coordinator is not None
-                coordinator.authority.cancel_owner(self.withdrawal_route, m['key'], owner)
-                self._recover_authority()
-                return
-            if not self._require_reply_current(m, owner):
-                return
-            m["reply_key"] = rkey
-            if fast and journey > CONVERSE_SLOW_S:
-                # a fast turn that took longer than the budget allows: where the time went, for the operator
-                log("converse_slow", "warn", memo_id=mid, key=key, agent=agent, journey_s=round(journey, 1),
-                    tts_s=round(tts_s, 1), upload_s=round(t_up - t1, 1), chunks=len(parts),
-                    decide_ms=(m.get("conv") or {}).get("decide_ms"), path=(m.get("conv") or {}).get("path"),
-                    action=(m.get("conv") or {}).get("action"),
-                    note="record stop to the reply being up took more than MEMO_CONVERSE_SLOW_S")
-            # Everything the phone decision and the replied fact need, persisted with the stage: the decision survives a
-            # restart (it resumes from `up_ts`, the moment the car could start), and its audio is fetched back from the
-            # car's copy only if the phone is to get one.
-            m["reply_up"] = {
-                "rkey": rkey, "up_at": iso(now_utc()), "up_ts": (m.get("voiced_first_ts") if len(parts) > 1 else None) or t_up,
-                "uploaded_ts": t_up, "audio_bytes": stat["size"], "tts_seconds": round(tts_s, 2), "tts_engine": engine,
-                "spoken_chars": len(spoken), "chunks": len(parts), "journey_seconds": round(journey, 2), "t_speak": t_speak,
-                "late": late, "escalated": escalated,
-                "followup": (live_followup(m) or {}).get("n"), "background": bool(m.get("background_plan")),
-                "detached": detached_now(m), "voice_owner": owner}
-            if len(parts) == 1 and m.get("voiced_one") != rkey:
-                # A reply spoken as one file is "voiced" too, chunk 1 of 1 (its own file): the replied fact waits for the
-                # phone-or-car decision, so this is how /voice and memo:trace know from when the car could speak it.
-                # Announced once per reply file (its key): a re-speak under a new stamp is announced again, a memo:retry
-                # of a finished memo under the same key is not.
-                m["voiced_one"] = rkey
-                done_ts = m.get("agent_done_ts")
-                self.fact_fast("voiced", m, {
-                    "reply_s3_key": rkey, "chunk_s3_key": rkey, "chunk": 1, "chunks": 1, "spoken_text": spoken,
-                    "spoken_chars": len(spoken), "command_id": m.get("command_id"), "tts_seconds": round(tts_s, 2),
-                    "tts_engine": engine, **self._voice_fields(m), "audio_bytes": stat["size"],
-                    "since_reply_seconds": round(t_up - t_speak, 2),
-                    "since_agent_done_seconds": round(t_up - done_ts, 2) if done_ts else None, "late": late,
-                    "followup": (live_followup(m) or {}).get("n")})
-            pending.clear()
-            self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1))
+        if coordinator is None:
+            with self.mu:
+                if self._require_reply_current(m, owner):
+                    announce(None)
 
     def step_mirror(self, m: dict) -> None:
         with self.mu:
@@ -3745,6 +3846,9 @@ class Watcher:
         try:
             def car_copy() -> Path:
                 out = tmp / "reply.ogg"
+                if getattr(self, 'withdrawal_coordinator', None) is not None:
+                    out.write_bytes(self._authority_car_bytes(m, rkey))
+                    return out
                 r = mc_.mc("cp", "--quiet", mc_.s3_url(rkey), str(out), timeout=60)
                 if r.returncode != 0 or not out.exists():
                     raise RuntimeError(f"mc cp of the car's copy rc={r.returncode}: {r.stderr.strip()[-200:]}")
@@ -3920,7 +4024,8 @@ class Watcher:
         want = earshot_key_for(stamp, agent, mid)
         with self.mu:
             tried = m.get("earshot_attempted") == want
-        if tried and earshot_exists(want):
+        coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+        if tried and not coordinated and earshot_exists(want):
             # An earlier attempt landed but was never recorded (crash, mc timeout after commit).
             with self.mu:
                 m["earshot_key"] = want
@@ -3970,7 +4075,7 @@ class Watcher:
             if tries:
                 # An attempt that failed on our side may still have landed (mc timed out after the commit): a second
                 # drop would give the key a new LastModified and the phone would play the reply twice.
-                if earshot_exists(want):
+                if not coordinated and earshot_exists(want):
                     ekey = want
                     break
                 delay = EARSHOT_DROP_BACKOFF_S[min(tries - 1, len(EARSHOT_DROP_BACKOFF_S) - 1)]
@@ -3986,9 +4091,14 @@ class Watcher:
             # Keep these conservative records even if the helper defers or fails.
             self._journal_audio_upload([f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{want}",
                                         f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/" +
-                                        earshot_key_for(stamp, agent, mid, ext="txt")])
+                                        earshot_key_for(stamp, agent, mid, ext="txt")], coordinated=coordinated)
             try:
-                ekey = mirror_to_earshot(path, stamp, agent, mid, key, send_text, record_text)
+                if coordinated:
+                    with self.mu:
+                        owner = dict((m.get('reply_up') or {}).get('voice_owner') or self._reply_owner(m))
+                    ekey = self._authority_mirror(m, path, stamp, rkey, owner, send_text, record_text)
+                else:
+                    ekey = mirror_to_earshot(path, stamp, agent, mid, key, send_text, record_text)
             except OperatorOnCall:
                 # The call began between the decision and the drop: deferred, not failed (no retry burned, no release).
                 # The phone keeps its take; the phone retry drops a fresh object after the hang-up.
@@ -4008,7 +4118,7 @@ class Watcher:
                 return None
             if ekey:
                 break
-        if not ekey and tries and earshot_exists(want):
+        if not coordinated and not ekey and tries and earshot_exists(want):
             # The last try may also have landed after its error: releasing it to the car would play the reply twice.
             ekey = want
         if ekey:
@@ -4092,6 +4202,7 @@ class Watcher:
         m["phone_retry"] = {
             "state": "pending", "since_ts": now, "deadline_ts": now + EARSHOT_RETRY_TOTAL_S, "next_at": now + EARSHOT_RETRY_FIRST_S,
             "rounds": 0, "rkey": rkey, "reply_text": text or None, "stamp": m.get("reply_stamp"),
+            "voice_owner": dict((m.get('reply_up') or {}).get('voice_owner') or self._reply_owner(m)),
             "decisions": (old.get("decisions") or [])[-30:] + [
                 {"at": iso(now_utc()), "decision": "released", "why": f"the Earshot drop failed {tries} times; the take was "
                  f"given back to the car; the phone is tried again in {EARSHOT_RETRY_FIRST_S:g} s if no car claims it, "
@@ -4134,6 +4245,7 @@ class Watcher:
         m["phone_retry"] = {
             "state": "pending", "since_ts": now, "deadline_ts": now + EARSHOT_RETRY_TOTAL_S, "next_at": now + first,
             "rounds": 0, "rkey": rkey, "reply_text": text or None, "stamp": m.get("reply_stamp"), "before": before,
+            "voice_owner": dict((m.get('reply_up') or {}).get('voice_owner') or self._reply_owner(m)),
             "offer": None if offered else {"by": "watcher", "action": "offer", "reply_key": rkey, "key": m["key"],
                                            "announce": not chunked},
             "decisions": (old.get("decisions") or [])[-30:] + [{"at": iso(now_utc()), "decision": "deferred", "why": why}]}
@@ -4305,6 +4417,10 @@ class Watcher:
             self._drain_release_due()
 
     def phone_retry_step(self, m: dict) -> None:
+        with self._audio_attempt(m):
+            self._phone_retry_step(m)
+
+    def _phone_retry_step(self, m: dict) -> None:
         """One round: look at who has the reply, and if no car does, take it for the phone and drop it again. Stops with
         an outcome as soon as either device has it. A failed drop gives the take back (the car may then claim it) and
         schedules the next round after a longer wait; the deadline ends it with `gave_up` and the reason. While the
@@ -4338,7 +4454,8 @@ class Watcher:
             if self._retry_call_wait(m, r, calling, now):
                 return
         want = earshot_key_for(stamp, agent, mid)
-        if earshot_exists(want):
+        coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+        if not coordinated and earshot_exists(want):
             # An earlier drop landed (despite its error): the phone has it, and a second drop would play it twice.
             with self.mu:
                 self._retry_got(m, r, want, same)
@@ -4391,7 +4508,11 @@ class Watcher:
         tmp = Path(tempfile.mkdtemp(prefix="memo-phone-retry-"))
         try:
             out = tmp / "reply.ogg"
-            c = mc_.mc("cp", "--quiet", mc_.s3_url(rkey), str(out), timeout=60)
+            if coordinated:
+                out.write_bytes(self._authority_car_bytes(m, rkey))
+                c = subprocess.CompletedProcess([], 0, '', '')
+            else:
+                c = mc_.mc("cp", "--quiet", mc_.s3_url(rkey), str(out), timeout=60)
             if c.returncode != 0 or not out.exists():
                 err = f"mc cp of the car's copy rc={c.returncode}: {c.stderr.strip()[-120:]}"
             else:
@@ -4404,12 +4525,18 @@ class Watcher:
                         self.s.save()
                 self._journal_audio_upload([f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{want}",
                                             f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/" +
-                                            earshot_key_for(stamp, agent, mid, ext="txt")])
+                                            earshot_key_for(stamp, agent, mid, ext="txt")], coordinated=coordinated)
                 try:
-                    ekey = mirror_to_earshot(out, stamp, agent, mid, key, text, record_text)
+                    if coordinated:
+                        owner = r.get('voice_owner')
+                        if not owner:
+                            raise ValueError('retry has no captured rendered owner')
+                        ekey = self._authority_mirror(m, out, stamp, rkey, owner, text, record_text, retry=r)
+                    else:
+                        ekey = mirror_to_earshot(out, stamp, agent, mid, key, text, record_text)
                 except OperatorOnCall:
                     deferred = True
-                if not ekey and not deferred and earshot_exists(want):
+                if not coordinated and not ekey and not deferred and earshot_exists(want):
                     ekey = want  # landed despite its error
                 if not ekey and not deferred:
                     err = "the Earshot drop failed again"
@@ -4511,39 +4638,239 @@ class Watcher:
         audio, engine, owner = self._render_reply_chunk(m, " ".join(parts), tmp, steps, prio, owner)
         return (audio, engine, owner) if audio is not None else None
 
-    def _coordinated_reply_upload(self, m: dict, key: str, raw: bytes, owner: dict) -> str:
-        """Reserve, transfer and finalize a car reply under its captured rendered owner.
+    def _route_for_bucket(self, bucket):
+        routes = getattr(self, 'withdrawal_routes', {})
+        route = routes.get(bucket)
+        if route is None and bucket == mc_.BUCKET:
+            route = self.withdrawal_route
+        if not route:
+            raise ValueError('explicit physical bucket route required')
+        return route
 
-        The coordinator performs all transport I/O outside mu. SQLite is the
-        recovery source; the watcher copy is informational and may lag it.
+    def _authority_car_bytes(self, memo, key):
+        """Fetch only bytes bound to a durable exact publication, never a bare LIST."""
+        coordinator = self.withdrawal_coordinator
+        route = self._route_for_bucket(mc_.BUCKET)
+        rows = coordinator.authority.publications(route)
+        with self.mu:
+            records = memo.get('authority_publications', {})
+            matches = [records[row['generation']] for row in rows
+                       if row['key'] == key and row['state'] == 'active'
+                       and self._authority_cursor_matches(memo, records.get(row['generation']), dict(row, route=route))]
+            if len(matches) != 1:
+                raise ValueError('no exact active car publication')
+            digest = matches[0]['sha256']
+        raw = coordinator.transport.get(route, key)
+        if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('car download does not match exact generation')
+        return raw
+
+    def _authority_mirror(self, memo, audio, stamp, rkey, owner, text, on_text, *, retry=None):
+        """Earshot raw text/audio use the same journal, with an explicit bucket route."""
+        self._route_for_bucket(EARSHOT_BUCKET)  # fail before publishing either sibling
+        with self.mu:
+            agent, mid = owner['tile_agent'], memo['memo_id']
+        def valid():
+            return (self._retry_for(memo, rkey) is retry and retry.get('state') == 'pending'
+                    and retry.get('voice_owner') == owner) if retry is not None else self._reply_current(memo, owner)
+        def publish(kind, key, raw):
+            if on_call():
+                raise OperatorOnCall(kind)
+            def announce(gen):
+                if kind == 'earshot_text_key':
+                    on_text(key)
+                elif retry is not None:
+                    self._retry_got(memo, retry, key, memo.get('reply_key') == rkey)
+                else:
+                    memo[kind] = key
+            self._coordinated_reply_upload(memo, key, raw, owner, bucket=EARSHOT_BUCKET,
+                cursor={'kind': kind, 'rkey': rkey}, announce=announce, valid=valid)
+        if text:
+            publish('earshot_text_key', earshot_key_for(stamp, agent, mid, ext='txt'),
+                    cap_earshot_text(text)[0].encode('utf-8'))
+        key = earshot_key_for(stamp, agent, mid)
+        publish('earshot_key', key, audio.read_bytes())
+        return key
+
+    def _authority_cursor_matches(self, memo, record, row):
+        if (not memo or not record or record.get('state') != 'active'
+                or record.get('route') != row['route'] or record.get('key') != row['key']
+                or self._owner_binding(record.get('owner', {})) != row['owner']
+                or self._cancelled(memo) or self._owner_fenced(memo, row['owner'])):
+            return False
+        if memo.get('authority_cursors', {}).get(self._cursor_id(record)) != row['generation']:
+            return False
+        cursor = record.get('cursor', {})
+        kind = cursor.get('kind')
+        if kind == 'chunk':
+            return (memo.get('voiced_keys') or {}).get(str(cursor['index'])) == row['key']
+        if kind == 'reply':
+            retry = self._retry_for(memo, row['key'])
+            return (memo.get('reply_key') == row['key']
+                    or (memo.get('reply_up') or {}).get('rkey') == row['key']
+                    or bool(retry and self._owner_binding(retry.get('voice_owner', {})) == row['owner']))
+        if kind in ('earshot_key', 'earshot_text_key'):
+            retry = self._retry_for(memo, cursor.get('rkey'))
+            return (memo.get(kind) == row['key'] or (retry or {}).get(kind) == row['key'])
+        if kind == 'narr_key':
+            return memo.get('narr_key') == row['key']
+        return False
+
+    @staticmethod
+    def _cursor_id(record):
+        return json.dumps([record['route'], record['key']], separators=(',', ':'))
+
+    def _clear_authority_cursor(self, memo, generation, record):
+        """Under mu; a bare key or an old owner cannot clear a replacement."""
+        cursors = memo.get('authority_cursors', {})
+        identity = self._cursor_id(record)
+        if cursors.get(identity) != generation:
+            return
+        cursors.pop(identity)
+        key = record['key']
+        cursor = record.get('cursor', {})
+        kind = cursor.get('kind')
+        if kind == 'chunk':
+            done = memo.get('voiced_keys', {})
+            if done.get(str(cursor['index'])) == key:
+                done.pop(str(cursor['index']))
+                memo['voiced_n'] = len(done)
+        elif kind == 'reply':
+            for field in ('reply_key', 'voiced_one'):
+                if memo.get(field) == key:
+                    memo.pop(field)
+            if (memo.get('reply_up') or {}).get('rkey') == key:
+                memo.pop('reply_up')
+        elif kind in ('earshot_key', 'earshot_text_key', 'narr_key'):
+            if memo.get(kind) == key:
+                memo.pop(kind)
+            retry = self._retry_for(memo, cursor.get('rkey'))
+            if retry and retry.get(kind) == key:
+                retry.pop(kind)
+
+    def _publication_current(self, m, owner, valid=None):
+        if self._cancelled(m) or self._owner_fenced(m, owner):
+            return False
+        return bool(valid()) if valid is not None else self._reply_current(m, owner)
+
+    def _coordinated_reply_upload(self, m, key, raw, owner, *, bucket=None, cursor=None, announce=None, valid=None):
+        """One protocol for every publisher: intent -> bytes/LIST/hash -> unannounced
+        -> exact watcher cursor save -> mark_announced. All SQLite/transport work
+        is outside mu, including cancellation and error paths. Coordinator holds
+        the physical-key lock until announcement or conservative retirement.
         """
         coordinator = self.withdrawal_coordinator
-        assert coordinator is not None
-        route = self.withdrawal_route
+        route = self._route_for_bucket(bucket or mc_.BUCKET)
         channel = key.split('/', 1)[0]
+        captured = dict(owner)
+        reserved_generation = None
+        # An already announced exact owner/object is resumable; an ambiguous
+        # landing is NOT. Never adopt an mc exists/stat result by bare key.
+        rows = coordinator.authority.publications(route)
+        with self.mu:
+            for row in rows:
+                record = m.get('authority_publications', {}).get(row['generation'])
+                if (row['key'] == key and row['owner'] == self._owner_binding(captured)
+                        and row['state'] == 'active' and row['announced'] and record
+                        and record.get('sha256') == hashlib.sha256(raw).hexdigest()
+                        and self._authority_cursor_matches(m, record, dict(row, route=route))
+                        and self._publication_current(m, captured, valid)):
+                    return row['generation']
         def reserved(gen):
+            nonlocal reserved_generation
+            reserved_generation = gen
             with self.mu:
-                if not self._reply_current(m, owner):
-                    coordinator.authority.cancel_owner(route, m['key'], owner)
+                if not self._publication_current(m, captured, valid):
                     raise ValueError('owner changed before publication')
                 m.setdefault('authority_publications', {})[gen] = {
-                    'route': route, 'channel': channel, 'key': key,
-                    'owner': dict(owner), 'state': 'pending'}
-                self.s.save()
+                    'route': route, 'channel': channel, 'key': key, 'owner': captured,
+                    'cursor': dict(cursor or {}), 'sha256': hashlib.sha256(raw).hexdigest(), 'state': 'pending'}
+                for attempt in getattr(self._authority_local, 'attempts', []):
+                    attempt.append(gen)
+                self.s.save()  # never bypass the write-ahead watcher inventory
         def finalize(gen, size, stamp):
             with self.mu:
-                if not self._reply_current(m, owner):
-                    coordinator.authority.cancel_owner(route, m['key'], owner)
+                if not self._publication_current(m, captured, valid):
                     raise ValueError('owner changed during publication')
-                coordinator.authority.finish_publication(gen, size, stamp)
+            coordinator.authority.finish_publication(gen, size, stamp)
+            with self.mu:
+                if not self._publication_current(m, captured, valid):
+                    raise ValueError('owner changed after publication')
+                if announce is not None:
+                    announce(gen)
                 m['authority_publications'][gen]['state'] = 'active'
-                self.s.save()
+                m.setdefault('authority_cursors', {})[self._cursor_id(m['authority_publications'][gen])] = gen
+                self.s.save()  # the actual cursor, not just an informational row
+            # Cancellation may win here. Its durable task retires only this owner;
+            # mark_announced rejects a generation retired by the unlocked drain.
+        def announcing(gen):
+            with self.mu:
+                if not self._publication_current(m, captured, valid):
+                    raise ValueError('owner changed before announcement')
         try:
             return coordinator.publish(route, channel, key, raw, memo_key=m['key'],
-                                       owner=owner, reserved=reserved, finalize=finalize)
-        finally:
+                                       owner=captured, reserved=reserved, finalize=finalize, announcing=announcing)
+        except BaseException:
+            # Coordinator retires an active/unannounced row even if mark fails.
+            # Clear the exact cursor too; don't leave status advertising it.
             with self.mu:
-                self._recover_authority()
+                record = m.get('authority_publications', {}).get(reserved_generation)
+                if record:
+                    self._clear_authority_cursor(m, reserved_generation, record)
+                    record['state'] = 'retired'
+                self.s.save()
+            raise
+        finally:
+            self._recover_authority()
+
+    @contextlib.contextmanager
+    def _authority_attempt(self, m):
+        with self.mu:
+            if not hasattr(self, '_authority_local'):
+                self._authority_local = threading.local()
+        stack = getattr(self._authority_local, 'attempts', None)
+        if stack is None:
+            stack = self._authority_local.attempts = []
+        generations = []
+        stack.append(generations)
+        try:
+            yield []
+        except BaseException:
+            # Includes a final State.save/fact/status failure AFTER Coordinator
+            # returned. Never translate it into key-only retirement.
+            with self.mu:
+                due = self.s.data.setdefault('authority_retirements', [])
+                for gen in generations:
+                    if gen not in due:
+                        due.append(gen)
+            self._flush_authority_retirements()
+            raise
+        finally:
+            stack.pop()
+            with self.mu:
+                if m is not None and self._cancelled(m):
+                    self._fence_memo_owners(m)
+                    self.s.save()
+            self._flush_authority_cancellations()
+
+    def _flush_authority_retirements(self):
+        with self.mu:
+            due = list(self.s.data.get('authority_retirements', []))
+        for gen in due:
+            self.withdrawal_coordinator.authority.fail_publication(gen)
+            with self.mu:
+                queue = self.s.data.get('authority_retirements', [])
+                if gen in queue:
+                    queue.remove(gen)
+                # Exact generation journal state is enough for startup recovery;
+                # never clear another owner's possibly identical bare-key cursor.
+                for memo in self.s.memos.values():
+                    record = memo.get('authority_publications', {}).get(gen)
+                    if record:
+                        self._clear_authority_cursor(memo, gen, record)
+                        record['state'] = 'retired'
+                self.s.save()
+        self._recover_authority()
 
     def _publish_chunk(self, m: dict, job: dict) -> None:
         """Only the exact rendered generation can upload/announce or advance chunk cursors."""
@@ -4555,28 +4882,8 @@ class Watcher:
             pending.append(job["ckey"])
             coordinator = getattr(self, 'withdrawal_coordinator', None)
             self._journal_audio_upload([job["ckey"]], coordinated=coordinator is not None)
-            generation = None
-            if coordinator is None:
-                r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", "--tags", CHUNK_TAGS, str(job["audio"]),
-                           mc_.s3_url(job["ckey"]), timeout=60)
-                if r.returncode != 0:
-                    raise StageError("reply_upload", "mc_cp_failed", f"chunk {job['i']}/{job['n']}: mc cp rc={r.returncode}: "
-                                     f"{r.stderr.strip()[-300:]}")
-            else:
-                route = self.withdrawal_route
-                generation = self._coordinated_reply_upload(m, job['ckey'], job['audio'].read_bytes(), job['owner'])
-            size = job["audio"].stat().st_size
-            with self.mu:
-                if generation:
-                    assert coordinator is not None
-                if generation and not coordinator.authority.is_active(generation):
-                    pending.clear()
-                    return
-                if generation and not self._reply_current(m, job['owner']):
-                    coordinator.authority.cancel_owner(route, m['key'], job['owner'])
-                    return
-                if not self._require_reply_current(m, job["owner"]):
-                    return
+            size = job['audio'].stat().st_size
+            def announce(generation):
                 done = m.setdefault("voiced_keys", {})
                 first = str(job["i"]) not in done
                 done[str(job["i"])] = job["ckey"]
@@ -4602,6 +4909,24 @@ class Watcher:
                 self.status(m)
                 self.s.save()
                 pending.clear()
+
+
+            generation = None
+            if coordinator is None:
+                r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", "--tags", CHUNK_TAGS, str(job["audio"]),
+                           mc_.s3_url(job["ckey"]), timeout=60)
+                if r.returncode != 0:
+                    raise StageError("reply_upload", "mc_cp_failed", f"chunk {job['i']}/{job['n']}: mc cp rc={r.returncode}: "
+                                     f"{r.stderr.strip()[-300:]}")
+            else:
+                route = self.withdrawal_route
+                generation = self._coordinated_reply_upload(m, job['ckey'], job['audio'].read_bytes(), job['owner'],
+                    cursor={'kind': 'chunk', 'index': job['i']}, announce=announce)
+            size = job["audio"].stat().st_size
+            if coordinator is None:
+                with self.mu:
+                    if self._require_reply_current(m, job['owner']):
+                        announce(None)
 
     # ---- progress: what the agent says it is doing, while the driver waits --------------------------------------
     #
@@ -4775,6 +5100,30 @@ class Watcher:
 
     def _narrate_audio(self, job: dict, pending: list) -> None:
         key, mid = job["key"], job["mid"]
+        def announce(generation):
+            m = self.s.memos.get(key)
+            why = self._still_working(m, job)
+            if why in ("cancelled", "command_changed") or m is None or not self._cue_current(m, choice):
+                log("narration_dropped", memo_id=mid, key=key, agent=job["agent"], n=job["n"], seq=job["seq"],
+                    reason=why or "voice_round_changed", progress_key=pkey)
+                return
+            # A stage-only completion may keep its progress clip; a promoted final lock/round may not.
+            m.update(narr_count=job["n"], narr_key=pkey, narr_cmd=job["cid"], narr_src_seq=job["seq"],
+                     narr_text=job["line"], narr_last_ts=time.time(), narr_hold=None)
+            elapsed = time.time() - float(m.get("dispatched_ts") or time.time())
+            log("narrated", memo_id=mid, key=key, agent=job["agent"], stage="agent", n=job["n"], seq=job["seq"],
+                progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1),
+                voice=voice, voice_source=choice.get("source"), voice_fallback=choice.get("fallback"),
+                text=job["line"][:120])
+            self.fact("narrated", m, {
+                "command_id": job["cid"], "seq": job["seq"], "narration": job["n"], "progress_s3_key": pkey,
+                "spoken_text": job["spoken"], "elapsed_seconds": round(max(0.0, elapsed), 1),
+                "tts_seconds": round(tts_s, 2), "tts_engine": engine, "voice": voice, "audio_bytes": size,
+                # null for a progress line the agent wrote; "detached" for the one-off "still on it" notice
+                "kind": job.get("tag")})
+            self.status(m)
+            self.s.save()
+            pending.clear()
         tmp = Path(tempfile.mkdtemp(prefix="memo-progress-"))
         try:
             t0 = time.time()
@@ -4806,37 +5155,24 @@ class Watcher:
                 return
             pkey = mc_.progress_key_for(key, job["n"], mid)
             pending.append(pkey)
-            self._journal_audio_upload([pkey])
-            r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
-            if r.returncode != 0:
-                raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
+            coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+            self._journal_audio_upload([pkey], coordinated=coordinated)
             size = audio.stat().st_size
+            if coordinated:
+                owner = self._cue_owner(memo, choice)
+                self._coordinated_reply_upload(memo, pkey, audio.read_bytes(), owner,
+                    cursor={'kind': 'narr_key'}, announce=announce,
+                    valid=lambda: not self._still_working(memo, job) and self._cue_current(memo, choice) and not on_call(cached=True, car=True))
+            else:
+                r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
+                if r.returncode != 0:
+                    raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        with self.mu:
-            m = self.s.memos.get(key)
-            why = self._still_working(m, job)
-            if why in ("cancelled", "command_changed") or m is None or not self._cue_current(m, choice):
-                log("narration_dropped", memo_id=mid, key=key, agent=job["agent"], n=job["n"], seq=job["seq"],
-                    reason=why or "voice_round_changed", progress_key=pkey)
-                return
-            # A stage-only completion may keep its progress clip; a promoted final lock/round may not.
-            m.update(narr_count=job["n"], narr_key=pkey, narr_cmd=job["cid"], narr_src_seq=job["seq"],
-                     narr_text=job["line"], narr_last_ts=time.time(), narr_hold=None)
-            elapsed = time.time() - float(m.get("dispatched_ts") or time.time())
-            log("narrated", memo_id=mid, key=key, agent=job["agent"], stage="agent", n=job["n"], seq=job["seq"],
-                progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1),
-                voice=voice, voice_source=choice.get("source"), voice_fallback=choice.get("fallback"),
-                text=job["line"][:120])
-            self.fact("narrated", m, {
-                "command_id": job["cid"], "seq": job["seq"], "narration": job["n"], "progress_s3_key": pkey,
-                "spoken_text": job["spoken"], "elapsed_seconds": round(max(0.0, elapsed), 1),
-                "tts_seconds": round(tts_s, 2), "tts_engine": engine, "voice": voice, "audio_bytes": size,
-                # null for a progress line the agent wrote; "detached" for the one-off "still on it" notice
-                "kind": job.get("tag")})
-            self.status(m)
-            self.s.save()
-            pending.clear()
+        if not coordinated:
+            with self.mu:
+                announce(None)
+
 
 
     # ---- hold cue: a very short spoken line while the driver waits and nothing else is being said (HOLOC-23) ----------
@@ -4942,6 +5278,27 @@ class Watcher:
                     pending: list) -> None:
         """Render/check/upload/check; slow uploads and stale-object removals never hold mu."""
         key, mid, agent = m["key"], m["memo_id"], m["agent"]
+        def announce(generation):
+            why = still(m) or ("voice_round_changed" if not self._cue_current(m, choice) else None)
+            why = why or ("operator_on_call" if calling else None)
+            if why:
+                log("hold_cue_dropped", memo_id=mid, key=key, agent=agent, reason=why, stage="uploaded", progress_key=pkey)
+                return
+            # the pad's cursor moves; narr_cmd / narr_last_ts / narr_src_seq stay the agent narration's. The clip is a hold cue:
+            # its own text and kind in the status block (not the previous real line paired with the hold clip's key), and it is
+            # counted apart so NARRATE_MAX still means real narrations.
+            m.update(narr_count=n, narr_key=pkey, narr_text=text, narr_hold=tag, hold_count=m.get("hold_count", 0) + 1)
+            elapsed = time.time() - since
+            log("hold_cue", memo_id=mid, key=key, agent=agent, stage="converse" if cid is None else "agent", n=n, tag=tag,
+                progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1), voice=voice,
+                voice_source=choice.get("source"), voice_fallback=choice.get("fallback"), text=text)
+            self.fact_fast("narrated", m, {
+                "command_id": cid, "seq": n, "narration": n, "progress_s3_key": pkey, "spoken_text": text,
+                "elapsed_seconds": round(max(0.0, elapsed), 1), "tts_seconds": round(tts_s, 2), "tts_engine": engine,
+                "voice": voice, "audio_bytes": size, "kind": tag})
+            self.status(m)
+            self.s.save()
+            pending.clear()
         tmp = Path(tempfile.mkdtemp(prefix="memo-hold-"))
         try:
             t0 = time.time()
@@ -4969,35 +5326,25 @@ class Watcher:
                 return
             pkey = mc_.progress_key_for(key, n, mid, hold=True)
             pending.append(pkey)
-            self._journal_audio_upload([pkey])
-            r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
-            if r.returncode != 0:
-                raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
+            coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+            self._journal_audio_upload([pkey], coordinated=coordinated)
             size = audio.stat().st_size
+            if coordinated:
+                owner = self._cue_owner(m, choice)
+                self._coordinated_reply_upload(m, pkey, audio.read_bytes(), owner,
+                    cursor={'kind': 'narr_key'}, announce=announce,
+                    valid=lambda: not still(m) and self._cue_current(m, choice) and not on_call(cached=True, car=True))
+            else:
+                r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
+                if r.returncode != 0:
+                    raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         calling = on_call(car=True)
-        with self.mu:
-            why = still(m) or ("voice_round_changed" if not self._cue_current(m, choice) else None)
-            why = why or ("operator_on_call" if calling else None)
-            if why:
-                log("hold_cue_dropped", memo_id=mid, key=key, agent=agent, reason=why, stage="uploaded", progress_key=pkey)
-                return
-            # the pad's cursor moves; narr_cmd / narr_last_ts / narr_src_seq stay the agent narration's. The clip is a hold cue:
-            # its own text and kind in the status block (not the previous real line paired with the hold clip's key), and it is
-            # counted apart so NARRATE_MAX still means real narrations.
-            m.update(narr_count=n, narr_key=pkey, narr_text=text, narr_hold=tag, hold_count=m.get("hold_count", 0) + 1)
-            elapsed = time.time() - since
-            log("hold_cue", memo_id=mid, key=key, agent=agent, stage="converse" if cid is None else "agent", n=n, tag=tag,
-                progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1), voice=voice,
-                voice_source=choice.get("source"), voice_fallback=choice.get("fallback"), text=text)
-            self.fact_fast("narrated", m, {
-                "command_id": cid, "seq": n, "narration": n, "progress_s3_key": pkey, "spoken_text": text,
-                "elapsed_seconds": round(max(0.0, elapsed), 1), "tts_seconds": round(tts_s, 2), "tts_engine": engine,
-                "voice": voice, "audio_bytes": size, "kind": tag})
-            self.status(m)
-            self.s.save()
-            pending.clear()
+        if not coordinated:
+            with self.mu:
+                announce(None)
+
 
     def maybe_keepalive(self, m: dict) -> bool:
         """Under the lock, from poll_progress: a turn the desk handed to the full agent says "Still on it." when it has been
