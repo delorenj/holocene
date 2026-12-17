@@ -56,7 +56,9 @@ enum class SpeechKind(val rank: Int, val wire: String) {
 sealed class SpeechPart {
     data class Say(val text: String) : SpeechPart()
     data class Tone(val tone: DriveSpeech.Tone) : SpeechPart()
-    class Clip(val bytes: ByteArray, val ext: String) : SpeechPart()
+    class Clip(bytes: ByteArray, val ext: String, val generation: AudioGeneration? = null) : SpeechPart() {
+        val bytes: ByteArray = bytes.copyOf()
+    }
 }
 
 data class Utterance @JvmOverloads constructor(
@@ -414,6 +416,20 @@ class SpeechArbiter(private val now: () -> Long, private val out: Output,
             return
         }
         pump()
+    }
+
+    fun audioClips(): List<SpeechPart.Clip> =
+        (queued + listOfNotNull(current)).filter { it.kind == SpeechKind.REPLY || it.kind == SpeechKind.PROGRESS }
+            .flatMap { it.parts.filterIsInstance<SpeechPart.Clip>() + (streams[it.id]?.clips?.values?.toList() ?: emptyList()) }
+
+    /** Remove queued audio before halting the current item, so cancel cannot drain stale work. */
+    fun invalidateAudio(allAudio: Boolean = false, invalid: (SpeechPart.Clip) -> Boolean) {
+        fun affected(u: Utterance): Boolean =
+            (u.kind == SpeechKind.REPLY || u.kind == SpeechKind.PROGRESS) &&
+                (allAudio || u.parts.filterIsInstance<SpeechPart.Clip>().any(invalid) ||
+                    streams[u.id]?.clips?.values?.any(invalid) == true)
+        removeQueued("withdrawn") { affected(it) }
+        current?.takeIf { affected(it) }?.let { cancel(it.id, "withdrawn") }
     }
 
     /** Stop or unqueue one utterance by id (the page stopped its reply). */

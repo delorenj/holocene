@@ -788,14 +788,20 @@ class AgentPadHost(
          * Play a reply natively (assistant speech, transient may-duck focus) instead of in the WebView `<audio>`
          * element, which would take permanent music focus away from the radio. [id] comes back in __hnPlayback.
          */
-        @JavascriptInterface fun playReply(id: String, b64: String, ext: String) {
+        @JavascriptInterface fun playReply(id: String, b64: String, ext: String, generation: String?) {
             val bytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
             activity.runOnUiThread {
-                speech.stopSummary()
-                digestBridge.interrupt()
                 if (web == null) return@runOnUiThread
                 if (bytes == null || bytes.isEmpty()) js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','bad_audio')")
-                else speech.reply(id, bytes, ext)
+                else {
+                    val binding = WithdrawalAdmission.metadata(generation)
+                    if (!speech.permitsAudio(bytes, binding, "replies") || binding?.key != id) {
+                        js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','withdrawal_authority_unavailable')")
+                        return@runOnUiThread
+                    }
+                    speech.stopSummary(); digestBridge.interrupt()
+                    speech.reply(id, bytes, ext, binding)
+                }
             }
         }
 
@@ -804,10 +810,28 @@ class AgentPadHost(
          * while it renders the rest. The chunks play back to back as one reply through the speech queue; the page sends
          * them in order as they arrive, and again from chunk 1 after a recording stopped the reply.
          */
-        @JavascriptInterface fun playReplyChunk(id: String, index: Int, total: Int, b64: String, ext: String) {
+        @JavascriptInterface fun playReplyChunk(id: String, index: Int, total: Int, b64: String, ext: String, generation: String?) {
             val bytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
             if (bytes == null || bytes.isEmpty()) return
-            activity.runOnUiThread { if (web != null) { speech.stopSummary(); digestBridge.interrupt(); speech.replyChunk(id, index, total, bytes, ReplyFocus.ext(ext)) } }
+            activity.runOnUiThread {
+                val binding = WithdrawalAdmission.metadata(generation)
+                if (web != null && speech.permitsAudio(bytes, binding, "replies")) {
+                    speech.stopSummary(); digestBridge.interrupt()
+                    speech.replyChunk(id, index, total, bytes, ReplyFocus.ext(ext), binding)
+                }
+            }
+        }
+
+        @JavascriptInterface fun setWithdrawalSnapshot(raw: String) {
+            activity.runOnUiThread { speech.withdrawalSnapshot(raw) }
+        }
+
+        @JavascriptInterface fun invalidateWithdrawalAuthority() {
+            activity.runOnUiThread { speech.invalidateWithdrawalAuthority() }
+        }
+
+        @JavascriptInterface fun revokeGenerations(ids: String) {
+            activity.runOnUiThread { speech.revokeGenerations(ids) }
         }
 
         @JavascriptInterface fun stopReply() {
@@ -826,11 +850,11 @@ class AgentPadHost(
         }
 
         /** A progress narration clip for an in-flight memo (newest wins, dropped once the memo has its reply). */
-        @JavascriptInterface fun speechProgress(memoId: String, seq: Int, b64: String, ext: String) {
+        @JavascriptInterface fun speechProgress(memoId: String, seq: Int, b64: String, ext: String, generation: String?) {
             if (!SpeechArbiter.validMemoId(memoId)) return
             val bytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
             if (bytes == null || bytes.isEmpty()) return
-            activity.runOnUiThread { if (web != null) speech.progress(memoId, seq, bytes, ReplyFocus.ext(ext)) }
+            activity.runOnUiThread { if (web != null) speech.progress(memoId, seq, bytes, ReplyFocus.ext(ext), WithdrawalAdmission.metadata(generation)) }
         }
 
         /** The memo has its reply (or failed): nothing more about its progress is said. */

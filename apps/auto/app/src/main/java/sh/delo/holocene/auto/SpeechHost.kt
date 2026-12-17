@@ -16,11 +16,12 @@ import org.json.JSONObject
  * [DriveFeedback] (local TTS), clips (replies, progress narration) to [ReplyPlayer]. Both are driven only from
  * [play]/[halt], so the arbiter's "one at a time, never while recording" holds for every sound the app makes.
  */
-class SpeechHost(context: Context) : SpeechArbiter.Output {
+class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission = WithdrawalAdmission()) : SpeechArbiter.Output {
     private val main = Handler(Looper.getMainLooper())
     val feedback = DriveFeedback(context)
     private val player = ReplyPlayer(context)
     val arbiter = SpeechArbiter({ SystemClock.elapsedRealtime() }, this)
+    private val withdrawalFence = WithdrawalAudioFence(withdrawal, arbiter) { main.post(it) }
     private var step = 0
     /** Seconds of the chunked reply played so far (its chunks' durations), reported with its end. */
     private var streamSeconds = 0.0
@@ -79,7 +80,7 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
                 "ended" -> { streamSeconds += detail.toDoubleOrNull() ?: 0.0; arbiter.chunkEnded(u.id, index) }
                 // No audio focus (another app took it for good, or a call refused it): the whole reply fails, and the page's
                 // retry limit decides what next. Any other error skips that one chunk.
-                "error" -> if (detail.startsWith("focus_")) arbiter.abandon(u.id, detail) else arbiter.chunkEnded(u.id, index, "error:$detail")
+                "error" -> if (detail.startsWith("focus_") || detail == "withdrawal_authority_unavailable") arbiter.abandon(u.id, detail) else arbiter.chunkEnded(u.id, index, "error:$detail")
             }
             return
         }
@@ -90,6 +91,11 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
     }
 
     override fun play(u: Utterance) {
+        if ((u.kind == SpeechKind.REPLY || u.kind == SpeechKind.PROGRESS) &&
+            u.parts.filterIsInstance<SpeechPart.Clip>().any { !permitsAudio(it.bytes, it.generation, if (u.kind == SpeechKind.REPLY) "replies" else "progress") }) {
+            main.post { if (arbiter.current === u) arbiter.cancel(u.id, "withdrawal_authority_unavailable") }
+            return
+        }
         val token = ++step
         runParts(u, token, 0)
     }
@@ -134,15 +140,20 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
             is SpeechPart.Tone -> feedback.tone(p.tone, own, next)
             // A clip is always the last part: the player's phase callback ends the utterance.
             is SpeechPart.Clip -> player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,
-                expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null)
+                expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null,
+                admit = { (u.kind != SpeechKind.REPLY && u.kind != SpeechKind.PROGRESS) || permitsAudio(p.bytes, p.generation, if (u.kind == SpeechKind.REPLY) "replies" else "progress") })
         }
     }
 
     override fun playChunk(u: Utterance, index: Int, clip: SpeechPart.Clip) {
+        if (!permitsAudio(clip.bytes, clip.generation, "replies")) {
+            main.post { if (arbiter.current === u) arbiter.cancel(u.id, "withdrawal_authority_unavailable") }
+            return
+        }
         step++
         if (index == 1) { streamStarted = false; streamSeconds = 0.0 }
         // The reply keeps its audio focus from one chunk to the next: the radio stays ducked, no dip between sentences.
-        player.play("${u.id}#$index", clip.bytes, clip.ext, keepFocus = index > 1)
+        player.play("${u.id}#$index", clip.bytes, clip.ext, keepFocus = index > 1, admit = { permitsAudio(clip.bytes, clip.generation, "replies") })
     }
 
     override fun streamDone(u: Utterance, reason: String) {
@@ -243,13 +254,23 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         arbiter.queued.filter { it.kind == SpeechKind.SUMMARY }.forEach { arbiter.cancel(it.id) }
     }
 
-    fun reply(id: String, bytes: ByteArray, ext: String) {
-        arbiter.offer(Utterance(id, SpeechKind.REPLY, listOf(SpeechPart.Clip(bytes, ext)), memoId = SpeechArbiter.memoOfReply(id)))
+    fun permitsAudio(bytes: ByteArray, generation: AudioGeneration?, channel: String) = withdrawalFence.permits(bytes, generation, channel)
+
+    fun withdrawalSnapshot(raw: String) = withdrawalFence.snapshot(raw)
+    fun invalidateWithdrawalAuthority() = withdrawalFence.invalidate()
+    fun revokeGenerations(raw: String) = withdrawalFence.revoke(raw)
+
+    fun reply(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
+        if (!permitsAudio(bytes, generation, "replies") || generation?.key != id) return
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        arbiter.offer(Utterance(id, SpeechKind.REPLY, listOf(clip), memoId = SpeechArbiter.memoOfReply(id),
+            stillValid = { permitsAudio(clip.bytes, clip.generation, "replies") }))
     }
 
     /** Chunk [index] of [total] of the reply [id] (the page sends them in order as they arrive). */
-    fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String) {
-        arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, SpeechPart.Clip(bytes, ext))
+    fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
+        if (!permitsAudio(bytes, generation, "replies")) return
+        arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, SpeechPart.Clip(bytes, ext, generation))
     }
 
     fun stopReply(id: String?) {
@@ -260,9 +281,12 @@ class SpeechHost(context: Context) : SpeechArbiter.Output {
         } else arbiter.cancel(id)
     }
 
-    fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String) {
-        arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(SpeechPart.Clip(bytes, ext)),
-            memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS))
+    fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
+        if (!permitsAudio(bytes, generation, "progress")) return
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(clip),
+            memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS,
+            stillValid = { permitsAudio(clip.bytes, clip.generation, "progress") }))
     }
 
     fun echo(memoId: String, text: String) {
