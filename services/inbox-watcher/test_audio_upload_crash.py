@@ -2,28 +2,40 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-# The shared fixture module normally starts a loopback Vox server at import.
-# These process-death tests stub every transport, so never open that socket.
-class _NoSocketServer:
-    server_port = 0
-    def __init__(self, *args, **kwargs):
-        pass
-    def serve_forever(self):
-        pass
+# The gate provides an OS network namespace. Keep the shared loopback Vox fixture
+# real: replacing HTTPServer during discovery poisoned the module for every later
+# test that imports it. Each crash test below still forbids socket connect locally.
+import test_voice_publication as fixtures
+from test_inbox_watcher import iw
 
-if os.environ.get("HOLOC_TEST_NO_NETWORK") == "1":
-    with patch("http.server.HTTPServer", _NoSocketServer):
-        import test_voice_publication as fixtures
-        from test_inbox_watcher import iw
-else:
-    import test_voice_publication as fixtures
-    from test_inbox_watcher import iw
+
+class StandaloneIsolation(unittest.TestCase):
+    def test_no_socket_operations_from_before_crash_module_import(self):
+        code = '''
+import os, socket, unittest
+os.environ["HOLOC_TEST_NO_NETWORK"] = "1"
+os.environ.pop("HOLOC_PRIVATE_LOOPBACK", None)
+def forbidden(*args, **kwargs):
+    raise AssertionError("socket operation forbidden")
+for method in ("connect", "connect_ex", "bind", "listen"):
+    setattr(socket.socket, method, forbidden)
+import test_audio_upload_crash
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(test_audio_upload_crash.AudioUploadCrash)
+result = unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful():
+    raise SystemExit(1)
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 8 tests", result.stderr)
 
 
 class AudioUploadCrash(unittest.TestCase):
@@ -36,9 +48,10 @@ class AudioUploadCrash(unittest.TestCase):
 
     def setUp(self):
         fixtures.PublicationRaces.setUp(self)
-        guard = patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden"))
-        guard.start()
-        self.addCleanup(guard.stop)
+        for method in ("connect", "connect_ex", "bind", "listen"):
+            guard = patch.object(socket.socket, method, side_effect=AssertionError("network forbidden"))
+            guard.start()
+            self.addCleanup(guard.stop)
         self.w.s = iw.State(self.root / "state")
         self.m = self.ready()
         self.w.s.save()
