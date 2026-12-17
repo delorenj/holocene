@@ -19,14 +19,15 @@ class Coordinator:
         if not self.lock_dir.is_dir():
             raise ValueError('lock directory missing')
 
-    def publish(self, route, channel, key, raw, *, reserved=None, finalize=None):
+    def publish(self, route, channel, key, raw, *, memo_key=None, owner=None, reserved=None, finalize=None):
         if not isinstance(raw, bytes):
             raise ValueError('bytes required')
         identity = (route + '\0' + channel + '\0' + key).encode()
         name = hashlib.sha256(identity).hexdigest() + '.lock'
         with open(self.lock_dir / name, 'a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw))
+            generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw),
+                                                          memo_key=memo_key, owner=owner)
             try:
                 if reserved is not None:
                     reserved(generation)

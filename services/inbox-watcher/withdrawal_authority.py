@@ -34,6 +34,15 @@ def _object(channel, key):
         raise ValueError("invalid key")
 
 
+def _owner(owner):
+    if (not isinstance(owner, dict) or not all(isinstance(owner.get(k), str) and owner[k] for k in ('stamp', 'tile_agent', 'lock_id'))
+            or not isinstance(owner.get('identity'), list) or len(owner['identity']) != 2
+            or not all(isinstance(v, str) and v for v in owner['identity'])):
+        raise ValueError('complete rendered owner required')
+    return json.dumps({key: owner.get(key) for key in ('identity', 'stamp', 'tile_agent', 'lock_id')},
+                      sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+
 class Authority:
     """Explicit initialization prevents a missing ledger from looking like an empty quorum."""
     def __init__(self, path):
@@ -79,7 +88,10 @@ class Authority:
                     PRIMARY KEY(route,enrollment,request), FOREIGN KEY(route,enrollment) REFERENCES enrollments(route,enrollment));
                 CREATE TABLE publication_intents (generation TEXT PRIMARY KEY, route TEXT NOT NULL REFERENCES routes(id),
                     channel TEXT NOT NULL, key TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL,
-                    state TEXT NOT NULL CHECK(state IN ('pending','cancelled','failed','active')));
+                    state TEXT NOT NULL CHECK(state IN ('pending','cancelled','failed','active','withdrawn')),
+                    memo_key TEXT, owner TEXT);
+                CREATE TABLE owner_cancellations (route TEXT NOT NULL REFERENCES routes(id), memo_key TEXT NOT NULL,
+                    owner TEXT NOT NULL, PRIMARY KEY(route,memo_key,owner));
                 CREATE UNIQUE INDEX pending_key ON publication_intents(route,channel,key)
                     WHERE state IN ('pending','cancelled','failed');
                 COMMIT;
@@ -106,20 +118,30 @@ class Authority:
         with self._connect() as c:
             c.execute("INSERT INTO enrollments VALUES (?,?,?)", (route, enrollment, device))
 
-    def begin_publication(self, route, channel, key, sha256, size):
+    def begin_publication(self, route, channel, key, sha256, size, *, memo_key=None, owner=None):
         """Durably reserve an exact generation before any external upload."""
         _identity(route); _object(channel, key)
         if not isinstance(sha256, str) or not _SHA.fullmatch(sha256) or type(size) is not int or not 0 <= size <= _MAX:
             raise ValueError('invalid bytes metadata')
+        if (memo_key is None) != (owner is None):
+            raise ValueError('memo and owner required together')
+        if memo_key is not None and (not isinstance(memo_key, str) or not memo_key):
+            raise ValueError('invalid memo key')
+        owner_json = _owner(owner) if owner is not None else None
         generation = uuid.uuid4().hex
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            if owner_json and c.execute('SELECT 1 FROM owner_cancellations WHERE route=? AND memo_key=? AND owner=?', (route, memo_key, owner_json)).fetchone():
+                raise ValueError('owner cancelled')
+            if owner_json and c.execute('SELECT 1 FROM publication_intents WHERE route=? AND memo_key=? AND owner=? AND channel=? AND key=?',
+                                        (route, memo_key, owner_json, channel, key)).fetchone():
+                raise ValueError('owner already used for this object')
             kind = c.execute('SELECT kind FROM routes WHERE id=?', (route,)).fetchone()
             if not kind or (kind[0] == 'earshot' and channel == 'replies'):
                 raise ValueError('channel incompatible with route')
             if c.execute('SELECT 1 FROM generations WHERE route=? AND channel=? AND key=? AND active=1', (route, channel, key)).fetchone():
                 raise ValueError('active generation requires explicit withdrawal')
-            c.execute('INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending'))
+            c.execute('INSERT INTO publication_intents VALUES (?,?,?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending', memo_key, owner_json))
             c.execute('COMMIT')
         return generation
 
@@ -149,6 +171,54 @@ class Authority:
         with self._connect() as c:
             c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=? AND state='pending'", (generation,))
 
+    def cancel_owner(self, route, memo_key, owner):
+        """Fence one captured owner and atomically cancel/withdraw its exact generations."""
+        _identity(route)
+        if not isinstance(memo_key, str) or not memo_key:
+            raise ValueError('invalid memo key')
+        owner_json = _owner(owner)
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.execute('INSERT OR IGNORE INTO owner_cancellations VALUES (?,?,?)', (route, memo_key, owner_json))
+            rows = c.execute('SELECT generation,state FROM publication_intents WHERE route=? AND memo_key=? AND owner=?',
+                             (route, memo_key, owner_json)).fetchall()
+            for generation, state in rows:
+                if state == 'pending':
+                    c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=?", (generation,))
+                elif state == 'active':
+                    c.execute('UPDATE generations SET active=0 WHERE generation=? AND active=1', (generation,))
+                    c.execute('INSERT INTO withdrawals VALUES (?,?)', (uuid.uuid4().hex, generation))
+                    c.execute("UPDATE publication_intents SET state='withdrawn' WHERE generation=?", (generation,))
+                    self._bump(c, route)
+            c.execute('COMMIT')
+        return [generation for generation, _ in rows]
+
+    def is_pending(self, generation):
+        _identity(generation)
+        with self._connect() as c:
+            row = c.execute('SELECT state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            return bool(row and row[0] == 'pending')
+
+    def is_active(self, generation):
+        _identity(generation)
+        with self._connect() as c:
+            row = c.execute('SELECT state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            return bool(row and row[0] == 'active')
+
+    def publications(self, route):
+        """Return durable recovery facts, including ambiguous failed and pending uploads."""
+        _identity(route)
+        with self._connect() as c:
+            c.execute('BEGIN')
+            if not c.execute('SELECT 1 FROM routes WHERE id=?', (route,)).fetchone():
+                raise ValueError('unknown route')
+            rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request
+                FROM publication_intents i LEFT JOIN withdrawals w ON w.generation=i.generation
+                WHERE i.route=? AND i.memo_key IS NOT NULL ORDER BY i.rowid''', (route,)).fetchall()
+            c.execute('COMMIT')
+        return [dict(generation=g, memo_key=m, owner=json.loads(o), channel=ch, key=k, state=s, request=request)
+                for g, m, o, ch, k, s, request in rows]
+
     def publish(self, route, channel, key, sha256, size, published_at):
         raise RuntimeError('direct publication is disabled; use Coordinator')
 
@@ -168,6 +238,7 @@ class Authority:
                 raise ValueError("generation already retired")
             request = uuid.uuid4().hex
             c.execute("UPDATE generations SET active=0 WHERE generation=?", (generation,))
+            c.execute("UPDATE publication_intents SET state='withdrawn' WHERE generation=? AND state='active'", (generation,))
             c.execute("INSERT INTO withdrawals VALUES (?,?)", (request, generation))
             self._bump(c, route)
             c.execute("COMMIT")

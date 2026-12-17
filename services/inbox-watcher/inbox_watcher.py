@@ -993,8 +993,6 @@ class Watcher:
     def __init__(self, state: State, *, status_writer: StatusWriter | None = None, withdrawal_coordinator=None, withdrawal_route=None):
         if (withdrawal_coordinator is None) != (withdrawal_route is None):
             raise ValueError('coordinator and route must be provided together')
-        if withdrawal_coordinator is not None:
-            raise RuntimeError('authority mode is incomplete and must not be enabled')
         self.withdrawal_coordinator = withdrawal_coordinator
         self.withdrawal_route = withdrawal_route
         self.s = state
@@ -1044,7 +1042,36 @@ class Watcher:
         self.fresh_listing: tuple | None = None   # a listing the discovery thread saw a new object in, for the next tick
         self.fast_listed_at = 0.0                 # when the discovery thread last listed (the tick skips its own then)
         self.wake = WakeChannel()                 # is the upload proxy's wake proven live (listing is the backstop then)
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        rows = coordinator.authority.publications(self.withdrawal_route) if coordinator is not None else []
         self._load_withdrawn_audio()
+        self._recover_authority(rows)
+        if coordinator is not None:
+            with self.mu:
+                for memo in self.s.memos.values():
+                    if self._cancelled(memo):
+                        self._cancel_authority_owner(memo, self._reply_owner(memo))
+                # A cancellation may commit in SQLite before State.save. Reconcile
+                # only the exact captured owner; a key alone cannot name a round.
+                self._recover_authority()
+                for row in self.authority_recovery:
+                    memo = self.s.memos.get(row['memo_key'])
+                    if memo is not None and row['state'] in ('cancelled', 'withdrawn'):
+                        self._queue_audio_withdrawal(memo, [row['key']], owner=row['owner'])
+
+    def _recover_authority(self, rows=None) -> None:
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        if coordinator is None:
+            return
+        # SQLite is authoritative. Never reattach old key-only records to a generation.
+        self.authority_recovery = coordinator.authority.publications(self.withdrawal_route) if rows is None else rows
+
+    def _cancel_authority_owner(self, m, owner):
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        if coordinator is None or not owner or not owner.get('stamp') or not owner.get('tile_agent') or not owner.get('lock_id'):
+            return
+        coordinator.authority.cancel_owner(self.withdrawal_route, m['key'], owner)
+        self._recover_authority()
 
     def _load_withdrawn_audio(self) -> None:
         """Recover intents, including the old list-only format. Never trust an earlier process's publication receipt."""
@@ -1434,11 +1461,18 @@ class Watcher:
                 reason=f"memo is {m.get('status')} at {m.get('stage')}: only a memo still in flight can be cancelled")
 
     def cancel_memo(self, m: dict) -> None:
+        """Serialize cancellation with local publication admission and finalization."""
+        with self.mu:
+            self._cancel_memo_locked(m)
+
+    def _cancel_memo_locked(self, m: dict) -> None:
         """End a memo the operator cancelled. Honest about what that can mean: before the command is published nothing
         is ever sent; after it, the agent may still run, and the watcher only refuses to speak or mirror the reply.
         Facts and state are written under the caller's lock; a worker mid-step sees the status and stops at its next
         side effect (see _cancelled)."""
         stage = m.get("stage")
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            self._cancel_authority_owner(m, self._reply_owner(m))
         after = cancel_after_dispatch(m)
         m["cancelled_stage"], m["cancelled_after_dispatch"], m["cancelled_ts"] = stage, after, time.time()
         m["resume_stage"] = resume_for({**m, "resume_stage": stage})  # `memo:retry` restarts where it stopped
@@ -2990,11 +3024,17 @@ class Watcher:
 
     # -- speak (worker thread) --
 
-    def retract_reply(self, m: dict, rkey: str, ekey: str | None) -> None:
+    def retract_reply(self, m: dict, rkey: str, ekey: str | None, *, owner: dict | None = None) -> None:
         """Withdraw exactly the supplied reply round, then drain without holding the state lock."""
         with self.mu:
+            if getattr(self, 'withdrawal_coordinator', None) is not None:
+                if not owner or not owner.get('lock_id'):
+                    raise ValueError('rendered generation owner required for retraction')
+                self._cancel_authority_owner(m, owner)
+                if not self._reply_current(m, owner):
+                    return
             prefix = rkey[:-4] + "-c" if rkey and rkey.endswith(".ogg") else None
-            self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey)
+            self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey, owner=owner, capture_current=False)
         self._drain_withdrawn_audio()
 
     def _tile_voice(self, agent: str | None, key: str | None, default: str, m: dict | None = None) -> str:
@@ -3261,6 +3301,8 @@ class Watcher:
                 keep = m is not None and owner is not None and self._reply_current(m, owner)
                 doomed = set() if keep else set(pending)
                 if m is not None and not keep:
+                    if owner and getattr(self, 'withdrawal_coordinator', None) is not None and self._cancelled(m):
+                        self._cancel_authority_owner(m, owner)
                     voiced = set((m.get("voiced_keys") or {}).values())
                     if self._cancelled(m):
                         # An announced key is deleted only by whoever withdraws it from voiced_keys, in that same mu section
@@ -3269,7 +3311,17 @@ class Watcher:
                         # round, even when its own token names no chunk prefix.
                         doomed -= voiced
                         prefix = (owner or {}).get("chunk_prefix") or (self._round_chunk_prefix(m) if last else None)
-                        withdrawn = self._withdraw_announced(m, prefix)
+                        coordinator = getattr(self, 'withdrawal_coordinator', None)
+                        current = self._reply_owner(m) if coordinator is not None else None
+                        same_owner = (owner and all(current.get(k) == owner.get(k) for k in
+                                                    ('identity', 'stamp', 'tile_agent', 'lock_id'))) if current else True
+                        if same_owner:
+                            if coordinator is None:
+                                withdrawn = self._withdraw_announced(m, prefix)
+                            else:
+                                withdrawn = self._withdraw_announced(m, prefix, owner=owner)
+                        elif coordinator is not None:
+                            doomed = set()  # old generation must not clear newer cursors
                     else:
                         kept = doomed & voiced
                         if kept:
@@ -3282,7 +3334,10 @@ class Watcher:
                 if last:
                     self._audio_claimed.pop(mkey, None)
                 if doomed and m is not None:
-                    self._queue_audio_withdrawal(m, doomed)
+                    if getattr(self, 'withdrawal_coordinator', None) is None:
+                        self._queue_audio_withdrawal(m, doomed)
+                    else:
+                        self._queue_audio_withdrawal(m, doomed, owner=owner if self._cancelled(m) else None)
                 elif doomed:
                     # Preserve ownerless ambiguous objects as durable orphan obligations.
                     orphan = self.s.data.setdefault("orphan_audio_withdrawals", {})
@@ -3302,18 +3357,34 @@ class Watcher:
 
     def _audio_draining(self, m: dict) -> bool:
         """Under mu: whether the memo has retained withdrawal obligations."""
-        return bool(self._withdrawn_audio.get(m["key"]))
+        return (bool(self._withdrawn_audio.get(m["key"])) or
+                any(row['memo_key'] == m['key'] and row['state'] in ('pending', 'failed', 'cancelled', 'withdrawn')
+                    for row in getattr(self, 'authority_recovery', [])))
 
     @staticmethod
     def _audio_url(key: str) -> str:
         return key if key.startswith(f"{mc_.S3_ALIAS}/") else mc_.s3_url(key)
 
-    def _queue_audio_withdrawal(self, m: dict, keys) -> None:
+    def _queue_audio_withdrawal(self, m: dict, keys, *, owner=None) -> None:
         """Under mu: clear exact cursors and durably retain per-object intent BEFORE queuing publication.
 
         Disk state is the authority. Status uploads do not authorize removal or acknowledge these obligations.
         """
         keys = {k for k in keys if isinstance(k, str) and k}
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        if coordinator is not None:
+            if not owner or not owner.get('lock_id'):
+                # A legacy key-only intent may be retained but cannot clear or retire
+                # any generation, including a newer object with the same key.
+                orphan = self.s.data.setdefault('orphan_audio_withdrawals', {})
+                for key in keys:
+                    orphan.setdefault(key, {'reason': 'unbound_generation'})
+                self.s.save()
+                return
+            self._cancel_authority_owner(m, owner)
+            current = self._reply_owner(m)
+            if any(current.get(k) != owner.get(k) for k in ('identity', 'stamp', 'tile_agent', 'lock_id')):
+                return
         if not keys:
             return
         retired = keys | {k.split("/", 2)[2] for k in keys if k.startswith(f"{mc_.S3_ALIAS}/")}
@@ -3347,7 +3418,7 @@ class Watcher:
         if added or not self._withdrawal_barriers.get(m["key"]):
             self._withdrawal_barriers[m["key"]] = self.status(m)
 
-    def _withdraw_round(self, m: dict, prefix: str | None, *, rkey=None, ekey=None) -> set:
+    def _withdraw_round(self, m: dict, prefix: str | None, *, rkey=None, ekey=None, owner=None, capture_current=True) -> set:
         """Under mu: one path for idle/in-flight cancel, retract and abandoned attempts. No broad-prefix deletes."""
         keys = {k for k in (m.get("voiced_keys") or {}).values()
                 if prefix and isinstance(k, str) and k.startswith(prefix)}
@@ -3369,7 +3440,12 @@ class Watcher:
                     key = m.get(field)
                     if key and key == earshot_key_for(stamp, m["agent"], m["memo_id"], ext=ext):
                         keys.add(f"{mc_.S3_ALIAS}/{EARSHOT_BUCKET}/{key}")
-        self._queue_audio_withdrawal(m, keys)
+        if capture_current and owner is None and getattr(self, 'withdrawal_coordinator', None) is not None and self._cancelled(m):
+            owner = self._reply_owner(m)
+        if getattr(self, 'withdrawal_coordinator', None) is None:
+            self._queue_audio_withdrawal(m, keys)
+        else:
+            self._queue_audio_withdrawal(m, keys, owner=owner)
         return keys
 
     def _drain_withdrawn_audio(self) -> None:
@@ -3380,9 +3456,9 @@ class Watcher:
         """
         return
 
-    def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True) -> set:
+    def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True, *, owner=None) -> set:
         # Compatibility for attempt ownership: same durable path, same round restriction.
-        return self._withdraw_round(m, prefix)
+        return self._withdraw_round(m, prefix, owner=owner, capture_current=False)
 
     def _reply_owner(self, m: dict, *, selected: bool = True) -> dict:
         """Under mu: immutable publication token; never recover it from a mutable memo after rendering."""
@@ -3664,7 +3740,10 @@ class Watcher:
         if cancelled:
             log("speak_cancelled", "warn", memo_id=mid, key=key, agent=agent, reply_key=rkey, earshot_key=ekey,
                 note="cancelled while the reply was uploading; no replied fact")
-            self.retract_reply(m, rkey, ekey)
+            if getattr(self, 'withdrawal_coordinator', None) is not None:
+                self.retract_reply(m, rkey, ekey, owner=up.get('voice_owner'))
+            else:
+                self.retract_reply(m, rkey, ekey)
             return
         with self.mu:
             if self._cancelled(m):
@@ -4438,26 +4517,40 @@ class Watcher:
                 raw = job['audio'].read_bytes()
                 def reserved(gen):
                     with self.mu:
-                        if not self._require_reply_current(m, job['owner']):
-                            raise ValueError('cancelled before publication')
+                        if not self._reply_current(m, job['owner']):
+                            coordinator.authority.cancel_owner(route, m['key'], job['owner'])
+                            raise ValueError('owner changed before publication')
                         m.setdefault('authority_publications', {})[gen] = {
                             'route': route, 'channel': channel, 'key': job['ckey'],
                             'owner': dict(job['owner']), 'state': 'pending'}
                         self.s.save()
                 def finalize(gen, size, stamp):
                     with self.mu:
-                        if not self._require_reply_current(m, job['owner']):
-                            coordinator.authority.cancel_publication(gen)
-                            raise ValueError('cancelled during publication')
+                        if not self._reply_current(m, job['owner']):
+                            coordinator.authority.cancel_owner(route, m['key'], job['owner'])
+                            raise ValueError('owner changed during publication')
+                        if not coordinator.authority.is_pending(gen):
+                            raise ValueError('publication cancelled')
                         coordinator.authority.finish_publication(gen, size, stamp)
                         m['authority_publications'][gen]['state'] = 'active'
                         self.s.save()
-                generation = coordinator.publish(route, channel, job['ckey'], raw, reserved=reserved, finalize=finalize)
+                try:
+                    generation = coordinator.publish(route, channel, job['ckey'], raw, memo_key=m['key'],
+                                                     owner=job['owner'], reserved=reserved, finalize=finalize)
+                finally:
+                    with self.mu:
+                        self._recover_authority()
             size = job["audio"].stat().st_size
             with self.mu:
+                if generation:
+                    assert coordinator is not None
+                if generation and not coordinator.authority.is_active(generation):
+                    pending.clear()
+                    return
+                if generation and not self._reply_current(m, job['owner']):
+                    coordinator.authority.cancel_owner(route, m['key'], job['owner'])
+                    return
                 if not self._require_reply_current(m, job["owner"]):
-                    if generation:
-                        coordinator.authority.withdraw(route, channel, job['ckey'], generation)
                     return
                 done = m.setdefault("voiced_keys", {})
                 first = str(job["i"]) not in done
