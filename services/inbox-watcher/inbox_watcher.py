@@ -5171,8 +5171,8 @@ class Watcher:
             pending.append(pkey)
             coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
             self._journal_audio_upload([pkey], coordinated=coordinated)
-            size = audio.stat().st_size
             if coordinated:
+                size = audio.stat().st_size
                 owner = self._cue_owner(memo, choice)
                 self._coordinated_reply_upload(memo, pkey, audio.read_bytes(), owner,
                     cursor={'kind': 'narr_key'}, announce=announce,
@@ -5181,6 +5181,7 @@ class Watcher:
                 r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
                 if r.returncode != 0:
                     raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
+                size = audio.stat().st_size
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if not coordinated:
@@ -5342,8 +5343,8 @@ class Watcher:
             pending.append(pkey)
             coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
             self._journal_audio_upload([pkey], coordinated=coordinated)
-            size = audio.stat().st_size
             if coordinated:
+                size = audio.stat().st_size
                 owner = self._cue_owner(m, choice)
                 self._coordinated_reply_upload(m, pkey, audio.read_bytes(), owner,
                     cursor={'kind': 'narr_key'}, announce=announce,
@@ -5352,6 +5353,7 @@ class Watcher:
                 r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
                 if r.returncode != 0:
                     raise RuntimeError(f"mc cp rc={r.returncode}: {r.stderr.strip()[-200:]}")
+                size = audio.stat().st_size
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         calling = on_call(car=True)
