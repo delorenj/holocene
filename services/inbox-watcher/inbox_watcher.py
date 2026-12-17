@@ -3221,7 +3221,7 @@ class Watcher:
                     continue
                 return {**choice, "cue_stamp": m.get("reply_stamp"),
                         "cue_identity": self._voice_identity(m), "cue_profile": m.get("profile"),
-                        "cue_final": is_final}
+                        "cue_final": is_final, "cue_tile_agent": m.get("agent")}
 
     def _log_voice(self, m: dict, choice: dict) -> None:
         log("voice_resolved", "warn" if choice.get("fallback") else "info", memo_id=m.get("memo_id"),
@@ -3237,6 +3237,7 @@ class Watcher:
         final = m.get("voice_lock") or {}
         lock = final if choice.get("cue_final") else (m.get("cue_voice_lock") or {})
         return (m.get("reply_stamp") == choice.get("cue_stamp")
+                and m.get("agent") == choice.get("cue_tile_agent", m.get("agent"))
                 and self._voice_identity(m) == choice.get("cue_identity")
                 and lock.get("lock_id") == choice.get("lock_id")
                 and lock.get("voice") == choice.get("voice")
@@ -3249,7 +3250,7 @@ class Watcher:
         return dict(identity=[choice['cue_identity'][0] or 'predispatch-' + m['memo_id'],
                               choice['cue_identity'][1]],
                     stamp=choice['cue_stamp'] or 'cue-' + choice['lock_id'],
-                    tile_agent=m['agent'], lock_id=choice['lock_id'])
+                    tile_agent=choice.get('cue_tile_agent', m['agent']), lock_id=choice['lock_id'])
 
     def _missing_voice(self, m: dict, choice: dict, *, cue: bool = False) -> dict | None:
         """Fallback can mutate only the exact unrendered lock that requested it, never a promoted/new reply."""
@@ -3870,6 +3871,9 @@ class Watcher:
             if self._cancelled(m):
                 self._withdraw_round(m, rkey[:-4] + "-c", rkey=rkey, ekey=ekey)
                 return  # tick/shutdown drains this late race, outside mu
+            if (getattr(self, 'withdrawal_coordinator', None) is not None
+                    and not self._reply_current(m, up['voice_owner'])):
+                raise StageError('tts', 'voice_round_changed', 'mirror belongs to an older rendered owner', retryable=False)
             parts_n = up["chunks"]
             self.fact("replied", m, {
                 "reply_s3_key": rkey, "reply_text": m["reply_text"], "reply_chars": len(m["reply_text"]),
@@ -4019,12 +4023,15 @@ class Watcher:
         with self.mu:
             agent, mid, key, ekey = m["agent"], m["memo_id"], m["key"], m.get("earshot_key")
             reply_text = m["reply_text"]
+            coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+            rendered_owner = dict((m.get('reply_up') or {}).get('voice_owner') or self._reply_owner(m))
+            if coordinated and not self._reply_current(m, rendered_owner):
+                return None
         if not EARSHOT_CHANNEL or ekey:
             return ekey
         want = earshot_key_for(stamp, agent, mid)
         with self.mu:
             tried = m.get("earshot_attempted") == want
-        coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
         if tried and not coordinated and earshot_exists(want):
             # An earlier attempt landed but was never recorded (crash, mc timeout after commit).
             with self.mu:
@@ -4047,6 +4054,8 @@ class Watcher:
         if skip == "stopped":
             raise WatcherStopping()
         with self.mu:
+            if coordinated and not self._reply_current(m, rendered_owner):
+                return None
             m["earshot_reason"] = why
             if skip:
                 m["earshot_skipped"] = skip
@@ -4094,9 +4103,7 @@ class Watcher:
                                         earshot_key_for(stamp, agent, mid, ext="txt")], coordinated=coordinated)
             try:
                 if coordinated:
-                    with self.mu:
-                        owner = dict((m.get('reply_up') or {}).get('voice_owner') or self._reply_owner(m))
-                    ekey = self._authority_mirror(m, path, stamp, rkey, owner, send_text, record_text)
+                    ekey = self._authority_mirror(m, path, stamp, rkey, rendered_owner, send_text, record_text)
                 else:
                     ekey = mirror_to_earshot(path, stamp, agent, mid, key, send_text, record_text)
             except OperatorOnCall:
@@ -4123,8 +4130,13 @@ class Watcher:
             ekey = want
         if ekey:
             with self.mu:
-                m["earshot_key"] = ekey  # recorded even if the replied fact fails, so a retry does not re-drop
-                self.s.save()
+                if coordinated:
+                    if not self._reply_current(m, rendered_owner):
+                        raise StageError('tts', 'voice_round_changed', 'phone copy owner changed', retryable=False)
+                    # The generation-bound finalize already saved this cursor.
+                else:
+                    m["earshot_key"] = ekey  # recorded even if the replied fact fails, so a retry does not re-drop
+                    self.s.save()
             return ekey
         with self.mu:
             if self._cancelled(m):
@@ -4554,6 +4566,8 @@ class Watcher:
             return
         if ekey:
             with self.mu:
+                if coordinated and self._retry_for(m, rkey) is not r:
+                    raise StageError('tts', 'voice_round_changed', 'phone retry owner superseded', retryable=False)
                 self._retry_got(m, r, ekey, m.get("reply_key") == rkey)
                 self._phone_mirrored(m, r, ekey)
                 return self._retry_finish(m, "phone_dropped", f"the phone has the reply after all (round {n}, "

@@ -741,3 +741,58 @@ os._exit(99)
         with self.assertRaises(UnresolvedPublication):
             Authority(a.path).snapshot('phone', 'phone-epoch', 'phone-device')
         self.assertEqual(Authority(a.path).inventory_status('phone'), 'unknown')
+
+    def test_real_mirror_decision_cannot_relabel_old_audio_with_new_owner(self):
+        a, m, _, _, _ = self.make()
+        self.enable_phone(a)
+        self.speak(m)
+        entered, release = threading.Event(), threading.Event()
+        def decide(*args, **kwargs):
+            entered.set()
+            if not release.wait(4):
+                raise RuntimeError('test timeout')
+            return None, 'no_car'
+        errors = []
+        def run():
+            try: self.w.step_mirror(m)
+            except BaseException as error: errors.append(error)
+        with patch.object(iw, 'EARSHOT_CHANNEL', 'desk'), patch.object(iw, 'on_call', return_value=False), \
+             patch.object(iw, 'phone_copy_decision', side_effect=decide):
+            thread = threading.Thread(target=run); thread.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.w.mu:
+                    m['command_id'] = 'next-command'
+                    m['voice_lock'] = {**m['voice_lock'], 'lock_id': 'next-lock'}
+                    m['earshot_key'] = 'desk/newer.ogg'
+            finally:
+                release.set(); thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], iw.StageError)
+        self.assertEqual(a.publications('phone'), [])
+        self.assertEqual(m['earshot_key'], 'desk/newer.ogg')
+        self.assertEqual(a.publications('car')[0]['state'], 'active')
+
+    def test_real_mirror_return_gap_never_overwrites_newer_cursor(self):
+        a, m, _, _, _ = self.make()
+        self.enable_phone(a)
+        self.speak(m)
+        coordinator = self.w.withdrawal_coordinator
+        publish = coordinator.publish
+        def after(route, channel, key, raw, **kwargs):
+            generation = publish(route, channel, key, raw, **kwargs)
+            if route == 'phone' and key.endswith('.ogg'):
+                with self.w.mu:
+                    m['command_id'] = 'next-command'
+                    m['voice_lock'] = {**m['voice_lock'], 'lock_id': 'next-lock'}
+                    m['earshot_key'] = 'desk/newer.ogg'
+            return generation
+        with patch.object(iw, 'EARSHOT_CHANNEL', 'desk'), patch.object(iw, 'on_call', return_value=False), \
+             patch.object(iw, 'phone_copy_decision', return_value=(None, 'no_car')), \
+             patch.object(coordinator, 'publish', side_effect=after):
+            with self.assertRaises(iw.StageError):
+                self.w.step_mirror(m)
+        self.assertEqual(m['earshot_key'], 'desk/newer.ogg')
+        self.assertTrue(all(r['state'] == 'withdrawn' for r in a.publications('phone')))
+        self.assertEqual(a.publications('car')[0]['state'], 'active')

@@ -41,7 +41,9 @@ Every real publisher uses `_coordinated_reply_upload`: car chunks/full replies,
 Earshot text/audio (initial mirror and phone retry), narration, and hold cues.
 The legacy conservative upload inventory is still saved; the SQLite intent is
 the generation-bound write-ahead authority. Retry never adopts `earshot_exists`
-by key in authority mode. A successful already-announced exact owner/key/hash
+by key in authority mode. The mirror captures its rendered owner before the
+speaker-decision wait, never relabels old audio after that wait, and cannot
+overwrite a newer cursor in the post-coordinator return gap. A successful already-announced exact owner/key/hash
 with its exact saved cursor can resume without overwriting bytes. An ambiguous
 PUT cannot be converted to success by finding the key later.
 
