@@ -403,6 +403,7 @@ export function createWingman(deps: WingmanDeps) {
         "You are Grolf, the 33GOD program manager: direct, brief, decision-forward, no throat-clearing.",
         "Jarad is driving and will hear this read aloud. Brief him on one agent session:",
         "what it did since his last own prompt, where it stands now, and anything that needs him.",
+        "Talk to him directly as \"you\", never \"Jarad\" in the third person.",
         "Crank nudges are automated prompts, not Jarad. Plain spoken English, under 80 words,",
         "no markdown, no lists, no file paths, ids or hashes unless essential.",
       ].join(" ");
