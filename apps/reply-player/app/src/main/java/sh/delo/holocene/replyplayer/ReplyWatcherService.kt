@@ -72,6 +72,8 @@ class ReplyWatcherService : Service() {
     private data class Entry(val key: String, val url: String)
 
     private fun newestUnplayed(http: OkHttpClient, lastPlayed: String): Entry? {
+        // A bare LIST is not an authority grant. No trusted authority is wired yet.
+        if (!ReplyAdmission.available()) return null
         // List the prefix via the S3 anonymous listing endpoint.
         val today = SimpleDateFormat("yyyy/MM/dd", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -96,6 +98,8 @@ class ReplyWatcherService : Service() {
     }
 
     private suspend fun play(entry: Entry) {
+        // Independent final gate; an unavailable authority never opens a stream.
+        if (!ReplyAdmission.available()) return
         player?.release()
         val mp = MediaPlayer()
         player = mp

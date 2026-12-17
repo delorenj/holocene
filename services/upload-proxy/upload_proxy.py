@@ -1545,6 +1545,11 @@ def push_event(env) -> dict | None:
         v = data.get(k)
         if isinstance(v, str) and v.startswith(prefix) and ".." not in v.split("/") and len(v) <= 300:
             out[k] = v
+    generations = data.get("audio_generations")
+    if isinstance(generations, dict):
+        out["audio_generations"] = {k: generations[k] for k in PUSH_KEY_PREFIX
+                                    if k in out and isinstance(generations.get(k), str)
+                                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", generations[k])}
     for k in ("chunk", "chunks", "narration", "seq"):
         v = data.get(k)
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
@@ -1635,6 +1640,28 @@ class PushHub:
 
 
 PUSH = PushHub()
+
+# No production authority is enrolled here. A trusted source integration may
+# inject an Admission in-process; there is deliberately no configuration route.
+AUDIO_ADMISSION = None
+
+
+def admitted_push_event(event, admission=None):
+    """Remove audio identities unless every one is freshly generation-admitted."""
+    if not isinstance(event, dict):
+        return event
+    keys = [(field, event[field]) for field in PUSH_KEY_PREFIX if field in event]
+    if not keys:
+        return event
+    generations = event.get("audio_generations")
+    checker = admission if admission is not None else AUDIO_ADMISSION
+    try:
+        allowed = isinstance(generations, dict) and all(field in generations for field, _ in keys) and checker is not None and checker.permits([(key, generations[field]) for field, key in keys])
+    except Exception:
+        allowed = False
+    if allowed:
+        return event
+    return {k: v for k, v in event.items() if k not in PUSH_KEY_PREFIX and k != "audio_generations"}
 
 
 def sse_frame(event: str, data: dict, ev_id: str | None = None) -> bytes:
@@ -2145,7 +2172,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # it afresh here.
             self.wfile.write(sse_frame("call", OperatorCall.event(OPERATOR_CALL.check())))
             for ev_id, ev in backlog:
-                self.wfile.write(sse_frame("memo", ev, ev_id))
+                self.wfile.write(sse_frame("memo", admitted_push_event(ev), ev_id))
                 sent += 1
             log("push", status=200, phase="open", replayed=len(backlog), streams=PUSH.clients(), nats=PUSH.nats_up,
                 device=device, host=host, remote=self.client_address[0], ua=ua)
@@ -2155,7 +2182,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if isinstance(ev, PushSignal):
                         self.wfile.write(sse_frame(ev.name, ev.data))
                     else:
-                        self.wfile.write(sse_frame("memo", ev, ev_id))
+                        self.wfile.write(sse_frame("memo", admitted_push_event(ev), ev_id))
                         sent += 1
                 except queue.Empty:
                     self.wfile.write(sse_frame("beat", {"nats": PUSH.nats_up, "t": now_iso()}))

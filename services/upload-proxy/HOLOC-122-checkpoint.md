@@ -1,5 +1,49 @@
 # HOLOC-122 source-lane checkpoint — blocked before implementation
 
+## Continuation after owner clarification
+
+Unknown-generation legacy events are explicitly deny-only; no producer change is
+required to implement that safe default. The earlier characterization of a
+producer-contract collision as a blocker is superseded. This checkpoint is
+still **incomplete and not review-ready**, because the Reply Player positive
+admission and quiescence work below is not implemented.
+
+The proxy now preserves an optional `audio_generations` map keyed by each audio
+key field, and calls a source-only injected `Admission` from the real SSE
+handler for each live or replayed event. Unbound/unknown/unavailable audio keys
+are stripped while non-audio fields survive; no production authority is
+installed. Its strict synthetic snapshot adapter tracks revisions, identity
+bindings and retirements in memory; this is not durable across restarts, and
+it has no bounded transport or serialization with final socket write. Treat the
+positive seam as experimental, not proof that stale authority decisions are
+impossible. No receipt is issued. The Reply Player actual listing and playback
+entrypoints deny using `ReplyAdmission.available() == false`; this is only
+containment, not the requested positive implementation. Existing streaming code
+must not be enabled by flipping that function: it lacks independent download,
+raw-byte, generation and quiescence fences. `ReplyAdmissionTest` only proves
+that deny constant, not real player integration.
+
+Current actual verification: private network-isolated `python3 -B -m unittest
+-v test_withdrawal_admission test_upload_proxy.PushHubBehaviour` exited 0,
+7 tests; one drives `Handler._events` through a withdrawal between subscription
+and replay, no real network or audio. `ANDROID_HOME="$HOME/Android/Sdk"
+./gradlew --offline :app:testDebugUnitTest --no-daemon` exited 0 with one
+new JVM test; this Gradle invocation was not network-namespaced, but used
+Gradle offline mode and contains no audio/network test calls. Prior online
+Gradle dependency resolution was run to recover the missing Android plugin;
+no application endpoints or real audio were contacted. Android and workspace
+builds created ignored outputs in this isolated worktree. Prior API/web checks
+remain valid for unchanged sources. The decoder, LIST, digest, positive player,
+withdrawal stop, timeout, persistence and no-false-receipt tests are not done.
+
+Next: replace the player's constant with an injected strict snapshot adapter and
+serialized durable revision ledger, build a generation-bound LIST/download/raw
+verification pipeline, fence asynchronous playback and refresh failure, prove
+quiescence before any receipt, and exercise actual entrypoints with private JVM
+fakes. Harden the proxy adapter for bounded I/O, persistence, and final-delivery
+races, then run relevant suites and independent review. No source is authorized
+to land or deploy merely because the deny-only paths compile.
+
 ## Status and boundary
 
 No acceptance criterion is claimed complete. This is a documentation-only
