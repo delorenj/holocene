@@ -100,7 +100,7 @@ export function decodeWithdrawalSnapshot(raw: Uint8Array, route: string, enrollm
   return x as WithdrawalSnapshot
 }
 
-export type WithdrawalGrant = Readonly<WithdrawalActive & { epoch: number }>
+export type WithdrawalGrant = Readonly<WithdrawalActive & { epoch: number; route_id: string; enrollment_id: string; revision: number }>
 export type WithdrawalLedger = {
   revision: number; wire: string; active: Record<string, WithdrawalActive>; known: Record<string, WithdrawalActive | WithdrawalRequest>;
   retired: string[]; requests: Record<string, WithdrawalRequest>; observed: string[]
@@ -117,7 +117,8 @@ export class WithdrawalAuthority {
   private usable = false
   private epoch = 0
   private serial: Promise<void> = Promise.resolve()
-  private listeners = new Set<() => void>()
+  private pending = 0
+  private listeners = new Set<(removed: string[] | null) => void>()
   private readonly route: string
   private readonly enrollment: string
   private readonly transport: WithdrawalTransport
@@ -126,22 +127,30 @@ export class WithdrawalAuthority {
     this.route = route; this.enrollment = enrollment; this.transport = transport; this.store = store
   }
 
-  subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  subscribe(fn: (removed: string[] | null) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  isRefreshing(): boolean { return this.pending > 0 }
+  currentWire(): string | null { return this.usable && !this.pending && this.ledger ? this.ledger.wire : null }
+  private notify(removed: string[] | null): void {
+    let failed = false
+    for (const f of this.listeners) { try { f(removed) } catch { failed = true } }
+    if (failed) throw Error('withdrawal consumer fence failed')
+  }
   private fence(): void {
     this.usable = false
     this.epoch++
-    for (const f of this.listeners) { try { f() } catch { /* one consumer cannot block the others */ } }
+    this.notify(null)
   }
   invalidate(): void { this.fence() }
   grant(key: string): WithdrawalGrant | null {
-    if (!this.usable || !this.ledger) return null
+    if (!this.usable || this.pending || !this.ledger) return null
     const active = Object.values(this.ledger.active).find(a => a.key === key)
-    return active ? Object.freeze({ ...active, epoch: this.epoch }) : null
+    return active ? Object.freeze({ ...active, epoch: this.epoch, route_id: this.route, enrollment_id: this.enrollment, revision: this.ledger.revision }) : null
   }
   valid(grant: WithdrawalGrant): boolean {
-    if (!this.usable || grant.epoch !== this.epoch || !this.ledger) return false
+    if (!this.usable || this.pending || grant.epoch !== this.epoch || !this.ledger) return false
     const active = own(this.ledger.active, grant.generation)
-    const { epoch: _epoch, ...rest } = grant
+    if (grant.route_id !== this.route || grant.enrollment_id !== this.enrollment || grant.revision > this.ledger.revision) return false
+    const { epoch: _epoch, route_id: _route, enrollment_id: _enrollment, revision: _revision, ...rest } = grant
     return !!active && JSON.stringify(active) === JSON.stringify(rest)
   }
   async verify(grant: WithdrawalGrant, blob: Blob, metadata: { size: number; lastModified: string }): Promise<boolean> {
@@ -154,8 +163,9 @@ export class WithdrawalAuthority {
     } catch { return false }
   }
   refresh(): Promise<void> {
-    // Fence immediately, even if another refresh is still in flight.
-    this.fence()
+    // Suspend new admissions while a read is outstanding, but leave already-playing
+    // audio alone until the snapshot proves removal or the authority fails.
+    this.pending++
     const ticket = this.epoch
     const work = async () => {
       try {
@@ -190,9 +200,12 @@ export class WithdrawalAuthority {
           result.active = active; result.revision = next.revision; result.wire = wire
           await this.store.save(result)
           this.ledger = result
+          const removed = Object.keys(old.active).filter(id => !own(active, id))
+          if (removed.length) this.notify(removed)
         }
         if (ticket === this.epoch) this.usable = true
-      } catch (e) { if (ticket === this.epoch) this.fence(); throw e }
+      } catch (e) { this.fence(); throw e }
+      finally { this.pending-- }
     }
     const next = this.serial.then(work, work)
     this.serial = next.catch(() => {})
@@ -200,5 +213,67 @@ export class WithdrawalAuthority {
   }
 }
 
-/** No authority transport is enrolled in production yet. */
-export const withdrawalAdmission = Object.freeze({ allows(_key: string): boolean { return false } })
+export type ListMetadata = { size: number; lastModified: string }
+
+/** Installation is module-scoped, not reachable through a page or bridge global. */
+class GenerationAdmission {
+  private authority: WithdrawalAuthority | null = null
+  private unsubscribe: (() => void) | null = null
+  private listeners = new Set<(removed: { generations: string[]; keys: string[] } | null) => void>()
+  private readyListeners = new Set<(wire: string) => void>()
+  private metadata = new Map<string, { grant: WithdrawalGrant; value: ListMetadata }>()
+  private serial = 0
+  install(authority: WithdrawalAuthority | null): void {
+    this.unsubscribe?.(); this.fence(null); this.authority = authority
+    this.unsubscribe = authority?.subscribe(removed => this.fence(removed)) || null
+  }
+  private fence(removed: string[] | null): void {
+    this.serial++
+    const keys: string[] = []
+    for (const [key, entry] of this.metadata) {
+      if (removed === null || removed.includes(entry.grant.generation)) { keys.push(key); this.metadata.delete(key) }
+    }
+    for (const listener of this.listeners) listener(removed === null ? null : { generations: removed, keys })
+  }
+  subscribe(listener: (removed: { generations: string[]; keys: string[] } | null) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
+  onReady(listener: (wire: string) => void): () => void { this.readyListeners.add(listener); return () => this.readyListeners.delete(listener) }
+  async refresh(): Promise<void> {
+    const a = this.authority
+    if (!a) return
+    await a.refresh()
+    const wire = a.currentWire()
+    if (a === this.authority && wire) for (const listener of this.readyListeners) listener(wire)
+  }
+  listToken(): number { return this.serial }
+  remember(key: string, metadata: ListMetadata, token: number): void {
+    if (token !== this.serial || this.authority?.isRefreshing()) return
+    const grant = this.authority?.grant(key)
+    if (!grant || !this.authority?.valid(grant)) { this.metadata.delete(key); return }
+    if (metadata.size !== grant.size || !Number.isFinite(Date.parse(metadata.lastModified)) || Date.parse(metadata.lastModified) !== Date.parse(grant.published_at)) {
+      if (this.metadata.has(key)) this.authority?.invalidate()
+      else this.metadata.delete(key)
+      return
+    }
+    const previous = this.metadata.get(key)
+    if (previous && this.authority?.valid(previous.grant) && previous.grant.generation === grant.generation) return
+    this.metadata.set(key, { grant, value: metadata })
+  }
+  grant(key: string): WithdrawalGrant | null {
+    const item = this.metadata.get(key)
+    return item && this.authority?.valid(item.grant) ? item.grant : null
+  }
+  allows(key: string): boolean { return !!this.grant(key) }
+  valid(grant: WithdrawalGrant): boolean { return !!this.authority?.valid(grant) && this.grant(grant.key) === grant }
+  async verify(grant: WithdrawalGrant, blob: Blob): Promise<boolean> {
+    const item = this.metadata.get(grant.key)
+    return !!item && item.grant === grant && !!this.authority && await this.authority.verify(grant, blob, item.value) && this.valid(grant)
+  }
+  permit(grant: WithdrawalGrant): string {
+    return JSON.stringify({ generation_id: grant.generation, key: grant.key, sha256: grant.sha256, size: grant.size,
+      route_id: grant.route_id, enrollment_id: grant.enrollment_id, revision: grant.revision })
+  }
+}
+
+/** Default deny until a trusted application module installs an enrolled authority. */
+export const withdrawalAdmission = new GenerationAdmission()
+export function installWithdrawalAuthority(authority: WithdrawalAuthority | null): void { withdrawalAdmission.install(authority) }

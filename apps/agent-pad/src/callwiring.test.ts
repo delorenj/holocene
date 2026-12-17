@@ -21,7 +21,8 @@ const cut = (start: string, end: string) => {
   return page.slice(a, b)
 }
 const code = stripTypeScriptTypes([
-  cut('const onCallNow = ', '  const refreshFlights = '),
+  cut('  const onCallNow = ', '  // A successful refresh'),
+  cut('  // A push `call` event or an on_call refusal: newer', '  const refreshFlights = '),
   cut('pump.current = async () => {', '  // Browser (no host speech queue)'),
   cut('const passGate = async', '  // A waiting reply renews'),
   cut('let tick = Date.now()', '    return () => window.clearInterval(t)'),
@@ -57,7 +58,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     },
     useRef: (v: unknown) => ({ current: v }),
     HOST_KIND: host, DEVICE: { id: 'car-1' }, BUCKET_BASE: 'http://fixture.invalid',
-    withdrawalAdmission: { allows: () => true }, // This suite isolates call handling with an admitted fixture.
+    withdrawalAdmission: { allows: () => true, grant: () => ({}), valid: () => true, verify: async () => true, permit: () => '{}', listToken: () => 0 }, // Isolate call handling with admitted fixtures.
     CLAIM_WAIT_MS, CLAIM_RENEW_MS, CALL_FETCH_MS: callhold.CALL_FETCH_MS, PLAY_STRIKES, PHONE_RECHECK_MAX_MS,
     ...callhold, claimAnswer, noteClaim, startPlan, startVerdict, confirmDue, holdDue, phoneRecheckDue, isFocusFailure, retryPlan, pushLive,
     fetchWithin: async (url: string, _ms: number, read: (r: unknown) => Promise<unknown>, init: { body?: string } = {}) => {
@@ -79,7 +80,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     playingKey: { current: '' }, playingProgress: { current: false }, streaming: { current: null },
     startedKeys: { current: new Set<string>() }, units: { current: new Map([[A, {}], [B, {}]]) },
     flights: { current: new Map() }, chunkBlobs: { current: new Map() },
-    queue: { current: [B] }, progressQ: { current: [] }, progressHanded: { current: new Map() },
+    queue: { current: [B] }, progressQ: { current: [] }, progressHanded: { current: new Map() }, progressGeneration: { current: new Map() },
     audioRef: { current: audio }, focusFails: { current: {} }, loadFails: { current: {} }, failedAt: { current: {} },
     claims: { current: new Map() }, unconfirmed: { current: new Map<string, number>() }, holdInflight: { current: new Map() },
     recordingRef: { current: false }, arming: { current: false }, unlockedRef: { current: true },

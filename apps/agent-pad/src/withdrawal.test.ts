@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeWithdrawalSnapshot, withdrawalAdmission, WithdrawalAuthority, type WithdrawalLedger } from './withdrawal.ts'
+import { decodeWithdrawalSnapshot, withdrawalAdmission, installWithdrawalAuthority, WithdrawalAuthority, type WithdrawalLedger } from './withdrawal.ts'
 
 const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
 const snapshot = () => ({ version: 'earshot-withdrawal.v1', route_id: 'car', enrollment_id: 'epoch1', revision: 1,
@@ -44,6 +44,10 @@ test('generation grants bind bytes and metadata, and withdrawal fences old grant
   await authority.refresh()
   const grant = authority.grant('replies/test.ogg')!
   assert.ok(grant)
+  assert.deepEqual({ route: grant.route_id, enrollment: grant.enrollment_id, revision: grant.revision }, { route: 'car', enrollment: 'epoch1', revision: 1 })
+  assert.equal(authority.valid({ ...grant, route_id: 'other' }), false)
+  assert.equal(authority.valid({ ...grant, enrollment_id: 'other' }), false)
+  assert.equal(authority.valid({ ...grant, revision: 2 }), false)
   assert.equal(await authority.verify(grant, new Blob(['hi']), { size: 2, lastModified: s.active[0].published_at }), true)
   assert.equal(await authority.verify(grant, new Blob(['xx']), { size: 2, lastModified: s.active[0].published_at }), false)
   assert.equal(await authority.verify(grant, new Blob(['hi']), { size: 2, lastModified: '2026-12-17T12:34:56.124Z' }), false)
@@ -51,7 +55,7 @@ test('generation grants bind bytes and metadata, and withdrawal fences old grant
   await authority.refresh()
   assert.equal(authority.valid(grant), false)
   assert.equal(authority.grant(grant.key)?.generation, 'g2')
-  assert.equal(fences, 2)
+  assert.equal(fences, 1)
   current = s
   await assert.rejects(authority.refresh())
   assert.equal(authority.grant(grant.key), null)
@@ -78,6 +82,31 @@ test('wire-valid prototype-like generation and request ids survive durable state
   assert.equal(restarted.grant(grant.key), null)
   current = { ...snapshot(), revision: 3, active: [{ ...snapshot().active[0], generation: '__proto__' }] }
   await assert.rejects(restarted.refresh(), /generation binding/)
+})
+
+test('admission requires current listing metadata and fences stale listing and hash work', async () => {
+  const s = snapshot()
+  s.active[0].sha256 = '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4'
+  let current: unknown = s, saved: WithdrawalLedger | null = null
+  const authority = new WithdrawalAuthority('car', 'epoch1', { snapshot: async () => enc(current), receipt: async () => new Uint8Array() },
+    { load: async () => saved, save: async value => { saved = structuredClone(value) } })
+  installWithdrawalAuthority(authority)
+  try {
+    await withdrawalAdmission.refresh()
+    const token = withdrawalAdmission.listToken(), key = s.active[0].key
+    withdrawalAdmission.remember(key, { size: 3, lastModified: s.active[0].published_at }, token)
+    assert.equal(withdrawalAdmission.grant(key), null)
+    withdrawalAdmission.remember(key, { size: 2, lastModified: s.active[0].published_at }, token)
+    const grant = withdrawalAdmission.grant(key)!
+    assert.ok(grant)
+    assert.equal(await withdrawalAdmission.verify(grant, new Blob(['hi'])), true)
+    assert.equal(await withdrawalAdmission.verify(grant, new Blob(['xx'])), false)
+    current = { ...s, revision: 2, active: [], withdrawals: [{ request_id: 'r', channel: 'replies', key, generation: 'g1' }] }
+    await withdrawalAdmission.refresh()
+    withdrawalAdmission.remember(key, { size: 2, lastModified: s.active[0].published_at }, token)
+    assert.equal(withdrawalAdmission.valid(grant), false)
+    assert.equal(withdrawalAdmission.grant(key), null)
+  } finally { installWithdrawalAuthority(null) }
 })
 
 test('overlapping refreshes and stale hash continuations cannot revive a grant', async () => {

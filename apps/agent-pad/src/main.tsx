@@ -21,7 +21,7 @@ import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
 import { surfaceFromSearch } from './wingman'
-import { withdrawalAdmission } from './withdrawal'
+import { withdrawalAdmission, type WithdrawalGrant } from './withdrawal'
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
 const FALLBACK_AGENTS: Agent[] = [
@@ -155,9 +155,16 @@ async function listPage(prefix: string, startAfter: string, token: string | null
   let url = `${BUCKET_BASE}?list-type=2&prefix=${encodeURIComponent(prefix)}&max-keys=1000`
   if (token) url += `&continuation-token=${encodeURIComponent(token)}`
   else if (startAfter) url += `&start-after=${encodeURIComponent(startAfter)}`
+  const tokenAtStart = withdrawalAdmission.listToken()
   const text = await fetchWithin(url, 10000, (r) => r.text())
   const doc = new DOMParser().parseFromString(text, 'application/xml')
-  const keys = Array.from(doc.querySelectorAll('Contents > Key')).map((k) => k.textContent || '')
+  const keys = Array.from(doc.querySelectorAll('Contents')).map((entry) => {
+    const key = entry.querySelector('Key')?.textContent || ''
+    const size = entry.querySelector('Size')?.textContent || ''
+    const lastModified = entry.querySelector('LastModified')?.textContent || ''
+    withdrawalAdmission.remember(key, { size: /^(0|[1-9]\d*)$/.test(size) && Number.isSafeInteger(Number(size)) ? Number(size) : -1, lastModified }, tokenAtStart)
+    return key
+  })
   const trunc = doc.querySelector('IsTruncated')?.textContent === 'true'
   return { keys, next: trunc ? doc.querySelector('NextContinuationToken')?.textContent || null : null }
 }
@@ -351,14 +358,14 @@ function emitHost(e: PadEventMsg) {
 }
 // Replies play through the host's native player (assistant speech, transient may-duck focus) when it has one: the
 // WebView <audio> element takes permanent music focus, which stops the car radio and may never give it back.
-type NativeReply = { playReply(id: string, b64: string, ext: string): void; stopReply?(): void }
+type NativeReply = { playReply(id: string, b64: string, ext: string, generation: string): void; stopReply?(): void }
 function nativeReply(): NativeReply | null {
   const n = (window as any).HoloceneNative
   return n && typeof n.playReply === 'function' ? (n as NativeReply) : null
 }
 // speechVersion 2: the host's speech queue plays a chunked reply (chunk after chunk, one reply, nothing between them).
 // Without it the pad waits for the reply's full file, as before chunking.
-type NativeChunks = { playReplyChunk(id: string, index: number, total: number, b64: string, ext: string): void }
+type NativeChunks = { playReplyChunk(id: string, index: number, total: number, b64: string, ext: string, generation: string): void }
 function nativeChunks(): NativeChunks | null {
   const n = (window as any).HoloceneNative
   return n && typeof n.playReplyChunk === 'function' ? (n as NativeChunks) : null
@@ -367,7 +374,7 @@ function nativeChunks(): NativeChunks | null {
 // older host; then progress plays through the page's own single audio element (no overlap either way).
 type NativeSpeech = {
   speechEcho(memoId: string, name: string, heard: string): void
-  speechProgress(memoId: string, seq: number, b64: string, ext: string): void
+  speechProgress(memoId: string, seq: number, b64: string, ext: string, generation: string): void
   speechMemoFinal(memoId: string): void
 }
 function nativeSpeech(): NativeSpeech | null {
@@ -596,7 +603,7 @@ function App() {
   // speech queue; without one, progress clips wait in the page's own queue (one audio element, after any reply).
   const flights = useRef<Map<string, Flight>>(new Map())
   const [flightView, setFlightView] = useState<Record<string, FlightView>>({})
-  const progressQ = useRef<{ memoId: string; seq: number; key: string; blob: Blob }[]>([])
+  const progressQ = useRef<{ memoId: string; seq: number; key: string; blob: Blob; grant: WithdrawalGrant }[]>([])
   // The fast conversation desk's own answers this pad has learned of from the status objects (reply unit -> its conv):
   // one the driver barges into is not replayed after the note (convo.ts). Kept past the flight, which is forgotten as
   // soon as its reply lands.
@@ -635,12 +642,67 @@ function App() {
   const callEventAt = useRef(0) // last push `call` event or on_call refusal applied: a read sent before it is old news
   const callReadAsked = useRef(0) // send time of the newest read applied: an older read landing later is not
   const progressHanded = useRef<Map<string, number>>(new Map()) // memo -> its newest progress clip went to the host
+  const progressGeneration = useRef<Map<string, string>>(new Map())
   const [onCall, setOnCall] = useState(false)
   const onCallNow = () => holding(callState.current, Date.now(), HOST_KIND === 'car')
   const applyCallRef = useRef<(next: CallState) => void>(() => {})
+  // A successful refresh preserves still-active audio. Failure fences all playback;
+  // removal fences only affected generations. This path emits no receipt.
+  useEffect(() => {
+    const offFence = withdrawalAdmission.subscribe(removed => {
+      const n = (window as any).HoloceneNative
+      const keys = new Set(removed?.keys || [])
+      const generations = new Set(removed?.generations || [])
+      const affectedUnits = new Set<string>()
+      for (const [unit, value] of units.current) {
+        if (!removed || keys.has(unit) || Object.values(value.chunks).some(key => keys.has(key))) affectedUnits.add(unit)
+      }
+      if (removed) { try { n?.revokeGenerations?.(JSON.stringify(removed.generations)) } catch { /* host independently denies */ } }
+      else {
+        try { n?.invalidateWithdrawalAuthority?.() } catch { /* host independently denies */ }
+        try { n?.stopReply?.() } catch { /* legacy host */ }
+      }
+      for (const [memo, id] of progressGeneration.current) {
+        if (!removed || generations.has(id)) {
+          try { n?.speechMemoFinal?.(memo) } catch { /* fail closed */ }
+          progressHanded.current.delete(memo); progressGeneration.current.delete(memo)
+        }
+      }
+      progressQ.current = removed ? progressQ.current.filter(p => !generations.has(p.grant.generation)) : []
+      const playing = playingKey.current
+      if (!removed || keys.has(playing) || affectedUnits.has(playing)) {
+        try { audioRef.current?.pause() } catch { /* already stopped */ }
+        const el = audioRef.current
+        if (el && el.src.startsWith('blob:')) { URL.revokeObjectURL(el.src); el.removeAttribute('src') }
+        playingKey.current = ''; playingProgress.current = false; streaming.current = null
+        speak({ t: 'interrupted' })
+      }
+      for (const key of affectedUnits) {
+        const unit = units.current.get(key)
+        if (unit) for (const chunk of Object.values(unit.chunks)) chunkBlobs.current.delete(chunk)
+        units.current.delete(key); enqueued.current.delete(key); claims.current.delete(key)
+        holdInflight.current.delete(key); unconfirmed.current.delete(key); startedKeys.current.delete(key)
+      }
+      queue.current = queue.current.filter(key => !affectedUnits.has(key))
+      if (!removed) { chunkBlobs.current.clear(); claims.current.clear(); holdInflight.current.clear(); unconfirmed.current.clear(); startedKeys.current.clear() }
+      reopened.current = false
+    })
+    const offReady = withdrawalAdmission.onReady(wire => {
+      try {
+        const host = (window as any).HoloceneNative
+        host?.setWithdrawalSnapshot?.(wire)
+      } catch { /* native independently denies */ }
+      pollNow.current()
+    })
+    void withdrawalAdmission.refresh().catch(() => {})
+    const timer = window.setInterval(() => { void withdrawalAdmission.refresh().catch(() => {}) }, 15000)
+    return () => { window.clearInterval(timer); offFence(); offReady() }
+  }, [])
   // A push `call` event or an on_call refusal: newer than any endpoint read sent before it (askOperator)
   const callEvent = (next: CallState) => { callEventAt.current = Date.now(); operatorCalls.acceptState(next); applyCallRef.current(next) }
+  const unitAdmitted = (key: string): boolean => withdrawalAdmission.allows(key) || Object.values(units.current.get(key)?.chunks || {}).some(k => withdrawalAdmission.allows(k))
   const holdFor = (key: string): Promise<ClaimAnswer> => {
+    if (!unitAdmitted(key)) return Promise.resolve('none')
     const cur = holdInflight.current.get(key)
     if (cur) return cur
     const p = claimReply(key, 'hold').finally(() => { if (holdInflight.current.get(key) === p) holdInflight.current.delete(key) })
@@ -649,6 +711,8 @@ function App() {
   }
   const claimReply = async (key: string, action: ClaimAction): Promise<ClaimAnswer> => {
     if (HOST_KIND !== 'car') return 'none'
+    if (action !== 'release' && !unitAdmitted(key)) return 'none'
+    const admissionToken = withdrawalAdmission.listToken()
     const sent = Date.now() // the lease runs from the proxy's receipt: counting it from the send is on the safe side
     let answer: ClaimAnswer = 'none'
     try {
@@ -657,6 +721,7 @@ function App() {
         body: JSON.stringify({ by: 'car', action, reply_key: key, ...(DEVICE.id ? { device: DEVICE.id } : {}) }),
       })
     } catch { /* no answer is no yes: the proxy is down, or the network */ }
+    if (admissionToken !== withdrawalAdmission.listToken()) return 'none'
     // The proxy says the operator is on a call (it refused this hold or start for that alone): the pad holds everything
     // too, even when the push stream has not said so yet.
     // A refusal sent before a newer "off the call" report (the hang-up crossed it) is old news and is not applied.
@@ -765,6 +830,8 @@ function App() {
   // One progress clip for a memo in flight (from the listing above, or straight from the push channel's narrated event).
   const sayProgress = async (f: Flight, pick: { key: string; seq: number; hold?: true }) => {
     if (!withdrawalAdmission.allows(pick.key)) return
+    const grant = withdrawalAdmission.grant(pick.key)
+    if (!grant) return
     if (pick.seq <= f.progressSeq) return
     f.progressSeq = pick.seq
     if (onCallNow()) return // on a call: narration about a moment the driver did not hear is dropped (the number is spent)
@@ -772,18 +839,20 @@ function App() {
     // spent, the next clip is newer). Real progress narration is deferred by the speech queue as before.
     if (!mayPlayProgress(pick, { recording: recordingRef.current, arming: arming.current })) return
     const blob = await getBlob(`${BUCKET_BASE}/${pick.key}`)
+    if (!(await withdrawalAdmission.verify(grant, blob))) return
     if (f.finalAt) return // the reply landed while the clip downloaded
     const n = nativeSpeech()
     const b64 = n ? await blobToBase64(blob) : ''
     // The driver may have pressed record (or the reply landed) while the clip downloaded and was encoded: a hold cue is gated
     // again here, right before it reaches the queue, so the drop-while-recording rule holds for the whole of the await.
-    if (f.finalAt || onCallNow() || !mayPlayProgress(pick, { recording: recordingRef.current, arming: arming.current })) return
+    if (!withdrawalAdmission.valid(grant) || f.finalAt || onCallNow() || !mayPlayProgress(pick, { recording: recordingRef.current, arming: arming.current })) return
     if (n) {
-      n.speechProgress(f.memoId, pick.seq, b64, replyExt(pick.key))
+      n.speechProgress(f.memoId, pick.seq, b64, replyExt(pick.key), withdrawalAdmission.permit(grant))
       progressHanded.current.set(f.memoId, Date.now()) // a call starting now cuts it (muteForCall)
+      progressGeneration.current.set(f.memoId, grant.generation)
     } else {
       // Newest wins: an older clip for the same memo that has not played yet is dropped.
-      progressQ.current = [...progressQ.current.filter((p) => p.memoId !== f.memoId), { memoId: f.memoId, seq: pick.seq, key: pick.key, blob }]
+      progressQ.current = [...progressQ.current.filter((p) => p.memoId !== f.memoId), { memoId: f.memoId, seq: pick.seq, key: pick.key, blob, grant }]
       pump.current()
     }
   }
@@ -911,7 +980,6 @@ function App() {
       units.current.set(ref.unit, u)
       setLedger(openUnit(ledger.current, ref.unit, Date.now()))
       queue.current = [...queue.current, ref.unit].sort()
-      void holdFor(ref.unit) // this car means to say it: the phone leaves it alone while the hold lives
       const memo = memoOfReply(ref.unit)
       const f = memo ? flights.current.get(memo) : undefined
       if (f) {
@@ -922,6 +990,7 @@ function App() {
       }
     }
     const news = addRef(u, ref)
+    if (news) void holdFor(ref.unit)
     if (news && streaming.current?.unit === ref.unit) void feedStream()
     return news
   }
@@ -947,7 +1016,7 @@ function App() {
   // retried by the next poll tick or push; the host holds the reply (and the queue) while it waits for a chunk.
   const feedStream = async () => {
     const st = streaming.current
-    if (!st || !withdrawalAdmission.allows(st.unit)) return
+    if (!st) return
     if (st.busy) { st.again = true; return }
     st.busy = true
     try {
@@ -960,22 +1029,23 @@ function App() {
         while (st.offered.has(from)) from++
         for (const i of readyChunks(u, from)) {
           const ck = u.chunks[i]
+          const grant = withdrawalAdmission.grant(ck)
+          if (!grant) return
           let blob = chunkBlobs.current.get(ck)
-          if (!blob) {
-            blob = await getBlob(`${BUCKET_BASE}/${ck}`)
-            chunkBlobs.current.set(ck, blob)
-          }
+          if (!blob) blob = await getBlob(`${BUCKET_BASE}/${ck}`)
+          if (!(await withdrawalAdmission.verify(grant, blob))) return
+          chunkBlobs.current.set(ck, blob)
           if (streaming.current !== st || recordingRef.current || arming.current || onCallNow()) return // stopped meanwhile
           if (st.gate) { // chunk 1: the start claimed on the live hold is answered before any audio
             const gate = st.gate
             st.gate = null
-            if (!(await passGate(st.unit, gate)) || streaming.current !== st || recordingRef.current || arming.current) return
+            if (!(await passGate(st.unit, gate, grant)) || streaming.current !== st || recordingRef.current || arming.current) return
           }
           const b64 = await blobToBase64(blob)
           // Looked at again after the encode: a focus retry (playFailed -> pump) may have started a new stream for this reply
           // meanwhile, and this older one must not hand the host the same chunk a second time.
-          if (streaming.current !== st || recordingRef.current || arming.current || onCallNow()) return
-          host.playReplyChunk(st.unit, i, u.n, b64, 'opus')
+          if (!withdrawalAdmission.valid(grant) || streaming.current !== st || recordingRef.current || arming.current || onCallNow()) return
+          host.playReplyChunk(st.unit, i, u.n, b64, 'opus', withdrawalAdmission.permit(grant))
           st.offered.add(i)
           st.fails = 0
           replyBytes.current += blob.size
@@ -1003,7 +1073,9 @@ function App() {
     const pick = nextUnit(queue.current, (k) => units.current.get(k), !!nativeChunks(), Date.now())
     if (!pick) return // the next tick or push brings the audio
     const { key, plan } = pick
-    if (!withdrawalAdmission.allows(key)) return
+    const selectedKey = plan === 'chunks' ? units.current.get(key)?.chunks[1] : key
+    const grant = selectedKey ? withdrawalAdmission.grant(selectedKey) : null
+    if (!grant) return
     if (plan === 'give_up') {
       // A chunked reply that never completed (vox failed mid-reply, or a cancel took its chunks back) must not hold
       // the queue; its full file still plays if it lands later.
@@ -1046,8 +1118,10 @@ function App() {
     }
     try {
       const blob = await getBlob(`${BUCKET_BASE}/${key}`)
+      if (!(await withdrawalAdmission.verify(grant, blob))) { if (withdrawalAdmission.valid(grant) && playingKey.current === key) playingKey.current = ''; return }
       replyBytes.current = blob.size
-      if (gate && !(await passGate(key, gate))) { if (playingKey.current === key) playingKey.current = ''; return }
+      if (gate && !(await passGate(key, gate, grant))) { if (withdrawalAdmission.valid(grant) && playingKey.current === key) playingKey.current = ''; return }
+      if (!withdrawalAdmission.valid(grant) || playingKey.current !== key) return
       if (recordingRef.current || arming.current) { playingKey.current = ''; return } // a note began while it downloaded
       if (onCallNow()) { if (playingKey.current === key) playingKey.current = ''; return } // a call began: it waits at the head
       setLastReply(key)
@@ -1056,9 +1130,9 @@ function App() {
         const b64 = await blobToBase64(blob)
         // Encoding can outlive the car-presence deadline or a call/record interruption. A superseded callback
         // must never resurrect playback; a held reply stays queued for the usual resume, without a strike or release.
-        if (playingKey.current !== key) return
+        if (playingKey.current !== key || !withdrawalAdmission.valid(grant)) return
         if (recordingRef.current || arming.current || onCallNow()) { playingKey.current = ''; return }
-        np.playReply(key, b64, replyExt(key)) // the host answers through __hnPlayback
+        np.playReply(key, b64, replyExt(key), withdrawalAdmission.permit(grant)) // the host answers through __hnPlayback
         return
       }
       el.src = URL.createObjectURL(blob)
@@ -1066,7 +1140,7 @@ function App() {
     } catch (e) {
       // The call paused it while play() was still resolving (AbortError), or took the download: muteForCall already put
       // it back at the head (or does so now). Not a failure: no strike, no 'play failed' line.
-      if (playingKey.current !== key) return
+      if (!withdrawalAdmission.valid(grant) || playingKey.current !== key) return
       if (onCallNow()) { callStopped(key); return }
       playFailed(key, `play failed: ${String((e as Error)?.message || e)}`)
     }
@@ -1077,7 +1151,7 @@ function App() {
     if (!unlockedRef.current || nativeReply() || onCallNow()) return
     const p = progressQ.current.shift()
     if (!p) return
-    if (!withdrawalAdmission.allows(p.key)) return
+    if (!withdrawalAdmission.valid(p.grant)) return
     if (flights.current.get(p.memoId)?.finalAt) { pump.current(); return }
     playingKey.current = p.key
     playingProgress.current = true
@@ -1108,13 +1182,15 @@ function App() {
   const reclaimFromPhone = async (key: string) => {
     const left = phoneTook.current.get(key)?.at ?? ledger.current.phone[key]
     if (left === undefined) return
-    forgetPhoneTake(key)
-    enqueued.current.delete(key)
-    claims.current.delete(key)
-    setLedger(openUnit(ledger.current, key, Date.now()))
+    const token = withdrawalAdmission.listToken()
     try {
       const page = await listPage(key.slice(0, key.lastIndexOf('.')), '', null)
-      for (const k of page.keys.sort()) ingestReply(k)
+      if (token !== withdrawalAdmission.listToken() || !page.keys.some(k => parseReplyKey(k)?.unit === key && withdrawalAdmission.allows(k))) return
+      forgetPhoneTake(key)
+      enqueued.current.delete(key)
+      claims.current.delete(key)
+      setLedger(openUnit(ledger.current, key, Date.now()))
+      for (const k of page.keys.sort()) if (parseReplyKey(k)?.unit === key) ingestReply(k)
       setStatus('reply is the car\'s again')
     } catch { // the next look tries again
       phoneTook.current.set(key, { at: left, checkedAt: 0 })
@@ -1147,8 +1223,9 @@ function App() {
   // to the phone. No answer plays on the live hold (renewed until the audio starts; the start is then claimed and, if the
   // proxy is still silent, re-sent until it has it). False: do not play it (the phone has it, or a note began, or another
   // pump moved on while the answer was out).
-  const passGate = async (key: string, gate: Gate): Promise<boolean> => {
+  const passGate = async (key: string, gate: Gate, grant?: WithdrawalGrant): Promise<boolean> => {
     const answer = await gate.answer
+    if (grant && !withdrawalAdmission.valid(grant)) return false
     const v = startVerdict(gate.plan, answer)
     if (v === 'skip') { leaveToPhone(key); return false }
     if (v === 'call') { // the operator is on a call (claimReply noted it): at the head of the queue until the hang-up
@@ -1480,6 +1557,7 @@ function App() {
       const key = ev.fact === 'voiced' ? ev.chunk_s3_key : ev.reply_s3_key
       if (f) flightFinal(ev.memo_id)
       if (key && ingestReply(key)) pump.current()
+      else if (key) pollNow.current() // push has no LIST metadata; rediscover before admission
       return
     }
     if (ev.fact === 'released') { // the watcher gave the phone's take on a reply back: this car plays it after all
@@ -1489,7 +1567,8 @@ function App() {
     }
     if (ev.fact === 'narrated' && f && !f.finalAt && ev.progress_s3_key && ev.narration) {
       const pick = newestProgress([ev.progress_s3_key], f.day, f.memoId, f.progressSeq)
-      if (pick) void sayProgress(f, pick).catch(() => { /* the poll lists it again */ })
+      if (pick && withdrawalAdmission.allows(pick.key)) void sayProgress(f, pick).catch(() => { /* the poll lists it again */ })
+      else pollFlightSoon(ev.memo_id)
     }
     // Any other step of a memo in flight (heard, working, a progress line, a failure): re-read its status object.
     if (f && !f.finalAt) pollFlightSoon(ev.memo_id)
