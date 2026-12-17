@@ -26,7 +26,15 @@ The narrow private-namespace regression (`heavy /usr/bin/python3 -B /home/delore
 
 ---
 
-# Earlier checkpoint — independent-review continuation
+# Partitioned-gate recovery — independent review required
+
+The committed runner candidate is `c69a8bb21f5c69f4f80f8b804efa698e05fcca11`; the validation-only integrated merge is `ee20a92d9c98564e5eafb507bf084265123785f6`. They ran sequentially with the documented ordinary-scheduled orchestrator, which executes the fixed one-test latency phase in bwrap and the bulk phase through heavy+bwrap. The namespace probe passed in both. Own: exit 0, 737/737 discovered occurrences, no failures/errors, one existing live-registry skip; bulk 736 tests in 415.549s. Integrated: exit 0, 741/741 occurrences, no failures/errors, the same skip; bulk 740 tests in 333.976s. Logs: `holoc118-partition-own-full.log` and `holoc118-partition-integrated-full.log` under `/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch/`. Both report identical phase manifests, no unexpected skips, and latency/bulk exits zero. The isolated partition fixture tests ran in the bulk suites. Latency router boundaries were 1.143–1.172s with actual 1.05s Bao delay and 1.35s reader timeout; no application deadline/auth assertions changed.
+
+**Not acceptance:** the lock is under caller-provided TMPDIR and therefore does not prevent two gates using different scratch roots from overlapping; it needs a shared lock and targeted verification, followed by re-running both full gates on that corrected committed candidate. The pinned blob scan is only pattern-based, not a complete manual nonsecret audit. Independent review of the partition, fixture changes and exact exports remains required. Source commits have not yet been independently reviewed or landed. Original HOLOC-109 worktree was clean at `fd3f208ed7ee69fce9d07c3e4c5665a9507734cf`; no restart or board change.
+
+---
+
+
 
 Fetched and merged origin/main `59ddaa4f74e0101db31aa9010c193b0123817e65` without rebase (merge `ed6fb5cc3b00a9d37f64d9594ed25abf576b0cf9`); inspected its three-file delta: two systemd drop-ins and one watcher systemd service, no Python code. Review repair checkpoint is `edf07eebc80a02669ec3fe3a3a7187caa540fbd3`; temporary integrated candidate `52f2e85c002a22146e2c90fe327cc805faf84b05` includes preserved HOLOC-109 `fd3f208` and main. Do not land either. Original HOLOC-109 worktree was not edited.
 
