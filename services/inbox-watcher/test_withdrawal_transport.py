@@ -71,6 +71,22 @@ class Tests(unittest.TestCase):
             self.assertEqual(db.execute("select state from publication_intents where key='desk/b.ogg'").fetchone()[0], 'failed')
         with self.assertRaises(sqlite3.IntegrityError): Coordinator(Authority(self.root / 'journal.db'), self.root, transport).publish('route1', 'desk', 'desk/b.ogg', raw)
 
+    def test_ownerless_upload_lands_then_throws_is_in_restart_inventory(self):
+        class StoreThenFail:
+            def __init__(self):
+                self.objects = {}
+            def put(self, route, key, raw):
+                self.objects[(route, key)] = raw
+                raise RuntimeError('response lost after put')
+        transport = StoreThenFail()
+        with self.assertRaisesRegex(RuntimeError, 'response lost'):
+            Coordinator(self.a, self.root, transport).publish('route1', 'desk', 'desk/ambiguous.ogg', b'bytes')
+        self.assertEqual(transport.objects[('route1', 'desk/ambiguous.ogg')], b'bytes')
+        rows = Authority(self.root / 'journal.db').publications('route1')
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]['key'], rows[0]['state'], rows[0]['memo_key'], rows[0]['owner']),
+                         ('desk/ambiguous.ogg', 'failed', None, None))
+
     def test_download_mismatch_and_direct_publish_fail_closed(self):
         class Transport:
             def put(self, route, key, raw):

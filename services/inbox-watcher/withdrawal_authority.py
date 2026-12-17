@@ -214,9 +214,10 @@ class Authority:
                 raise ValueError('unknown route')
             rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request
                 FROM publication_intents i LEFT JOIN withdrawals w ON w.generation=i.generation
-                WHERE i.route=? AND i.memo_key IS NOT NULL ORDER BY i.rowid''', (route,)).fetchall()
+                WHERE i.route=? ORDER BY i.rowid''', (route,)).fetchall()
             c.execute('COMMIT')
-        return [dict(generation=g, memo_key=m, owner=json.loads(o), channel=ch, key=k, state=s, request=request)
+        return [dict(generation=g, memo_key=m, owner=json.loads(o) if o is not None else None,
+                     channel=ch, key=k, state=s, request=request)
                 for g, m, o, ch, k, s, request in rows]
 
     def publish(self, route, channel, key, sha256, size, published_at):
