@@ -8,7 +8,7 @@ assert os.environ == {
     'HOME': '/scratch/home', 'XDG_CONFIG_HOME': '/scratch/config',
     'XDG_STATE_HOME': '/scratch/state', 'XDG_CACHE_HOME': '/scratch/cache',
     'TMPDIR': '/scratch/tmp', 'PATH': '/usr/bin:/bin',
-    'MEMO_VOX_VOICE': 'rick', 'HOLOC_TEST_NO_NETWORK': '1',
+    'MEMO_VOX_VOICE': 'rick', 'HOLOC_TEST_NO_NETWORK': '1', 'PWD': '/repo',
 }
 assert socket.if_nameindex() == [(1, 'lo')], socket.if_nameindex()
 assert not Path('/run').exists()
