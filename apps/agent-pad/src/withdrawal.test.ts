@@ -57,6 +57,29 @@ test('generation grants bind bytes and metadata, and withdrawal fences old grant
   assert.equal(authority.grant(grant.key), null)
 })
 
+test('wire-valid prototype-like generation and request ids survive durable state and retirement', async () => {
+  let current: unknown = { ...snapshot(), active: [{ ...snapshot().active[0], generation: '__proto__' }] }
+  let saved: WithdrawalLedger | null = null
+  const make = () => new WithdrawalAuthority('car', 'epoch1', {
+    snapshot: async () => enc(current), receipt: async () => new Uint8Array(),
+  }, { load: async () => saved, save: async value => { saved = structuredClone(value) } })
+  const first = make()
+  await first.refresh()
+  const grant = first.grant('replies/test.ogg')!
+  assert.equal(grant.generation, '__proto__')
+  assert.equal(first.valid(grant), true)
+  current = { ...snapshot(), revision: 2, active: [], withdrawals: [
+    { request_id: 'constructor', channel: 'replies', key: grant.key, generation: grant.generation },
+  ] }
+  await first.refresh()
+  assert.equal(first.valid(grant), false)
+  const restarted = make()
+  await restarted.refresh()
+  assert.equal(restarted.grant(grant.key), null)
+  current = { ...snapshot(), revision: 3, active: [{ ...snapshot().active[0], generation: '__proto__' }] }
+  await assert.rejects(restarted.refresh(), /generation binding/)
+})
+
 test('overlapping refreshes and stale hash continuations cannot revive a grant', async () => {
   const s = snapshot()
   s.active[0].sha256 = '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4'

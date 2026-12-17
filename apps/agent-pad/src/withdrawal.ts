@@ -1,6 +1,6 @@
-// HOLOC-121: the authority is not deployed. This adapter deliberately exposes no
-// admission until a trusted transport, durable suppression and quiescence are wired.
-// It validates the producer's wire format for contract tests; validation is not a grant.
+// HOLOC-121: the authority is not deployed. The decoder and generation state
+// below are source-only; production admission remains denied until transport,
+// durable suppression and consumer quiescence are wired.
 export type WithdrawalActive = { channel: string; key: string; generation: string; sha256: string; size: number; published_at: string }
 export type WithdrawalRequest = { request_id: string; channel: string; key: string; generation: string }
 export type WithdrawalSnapshot = { version: 'earshot-withdrawal.v1'; route_id: string; enrollment_id: string; revision: number; active: WithdrawalActive[]; withdrawals: WithdrawalRequest[] }
@@ -12,6 +12,13 @@ export interface WithdrawalTransport {
 const identity = /^[A-Za-z0-9_-]{1,128}$/
 const channel = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const digest = /^[a-f0-9]{64}$/
+// Wire identities may be any valid identifier, including JavaScript object prototype
+// names. Treat ledger records as dictionaries, never as inherited properties.
+const own = <T>(record: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+const put = <T>(record: Record<string, T>, key: string, value: T): void => {
+  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true })
+}
 const validInstant = (value: unknown): value is string => {
   if (typeof value !== 'string') return false
   const match = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?Z$/.exec(value)
@@ -133,7 +140,7 @@ export class WithdrawalAuthority {
   }
   valid(grant: WithdrawalGrant): boolean {
     if (!this.usable || grant.epoch !== this.epoch || !this.ledger) return false
-    const active = this.ledger.active[grant.generation]
+    const active = own(this.ledger.active, grant.generation)
     const { epoch: _epoch, ...rest } = grant
     return !!active && JSON.stringify(active) === JSON.stringify(rest)
   }
@@ -165,18 +172,18 @@ export class WithdrawalAuthority {
           const incoming = new Set(next.active.map(a => a.generation))
           for (const generation of Object.keys(old.active)) if (!incoming.has(generation)) retired.add(generation)
           for (const w of next.withdrawals) {
-            const prior = result.known[w.generation]
-            const previousRequest = result.requests[w.request_id]
+            const prior = own(result.known, w.generation)
+            const previousRequest = own(result.requests, w.request_id)
             if (prior && (prior.channel !== w.channel || prior.key !== w.key) || previousRequest && JSON.stringify(previousRequest) !== JSON.stringify(w)) throw Error('withdrawal binding')
-            result.known[w.generation] = prior || w
-            result.requests[w.request_id] = w
+            put(result.known, w.generation, prior || w)
+            put(result.requests, w.request_id, w)
             retired.add(w.generation)
           }
           for (const a of next.active) {
-            const prior = result.known[a.generation]
+            const prior = own(result.known, a.generation)
             if (retired.has(a.generation) || prior && JSON.stringify(prior) !== JSON.stringify(a)) throw Error('generation binding')
-            result.known[a.generation] = a
-            active[a.generation] = a
+            put(result.known, a.generation, a)
+            put(active, a.generation, a)
           }
           result.retired = [...retired]
           result.observed = [...new Set([...result.observed, ...Object.keys(active)])]
