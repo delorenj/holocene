@@ -36,14 +36,13 @@ import java.util.concurrent.TimeUnit
 class ReplyWatcherService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var polling: Job? = null
-    private var pipeline: ReplyPipeline? = null
-    @Volatile private var paused = false
+    private val session = ReplyServiceSession()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PAUSE -> { paused = true; pipeline?.halt() }
-            ACTION_RESUME -> { paused = false }
-            ACTION_STOP -> { paused = true; pipeline?.halt(); stopSelf(); return START_NOT_STICKY }
+            ACTION_PAUSE -> session.pause()
+            ACTION_RESUME -> session.resume()
+            ACTION_STOP -> { session.close(); stopSelf(); return START_NOT_STICKY }
         }
         startForeground(NOTIF_ID, buildNotification())
         if (polling?.isActive != true) polling = scope.launch { pollLoop() }
@@ -66,15 +65,15 @@ class ReplyWatcherService : Service() {
                     .putString("last_played_key", maxOf(latestKey(), generation.key)).commit())
             }
         })
-        pipeline = engine
+        if (!session.install(engine)) return
         try {
-            while (scope.isActive) {
-                engine.tick(paused)
+            while (scope.isActive && !session.isStopped) {
+                engine.tick(session.paused)
                 // Existing poll invocation also refreshes active/preparing audio;
                 // no separate timer, daemon, or authority clock is introduced.
                 delay(if (engine.hasPlayback) 250L else POLL_MS)
             }
-        } finally { engine.close(); pipeline = null }
+        } finally { session.uninstall(engine) }
     }
 
     private fun buildNotification(): Notification {
@@ -86,7 +85,7 @@ class ReplyWatcherService : Service() {
             .setContentText("Watching holocene-auto replies").setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pi).build()
     }
-    override fun onDestroy() { paused = true; pipeline?.halt(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() { session.close(); scope.cancel(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
@@ -104,6 +103,7 @@ class ReplyWatcherService : Service() {
 }
 
 private class AtomicAdmissionStore(file: File) : AdmissionStore {
+    override val coordinationKey: Any = file.canonicalPath
     private val atomic = AtomicFile(file)
     override fun load(): ByteArray = atomic.openRead().use { input ->
         input.readBytesLimited(32 * 1024 * 1024 + 32)
@@ -140,21 +140,28 @@ private class HttpReplyObjects(private val http: OkHttpClient) : ReplyObjects {
     }
 }
 private class LocalPlayback(private val cache: File) : ReplyPlayback {
-    override fun prepare(bytes: ByteArray): PlaybackHandle = LocalHandle(cache, bytes)
+    override fun prepare(audio: VerifiedReply): PlaybackHandle = LocalHandle(cache, audio)
 }
-private class LocalHandle(cache: File, bytes: ByteArray) : PlaybackHandle {
+private class LocalHandle(cache: File, audio: VerifiedReply) : PlaybackHandle {
     private val mp = MediaPlayer()
     private val file = File.createTempFile("reply-", ".ogg", cache)
     @Volatile private var status = PlayerState.PREPARING
     init {
         try {
-            FileOutputStream(file).use { it.write(bytes) }
+            check(audio.valid())
+            FileOutputStream(file).use { it.write(audio.copyBytes()) }
+            // Check the exact final local payload before passing its descriptor to native.
+            FileInputStream(file).use { check(VerifiedReply.capture(audio.generation, it.readBytesLimited(50 * 1024 * 1024)) != null) }
             FileInputStream(file).use { mp.setDataSource(it.fd) }
             mp.setOnPreparedListener { if (status == PlayerState.PREPARING) status = PlayerState.READY }
             mp.setOnCompletionListener { status = PlayerState.FINISHED }
             mp.setOnErrorListener { _, _, _ -> status = PlayerState.FAILED; true }
             mp.prepareAsync()
-        } catch (e: Exception) { mp.release(); file.delete(); throw e }
+        } catch (e: Exception) {
+            // Only confirmed cleanup may remove the write-ahead output intent. If
+            // release throws, retain an uncertain intent rather than a false receipt.
+            mp.release(); file.delete(); throw QuiescentPreparationFailure(e)
+        }
     }
     override fun state() = status
     override fun start() {
