@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeWithdrawalSnapshot, withdrawalAdmission } from './withdrawal.ts'
+import { decodeWithdrawalSnapshot, withdrawalAdmission, WithdrawalAuthority, type WithdrawalLedger } from './withdrawal.ts'
 
 const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
 const snapshot = () => ({ version: 'earshot-withdrawal.v1', route_id: 'car', enrollment_id: 'epoch1', revision: 1,
@@ -15,6 +15,7 @@ test('rejects malformed, ambiguous and wrong scope snapshots', () => {
   const s = snapshot()
   for (const value of [{ ...s, route_id: 'other' }, { ...s, revision: -1 }, { ...s, extra: 1 },
     { ...s, active: [s.active[0], s.active[0]] }, { ...s, active: [{ ...s.active[0], sha256: 'no' }] },
+    { ...s, active: [{ ...s.active[0], published_at: '2026-02-30T00:00:00Z' }] },
     { ...s, withdrawals: [{ request_id: 'r', channel: 'replies', key: 'replies/test.ogg', generation: 'g1' }] }]) {
     assert.throws(() => decodeWithdrawalSnapshot(enc(value), 'car', 'epoch1'))
   }
@@ -29,4 +30,56 @@ test('wire can carry a withdrawal and a distinct newer generation on the same ke
     withdrawals: [{ request_id: 'r1', channel: 'replies', key: 'replies/test.ogg', generation: 'g1' }] }
   assert.equal(decodeWithdrawalSnapshot(enc(next), 'car', 'epoch1').withdrawals[0].generation, 'g1')
   assert.equal(withdrawalAdmission.allows(next.active[0].key), false)
+})
+
+test('generation grants bind bytes and metadata, and withdrawal fences old grants', async () => {
+  const s = snapshot()
+  s.active[0].sha256 = '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4'
+  let current: unknown = s
+  let saved: WithdrawalLedger | null = null
+  const authority = new WithdrawalAuthority('car', 'epoch1', { snapshot: async () => enc(current), receipt: async () => new Uint8Array() },
+    { load: async () => saved, save: async value => { saved = structuredClone(value) } })
+  let fences = 0
+  authority.subscribe(() => { fences++ })
+  await authority.refresh()
+  const grant = authority.grant('replies/test.ogg')!
+  assert.ok(grant)
+  assert.equal(await authority.verify(grant, new Blob(['hi']), { size: 2, lastModified: s.active[0].published_at }), true)
+  assert.equal(await authority.verify(grant, new Blob(['xx']), { size: 2, lastModified: s.active[0].published_at }), false)
+  assert.equal(await authority.verify(grant, new Blob(['hi']), { size: 2, lastModified: '2026-12-17T12:34:56.124Z' }), false)
+  current = { ...s, revision: 2, active: [{ ...s.active[0], generation: 'g2' }], withdrawals: [{ request_id: 'r1', channel: 'replies', key: s.active[0].key, generation: 'g1' }] }
+  await authority.refresh()
+  assert.equal(authority.valid(grant), false)
+  assert.equal(authority.grant(grant.key)?.generation, 'g2')
+  assert.equal(fences, 2)
+  current = s
+  await assert.rejects(authority.refresh())
+  assert.equal(authority.grant(grant.key), null)
+})
+
+test('overlapping refreshes and stale hash continuations cannot revive a grant', async () => {
+  const s = snapshot()
+  s.active[0].sha256 = '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4'
+  let data = enc(s), saved: WithdrawalLedger | null = null
+  let blocked = false, release = () => {}
+  const authority = new WithdrawalAuthority('car', 'epoch1', {
+    snapshot: async () => { const captured = data; if (blocked) await new Promise<void>(r => { release = r }); return captured },
+    receipt: async () => new Uint8Array(),
+  }, { load: async () => saved, save: async value => { saved = structuredClone(value) } })
+  await authority.refresh()
+  const grant = authority.grant(s.active[0].key)!
+  let unblockBlob = () => {}
+  const delayed = new Blob(['hi'])
+  delayed.arrayBuffer = () => new Promise<ArrayBuffer>(r => { unblockBlob = () => r(new TextEncoder().encode('hi').buffer) })
+  const verification = authority.verify(grant, delayed, { size: 2, lastModified: s.active[0].published_at })
+  blocked = true
+  const older = authority.refresh()
+  await new Promise(r => setImmediate(r))
+  data = enc({ ...s, revision: 2, active: [], withdrawals: [{ request_id: 'r', channel: 'replies', key: grant.key, generation: 'g1' }] })
+  blocked = false
+  const newer = authority.refresh()
+  unblockBlob(); release()
+  assert.equal(await verification, false)
+  await Promise.all([older, newer])
+  assert.equal(authority.grant(grant.key), null)
 })

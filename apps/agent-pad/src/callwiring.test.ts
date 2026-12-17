@@ -57,6 +57,7 @@ function sandbox(host: 'car' | 'browser' = 'car') {
     },
     useRef: (v: unknown) => ({ current: v }),
     HOST_KIND: host, DEVICE: { id: 'car-1' }, BUCKET_BASE: 'http://fixture.invalid',
+    withdrawalAdmission: { allows: () => true }, // This suite isolates call handling with an admitted fixture.
     CLAIM_WAIT_MS, CLAIM_RENEW_MS, CALL_FETCH_MS: callhold.CALL_FETCH_MS, PLAY_STRIKES, PHONE_RECHECK_MAX_MS,
     ...callhold, claimAnswer, noteClaim, startPlan, startVerdict, confirmDue, holdDue, phoneRecheckDue, isFocusFailure, retryPlan, pushLive,
     fetchWithin: async (url: string, _ms: number, read: (r: unknown) => Promise<unknown>, init: { body?: string } = {}) => {

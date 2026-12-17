@@ -53,6 +53,7 @@ test('actual page closures keep transcript-only acknowledgements silent without 
       newestProgress, recordingRef: { current: false }, arming: { current: false }, mayPlayProgress,
       getBlob: async () => { calls.push(['fetch-progress']); return new Blob(['INERT FIXTURE NOT AUDIO']) },
       BUCKET_BASE: 'http://fixture.invalid', blobToBase64: async () => 'SU5FUlQ=', replyExt: () => 'ogg',
+      withdrawalAdmission: { allows: () => true }, // The synthetic progress is admitted for this speech-wiring test.
       progressQ: { current: [] }, pump: { current() { calls.push(['browser-progress']) } },
       // quiet on a call (callhold.ts): off a call here; the on-call drop is checked below
       onCallNow: () => onCall, progressHanded: { current: new Map() },
