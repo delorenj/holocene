@@ -56,7 +56,9 @@ validation and durable state commit are fenced with the same gate. Previously
 committed server-side POSTs cannot be undone by cancellation. This gate does not
 create, store durably, enroll or revoke a registry credential; secure custody and
 cross-process coordination remain prerequisites. No UI, Intent, WebView or
-preference enables it. The client disallows redirects, retries and cleartext.
+preference enables it. The client disallows redirects, cleartext and
+connection-failure retries (`retryOnConnectionFailure(false)`); it does not
+claim to suppress every HTTP-level re-request.
 
 `ReplyPlayerEnrollment.bootstrap(context, config, guard)` is a separate explicit
 native first-enrollment operation, never called by ordinary service startup. It
@@ -70,6 +72,29 @@ one before enabling this API. Once consumed, even a failed bootstrap remains hel
 for external recovery. Journal provisioning, endpoint exposure, provider enablement
 and runtime rollout remain separate work; none was performed here. Older journals
 do not silently migrate and orphan output obligations are never discarded.
+
+The journal's only commit point is the atomic rename of `withdrawal-ledger.new`
+over `withdrawal-ledger`. A `.new` file beside a valid marker and a ledger that
+decodes for exactly this route/enrollment is therefore never authoritative: it is
+residue of an ordinary save that was killed or failed before the rename. The next
+`load` or `save` (every poll, reserve, clear, acknowledge and refresh) discards
+that residue under the store lock and carries on with the committed ledger. It
+adopts nothing from it, resets nothing and rewrites nothing, and an unchanged
+ledger is not rewritten or fsynced at all. A save that fails without killing the
+process removes its own `.new`. Recovery is deliberately **not** attempted, and the
+journal stays denied with every file left as found, for: a `.bak`; a `.new` that is
+not a plain file; a `.new` beside a missing, empty, partial or wrong-scope marker;
+a `.new` beside a missing, empty, damaged or foreign ledger; and every state during
+first enrollment. Those need external recovery. The one-shot guard stays consumed, so
+bootstrap is refused until the operator restores the journal files. Recovery
+assumes one process owns the journal directory; cross-process coordination is
+still custody's prerequisite.
+
+`ReplyFirstEnrollmentGuard.claim` runs after the authenticated snapshot is
+validated and while the credential gate's lock is held (the same fence that makes a
+late response lose to `replace`). A host guard must not wait on a lock that a
+thread calling `replace`/`change` can be holding, and a slow `claim` delays
+revocation by that long.
 
 The independent rejection of `59c91be` is preserved verbatim at
 `services/upload-proxy/evidence/HOLOC-122-review-59c91be.md`. Its three findings

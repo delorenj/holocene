@@ -21,16 +21,30 @@ class ReplyCredentialGate private constructor(val route: String, val enrollment:
     private val calls = mutableSetOf<Call>()
 
     fun <T> locked(block: () -> T): T = lock.withLock(block)
-    /** The owner performs its durable custody transition inside this same fence. */
+    /** The owner performs its durable custody transition inside this same fence.
+     * Revocation always lands first: the secret is cleared, the admitted calls are unregistered
+     * and the epoch is bumped before any call is cancelled, so a [Call.cancel] that throws can
+     * never leave the old secret admissible or an old lease current. A failed cancel fails the
+     * transition (the block does not run) and the gate stays revoked. */
     fun <T> change(block: () -> T): T = lock.withLock {
-        epoch = Math.addExact(epoch, 1)
-        calls.forEach { it.cancel() }; calls.clear()
-        secret = null
+        revokeLocked()
         try { block() } catch (e: Throwable) {
-            epoch = Math.addExact(epoch, 1)
-            calls.forEach { it.cancel() }; calls.clear(); secret = null
+            try { revokeLocked() } catch (again: Throwable) { e.addSuppressed(again) }
             throw e
         }
+    }
+    private fun revokeLocked() {
+        secret = null
+        val admitted = calls.toList(); calls.clear()
+        try { epoch = Math.addExact(epoch, 1) } finally { cancelAll(admitted) }
+    }
+    /** Cancels every call even if some throw; rethrows the first failure afterwards. */
+    private fun cancelAll(admitted: List<Call>) {
+        var failure: Throwable? = null
+        for (call in admitted) {
+            try { call.cancel() } catch (t: Throwable) { if (failure == null) failure = t else failure.addSuppressed(t) }
+        }
+        failure?.let { throw it }
     }
     /** Every replacement (even identical bytes/reference) is a new epoch; null revokes. */
     fun replace(value: String?) = change {
