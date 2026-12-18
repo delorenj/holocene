@@ -145,6 +145,20 @@ passes through the ledger path (`transport.remove` blocked, mu free).
 | `git diff --check` (worktree root) | 0 |
 | private gate (worktree root, committed tree) | see "Private gate" below |
 
+## Private gate
+
+Run from the worktree root on the committed tree:
+
+```
+TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch /usr/bin/python3 -B services/inbox-watcher/run-private-gate.py
+candidate HEAD=85242a4d3977640f34756e65d8e2dc5839d377d5 archive-sha256=0b620abd63281b2ce83cf05ae2f5f4b88107bd300c6ac446836338a0f4396ba4
+latency manifest sha256=27aad76dc8439b4e671692e07fbdcc41d288b881fed9ed91ee1712e418342814 total=872 latency=1 bulk=871
+combined: {"discovered": 872, "run": 872, "failures": 0, "errors": 0, "skips": [{"id": "test_inbox_watcher.Pipeline.test_17_pad_tiles_are_all_routable", "reason": "no live agent registry on this machine"}], "unexpected_skips": [], "expected_failures": 0, "unexpected_successes": 0, "exact_partition": true, "latency_exit": 0, "bulk_exit": 0}
+exit=0
+```
+
+The only skip is the known live-registry skip.
+
 ## Not done (reserved)
 
 - No runtime enrollment, inventory attestation, credential or authority DB
