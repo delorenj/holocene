@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import device_registry
-from withdrawal_adapter import Adapter
+from withdrawal_adapter import Adapter, RegistryAuthorizer, credential_identity
 from withdrawal_authority import Authority
 from withdrawal_coordinator import Coordinator
 from withdrawal_http import server
@@ -29,7 +29,11 @@ class Tests(unittest.TestCase):
         ref = 'op://DeLoSecrets/synthetic/credential'
         path = self.root / 'devices.json'
         device_registry.put_device(path, 'phone1', ref, lambda _: secret)
-        adapter = Adapter(self.a, path, 'route1', 'epoch1', reader=lambda _: secret)
+        self.a = Authority.initialize(self.root / 'registry-journal.db')
+        self.a.add_route('route1')
+        self.a.add_enrollment('route1', 'epoch1', 'phone1', credential=credential_identity(ref))
+        adapter = Adapter(self.a, path, 'route1', 'epoch1', reader=lambda _: secret,
+                          authorizer=RegistryAuthorizer('phone1', ref))
         srv = server(adapter)
         thread = threading.Thread(target=srv.serve_forever)
         thread.start()
@@ -113,6 +117,7 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'possible external bytes'):
             self.a.snapshot('route1', 'epoch1', 'phone1')
         generation = self.a.begin_publication('route1', 'desk', 'desk/crashed.ogg', hashlib.sha256(b'x').hexdigest(), 1)
+        self.a.admit_transport(generation)
         self.a.finish_publication(generation, 1, '2026-12-17T00:00:00.000Z')
         self.assertEqual(Authority(self.a.path).recover_unannounced('route1'), [generation])
         self.assertEqual(Authority(self.a.path).recover_unannounced('route1'), [])
@@ -155,6 +160,7 @@ class Tests(unittest.TestCase):
         self.a.bind_namespace('car1', 'https://private.invalid/car1')
         self.a.add_enrollment('car1', 'epoch2', 'car-device')
         gen = self.a.begin_publication('car1', 'replies', 'replies/example.ogg', hashlib.sha256(b'a').hexdigest(), 1)
+        self.a.admit_transport(gen)
         self.a.finish_publication(gen, 1, '2026-12-17T00:00:00.000Z')
         self.a.mark_announced(gen)
         self.assertEqual(json.loads(self.a.snapshot('car1', 'epoch2', 'car-device'))['active'][0]['channel'], 'replies')

@@ -12,10 +12,11 @@ fallback to an unjournaled upload when injection is present.
 
 - Explicitly initialize `Authority.initialize(path)` once, then `add_route`
   (`kind='car'` or default `earshot`) and synthetic `add_enrollment` for tests.
-  Opening a missing or old-schema ledger fails closed. No migration/drop occurs.
+  Schema **3** is required. Opening a missing or old-schema ledger fails closed.
+  Version 2 is not silently migrated or discarded.
 - `Coordinator(authority, existing_lock_directory, transport).publish(route,
   channel, full_key, raw_bytes, memo_key=..., owner=..., reserved=...,
-  finalize=..., announcing=...)` reserves a unique immutable nonce **before**
+  finalize=..., announcing=..., published=..., retiring=...)` reserves a unique immutable nonce **before**
   calling `put`. The complete owner binds `identity=[command_id,responder]`,
   `stamp`, `tile_agent`, and `lock_id`. A pre-dispatch cue has a memo-specific
   pre-dispatch identity, cue lock and cue stamp, never an incomplete null owner.
@@ -50,12 +51,33 @@ PUT cannot be converted to success by finding the key later.
 Ordering is:
 
 1. Reserve pending nonce and save watcher owner/nonce inventory.
-2. PUT/LIST/download with no watcher mutex held.
+2. Atomically `admit_transport(nonce)` before entering PUT. PUT/LIST/download
+   occur with no watcher mutex held. This bit means bytes **may** have landed,
+   not that the upload succeeded.
 3. `finish_publication` commits **unannounced** active generation, outside mu.
-4. Recheck local captured owner/fence under mu, apply real cursor/fact/status,
+4. Recheck local captured owner/fence under mu, stage only the actual cursor,
    persist cursor and `authority_cursors[route,key]=nonce` with the exact owner.
-5. Recheck admission, then `mark_announced` outside mu. Only now does the
+   Facts, push hints, StatusWriter queue puts and stage-transition status are
+   deferred effects, NOT executed by this staging callback.
+5. Recheck admission, then `mark_announced` outside mu. Only now may the
    authority serve a successful snapshot containing the generation.
+6. After mark succeeds, refresh call policy unlocked where applicable, recheck
+   exact local admission under mu, save, admit this nonce's advertisement gate,
+   and execute deferred facts/status/stage effects. No voiced fact is queued
+   for a failed unannounced mark or failed staged cursor save.
+
+Concurrent tick/status requests scrub staged keys before queueing. Each actual
+StatusWriter send also checks its immutable nonce-bound gates; a pending stale
+document cannot resurrect a retired nonce, and a new nonce at the same bare key
+has its own independent gate. Retirement closes admission nonblockingly and
+joins already-admitted status object I/O **outside mu, before** durable
+retirement. It cannot unsend a previously valid advertisement; consumers still
+must fence withdrawals. These process-local gates are not receipts.
+
+Hold/narration and phone publishers refresh call state **after** object I/O
+(bypassing the pre-PUT call cache), before finish/mark, and before external
+advertisement. Final checks under mu use the refreshed cache only. Hold cues
+respect the existing valid live-car exemption; phone mirrors do not.
 
 Callback, state-save, mark or later enclosing-attempt failure retires the exact
 reserved nonce, retaining ambiguity and removal obligations. It does not look
@@ -67,6 +89,15 @@ A completed mark with its saved exact cursor survives restart as active.
 Recovery must precede new workers; do not concurrently run startup recovery on
 a live publisher. Missing/corrupt watcher state conservatively retires active
 ledger generations rather than attaching them by bare key.
+
+A pending reservation with `transport_started=0` is provably not admitted to
+PUT: cancellation/failure atomically marks it `aborted`, and a later
+`admit_transport` refuses it. Startup also aborts such reservations. These rows
+remain in history but do not block snapshots or reuse. Once admission commits,
+blocked PUT, store-then-throw, cancellation and process death all remain
+ambiguous/unresolved. There is no inference of absence from an exception or a
+missing object. Routine pre-PUT cancellation thus leaves unrelated active
+objects on the route usable without relaxing possible-upload safety.
 
 `cancel_memo` and `retract_reply(..., owner=captured_rendered_owner)` fence local
 admission under mu and save queued exact owner cancellation tasks. Cancellation
@@ -93,7 +124,7 @@ Same revision replays byte-identically; no partial success snapshot exists.
 Pending/failed/cancelled uploads and unresolved/unannounced generations raise
 `UnresolvedPublication` (HTTP adapter: 503), not a successful empty snapshot.
 `publications(route)` includes ownerless unresolved intents and exposes `state`,
-`announced`, exact nonce/owner/key/channel and withdrawal request for recovery.
+`announced`, `transport_started`, `reuse`, exact nonce/owner/key/channel and withdrawal request for recovery.
 This recovery list is not the consumer wire format.
 
 Receipts contain exactly `version,route_id,enrollment_id,request_id,channel,key,
@@ -102,17 +133,57 @@ binding, persists idempotently before echo. A producer-accepted synthetic receip
 does not establish that a real consumer observed-active and quiesced. Actual
 Earshot clients may never acknowledge a generation they did not observe active.
 `replace_enrollment` preserves epoch/receipt history and requires a fresh bound
-credential identity; no old receipt counts for a new epoch.
+credential identity; no old receipt counts for a new epoch. The old epoch's own
+proof requirement is never removed merely because it is no longer current.
+
+### Registry/adapter credential binding
+
+`Adapter(..., authorizer=...)` requires an explicit epoch-aware authorizer. There
+is no default stable-device-ID-as-credential fallback. The provided
+`RegistryAuthorizer(registry_device, reference, installation=stable_installation)`
+uses the **existing** registry's real `authorize`/revocation semantics, checks the
+immutable expected reference, and returns `Principal(installation, credential)`.
+`credential_identity(reference)` is a UUID derived from the vault **reference**,
+never from secret bytes. The authority enrollment must bind this exact identity;
+Adapter also checks the stable installation. The shared registry lock spans
+authorization through snapshot/receipt commit. Only synthetic tests provision
+private fixtures; no runtime registry or credential is changed by these APIs.
+
+For a replacement epoch, publish a distinct existing registry entry/reference
+through the registry owner's provisioning path, bind its new reference identity
+with `replace_enrollment`, and explicitly bind the adapter authorizer to that
+entry/reference and the same stable installation. This source seam does not add
+a registry rotation API or re-enable revoked credentials. Synthetic/custom
+authorizers must return a typed `Principal`, not an unversioned installation
+string. Old credentials/old-epoch receipt submissions remain denied after
+replacement/revocation; proof already committed before revocation is retained.
 
 `inventory_status` defaults to `unknown`; only an explicit independent
 `set_inventory_complete` attestation changes it. Same-key replacement requires
-complete **nonempty current** enrollment inventory and exact receipts for every
-old withdrawal. Offline/unknown/old/unregistered consumers remain unresolved.
+complete **nonempty** enrollment inventory and exact receipts for **every
+historical epoch** and every old withdrawal. This deliberately conservative
+policy can block forever: an unseen new epoch cannot truthfully acknowledge an
+old generation, and an old revoked epoch cannot create new proof here. No safe
+retirement override or retrospective historical proof ingress is supplied.
+Only previously committed historical proof is reusable, never reassigned to a
+replacement. Tests that inject synthetic receipts exercise producer binding,
+not actual observed-active/quiescent consumer acceptance.
+Offline/unknown/old/unregistered consumers remain unresolved.
 There is no empty-quorum shortcut. No test attests the real inventory.
+
+Every same-key reuse reservation freezes `add_enrollment`, `replace_enrollment`
+and `set_inventory_complete` for its route in the **same SQLite transaction**
+used to reserve/mutate. Mutations are refused from reserve through actual
+overwrite/mark and while a reuse remains ambiguous after failure or restart.
+There is no unlocked quorum recheck race. A proven unstarted abort releases the
+freeze; fresh-key publications do not freeze unrelated quorum mutations.
 
 `removal_inventory` and `record_removal_failure` retain per-generation attempts,
 retry timestamp and error across restart; stale results after replacement are
-rejected. No success/remover API, key-prefix deletion or physical delete is
+rejected atomically as soon as any newer publication intent exists, including
+before PUT and pending/failed/cancelled outcomes after bytes land. Old obligations
+are retained unchanged, not cleared or retargeted to the newer generation.
+No success/remover API, key-prefix deletion or physical delete is
 implemented/enabled. Withdrawal does not mean bytes were deleted. HOLOC-121
 owns web/Auto barriers, HOLOC-122 proxy/reply-player, HOLOC-118 the private gate;
 HOLOC-109 remains subject to parent HOLOC-119's separate deletion authority.
@@ -127,3 +198,10 @@ receipts, aliasing, metadata/digest mismatch, replacement, failed removals and
 restart. Run the complete committed-tree gate per `WATCHER-GATE.md`; the outer
 runner must not use `heavy`. The existing live-registry skip is not live routing
 proof. No private check authorizes deployment or deletion.
+
+`test_withdrawal_review_repairs` adds positive regressions for the independent
+authority and watcher reviews: quorum mutations during reuse, historical proof,
+pending-intent staleness, actual private registry/adapter epoch replacement and
+revocation locking, real asynchronous StatusWriter failures/retirement, real
+pre-PUT cancel/restart with unrelated active audio, and real `start_hold_cues`
+workers across call onset/end/no-call/live-car/expired-car policies.

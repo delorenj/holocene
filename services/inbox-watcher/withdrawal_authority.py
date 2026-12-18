@@ -58,7 +58,7 @@ class Authority:
         try:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
-            if conn.execute('PRAGMA user_version').fetchone()[0] != 2:
+            if conn.execute('PRAGMA user_version').fetchone()[0] != 3:
                 raise RuntimeError('unsupported withdrawal ledger schema; explicit migration required')
             yield conn
         finally:
@@ -78,7 +78,7 @@ class Authority:
             os.close(directory)
         self = cls(path)
         try:
-            with sqlite3.connect(path, isolation_level=None) as c:
+            with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as c:
                 c.executescript("""
                 BEGIN IMMEDIATE;
                 CREATE TABLE routes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision >= 0),
@@ -97,8 +97,9 @@ class Authority:
                     PRIMARY KEY(route,enrollment,request), FOREIGN KEY(route,enrollment) REFERENCES enrollments(route,enrollment));
                 CREATE TABLE publication_intents (generation TEXT PRIMARY KEY, route TEXT NOT NULL REFERENCES routes(id),
                     channel TEXT NOT NULL, key TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL,
-                    state TEXT NOT NULL CHECK(state IN ('pending','cancelled','failed','active','withdrawn')),
-                    memo_key TEXT, owner TEXT, announced INTEGER NOT NULL DEFAULT 0);
+                    state TEXT NOT NULL CHECK(state IN ('pending','cancelled','failed','active','withdrawn','aborted')),
+                    memo_key TEXT, owner TEXT, announced INTEGER NOT NULL DEFAULT 0,
+                    transport_started INTEGER NOT NULL DEFAULT 0, reuse INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE unresolved (generation TEXT PRIMARY KEY REFERENCES publication_intents(generation), reason TEXT NOT NULL);
                 CREATE TABLE removal_obligations (generation TEXT PRIMARY KEY REFERENCES generations(generation),
                     state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
@@ -107,7 +108,7 @@ class Authority:
                     owner TEXT NOT NULL, PRIMARY KEY(route,memo_key,owner));
                 CREATE UNIQUE INDEX pending_key ON publication_intents(route,channel,key)
                     WHERE state IN ('pending','cancelled','failed');
-                PRAGMA user_version=2;
+                PRAGMA user_version=3;
                 COMMIT;
                 """)
         except BaseException:
@@ -145,8 +146,24 @@ class Authority:
         if type(complete) is not bool:
             raise ValueError('explicit inventory status required')
         with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            self._require_mutable_quorum(c, route)
             if c.execute('UPDATE routes SET inventory_complete=? WHERE id=?', (int(complete), route)).rowcount != 1:
                 raise ValueError('unknown route')
+            c.execute('COMMIT')
+
+    @staticmethod
+    def _require_mutable_quorum(c, route):
+        """Same transaction as reserve/mutation: no check-then-write race.
+
+        A possibly destructive upload keeps its quorum frozen across process
+        death and ambiguous failure. A proved never-admitted abort releases it.
+        Fresh-key intents do not freeze unrelated enrollment work.
+        """
+        if c.execute("""SELECT 1 FROM publication_intents i WHERE i.route=? AND i.reuse=1
+            AND (i.state IN ('pending','cancelled','failed') OR (i.state='active' AND i.announced=0)
+                 OR EXISTS (SELECT 1 FROM unresolved u WHERE u.generation=i.generation)) LIMIT 1""", (route,)).fetchone():
+            raise ValueError('quorum frozen by unresolved reuse reservation')
 
     def inventory_status(self, route):
         with self._connect() as c:
@@ -160,6 +177,7 @@ class Authority:
         _identity(route); _identity(enrollment); _identity(device); _identity(credential)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            self._require_mutable_quorum(c, route)
             c.execute("INSERT INTO enrollments(route,enrollment,device,credential) VALUES (?,?,?,?)", (route, enrollment, device, credential))
             c.execute('UPDATE routes SET inventory_complete=0 WHERE id=?', (route,))
             c.execute('COMMIT')
@@ -169,6 +187,7 @@ class Authority:
             _identity(value)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            self._require_mutable_quorum(c, route)
             if c.execute('SELECT 1 FROM enrollments WHERE credential=?', (credential,)).fetchone():
                 raise ValueError('new credential binding required')
             if c.execute('UPDATE enrollments SET current=0 WHERE route=? AND enrollment=? AND device=? AND current=1',
@@ -205,14 +224,32 @@ class Authority:
                 raise ValueError('unresolved generation blocks reuse')
             old = c.execute('SELECT w.request FROM generations g LEFT JOIN withdrawals w ON w.generation=g.generation WHERE g.route=? AND g.key=?', (route, key)).fetchall()
             if old:
-                enrollments = c.execute('SELECT enrollment FROM enrollments WHERE route=? AND current=1', (route,)).fetchall()
-                if not route_row[2] or not enrollments or any(not request or not c.execute(
+                # Replacement/revocation never proves an old installation quiet.
+                # Conservatively require every historical epoch. Missing proof
+                # from a revoked epoch cannot be minted with its old credential.
+                enrollments = c.execute('SELECT enrollment FROM enrollments WHERE route=?', (route,)).fetchall()
+                current = c.execute('SELECT 1 FROM enrollments WHERE route=? AND current=1 LIMIT 1', (route,)).fetchone()
+                if not route_row[2] or not enrollments or not current or any(not request or not c.execute(
                         'SELECT 1 FROM receipts WHERE route=? AND enrollment=? AND request=?', (route, e[0], request)).fetchone()
                         for (request,) in old for e in enrollments):
                     raise ValueError('same-key withdrawal quorum unresolved')
-            c.execute('INSERT INTO publication_intents(generation,route,channel,key,sha,size,state,memo_key,owner) VALUES (?,?,?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending', memo_key, owner_json))
+            c.execute('INSERT INTO publication_intents(generation,route,channel,key,sha,size,state,memo_key,owner,reuse) VALUES (?,?,?,?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending', memo_key, owner_json, int(bool(old))))
             c.execute('COMMIT')
         return generation
+
+    def admit_transport(self, generation):
+        """Durable possible-PUT boundary. Must succeed BEFORE entering transport.
+
+        Cancel and this transition are serialized by SQLite. Once committed,
+        neither an exception nor a restart may assert that no bytes landed.
+        """
+        _identity(generation)
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if c.execute("""UPDATE publication_intents SET transport_started=1
+                    WHERE generation=? AND state='pending' AND transport_started=0""", (generation,)).rowcount != 1:
+                raise ValueError('transport admission refused')
+            c.execute('COMMIT')
 
     def finish_publication(self, generation, size, published_at):
         """Finalize only the exact reserved generation using the transport's LIST result."""
@@ -222,8 +259,8 @@ class Authority:
         dt.datetime.strptime(published_at, '%Y-%m-%dT%H:%M:%S.%fZ')
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            row = c.execute('SELECT route,channel,key,sha,size,state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
-            if not row or row[5] != 'pending' or type(size) is not int or size != row[4]:
+            row = c.execute('SELECT route,channel,key,sha,size,state,transport_started FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            if not row or row[5] != 'pending' or not row[6] or type(size) is not int or size != row[4]:
                 raise ValueError('unresolved intent or LIST mismatch')
             c.execute('INSERT INTO generations VALUES (?,?,?,?,?,?,?,1)', (generation, *row[:4], size, published_at))
             c.execute("UPDATE publication_intents SET state='active' WHERE generation=?", (generation,))
@@ -239,7 +276,8 @@ class Authority:
                 self._retire(c, generation, row[0])
                 c.execute("INSERT OR IGNORE INTO unresolved VALUES (?, 'active publication not announced')", (generation,))
             elif row and row[1] == 'pending':
-                c.execute("UPDATE publication_intents SET state='failed' WHERE generation=?", (generation,))
+                c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
+                    THEN 'failed' ELSE 'aborted' END WHERE generation=?""", (generation,))
             c.execute('COMMIT')
 
     @staticmethod
@@ -261,6 +299,8 @@ class Authority:
         _identity(route)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            c.execute("""UPDATE publication_intents SET state='aborted'
+                WHERE route=? AND state='pending' AND transport_started=0""", (route,))
             rows = c.execute("SELECT generation FROM publication_intents WHERE route=? AND state='active' AND announced=0", (route,)).fetchall()
             for (generation,) in rows:
                 self._retire(c, generation, route)
@@ -283,7 +323,8 @@ class Authority:
     def cancel_publication(self, generation):
         _identity(generation)
         with self._connect() as c:
-            c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=? AND state='pending'", (generation,))
+            c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
+                THEN 'cancelled' ELSE 'aborted' END WHERE generation=? AND state='pending'""", (generation,))
 
     def cancel_owner(self, route, memo_key, owner):
         """Fence one captured owner and atomically cancel/withdraw its exact generations."""
@@ -298,7 +339,8 @@ class Authority:
                              (route, memo_key, owner_json)).fetchall()
             for generation, state in rows:
                 if state == 'pending':
-                    c.execute("UPDATE publication_intents SET state='cancelled' WHERE generation=?", (generation,))
+                    c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
+                        THEN 'cancelled' ELSE 'aborted' END WHERE generation=?""", (generation,))
                 elif state == 'active':
                     announced = c.execute('SELECT announced FROM publication_intents WHERE generation=?', (generation,)).fetchone()[0]
                     self._retire(c, generation, route)
@@ -326,13 +368,14 @@ class Authority:
             c.execute('BEGIN')
             if not c.execute('SELECT 1 FROM routes WHERE id=?', (route,)).fetchone():
                 raise ValueError('unknown route')
-            rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request,i.announced
+            rows = c.execute('''SELECT i.generation,i.memo_key,i.owner,i.channel,i.key,i.state,w.request,i.announced,i.transport_started,i.reuse
                 FROM publication_intents i LEFT JOIN withdrawals w ON w.generation=i.generation
                 WHERE i.route=? ORDER BY i.rowid''', (route,)).fetchall()
             c.execute('COMMIT')
         return [dict(generation=g, memo_key=m, owner=json.loads(o) if o is not None else None,
-                     channel=ch, key=k, state=s, request=request, announced=bool(announced))
-                for g, m, o, ch, k, s, request, announced in rows]
+                     channel=ch, key=k, state=s, request=request, announced=bool(announced),
+                     transport_started=bool(started), reuse=bool(reuse))
+                for g, m, o, ch, k, s, request, announced, started, reuse in rows]
 
     def publish(self, route, channel, key, sha256, size, published_at):
         raise RuntimeError('direct publication is disabled; use Coordinator')
@@ -379,19 +422,25 @@ class Authority:
             raise ValueError('bounded error and retry time required')
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            row = c.execute('SELECT key,rowid FROM generations WHERE route=? AND generation=? AND active=0', (route, generation)).fetchone()
-            if not row or c.execute('SELECT 1 FROM generations WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
+            row = c.execute('''SELECT g.key,i.rowid FROM generations g JOIN publication_intents i
+                ON i.generation=g.generation WHERE g.route=? AND g.generation=? AND g.active=0''', (route, generation)).fetchone()
+            if not row or c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
                 raise ValueError('stale removal generation')
             if c.execute("UPDATE removal_obligations SET state='failed',attempts=attempts+1,retry_at=?,error=? WHERE generation=?", (retry_at, error, generation)).rowcount != 1:
                 raise ValueError('unknown obligation')
             c.execute('COMMIT')
 
-    def snapshot(self, route, enrollment, device):
+    def snapshot(self, route, enrollment, device, *, installation=None):
         _identity(route); _identity(enrollment); _identity(device)
+        if installation is not None:
+            _identity(installation)
         with self._connect() as c:
             c.execute("BEGIN")
             if not c.execute("SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND credential=? AND current=1", (route, enrollment, device)).fetchone():
                 raise ValueError("unknown enrollment")
+            if installation is not None and not c.execute(
+                    'SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?', (route, enrollment, installation)).fetchone():
+                raise ValueError('installation binding conflict')
             if c.execute("SELECT 1 FROM publication_intents WHERE route=? AND (state IN ('pending','failed','cancelled') OR (state='active' AND announced=0)) LIMIT 1", (route,)).fetchone() or c.execute('SELECT 1 FROM unresolved u JOIN publication_intents i ON i.generation=u.generation WHERE i.route=? LIMIT 1', (route,)).fetchone():
                 raise UnresolvedPublication('possible external bytes require reconciliation')
             kind = c.execute("SELECT kind FROM routes WHERE id=?", (route,)).fetchone()[0]
@@ -409,13 +458,15 @@ class Authority:
             raise ValueError("snapshot exceeds consumer limits")
         return raw
 
-    def receipt(self, device, receipt):
+    def receipt(self, device, receipt, *, installation=None):
         fields = {"version", "route_id", "enrollment_id", "request_id", "channel", "key", "generation", "result"}
         if not isinstance(receipt, dict) or set(receipt) != fields or receipt["version"] != VERSION or receipt["result"] != "withdrawn":
             raise ValueError("invalid receipt")
         for name in ("route_id", "enrollment_id", "request_id", "generation"):
             _identity(receipt[name])
         _identity(device); _object(receipt["channel"], receipt["key"])
+        if installation is not None:
+            _identity(installation)
         with self._connect() as c:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("""SELECT 1 FROM withdrawals w JOIN generations g ON w.generation=g.generation
@@ -424,6 +475,10 @@ class Authority:
                 (device, receipt["enrollment_id"], receipt["route_id"], receipt["request_id"], receipt["channel"], receipt["key"], receipt["generation"])).fetchone()
             if not row:
                 raise ValueError("receipt scope or binding conflict")
+            if installation is not None and not c.execute(
+                    'SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?',
+                    (receipt['route_id'], receipt['enrollment_id'], installation)).fetchone():
+                raise ValueError('installation binding conflict')
             c.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", (receipt["route_id"], receipt["enrollment_id"], receipt["request_id"]))
             c.execute("COMMIT")
         return dict(receipt)

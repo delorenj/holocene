@@ -5,10 +5,47 @@ credential store. TLS and routing remain deployment responsibilities.
 """
 import fcntl
 import json
+from dataclasses import dataclass
 from pathlib import Path
-from device_registry import authorize, read_reference
+import uuid
+from device_registry import authorize, read_reference, read_registry, REF
 
 MAX_BODY = 16384
+
+
+def credential_identity(reference):
+    """Immutable reference identity, NOT a hash of resolved credential bytes."""
+    if not isinstance(reference, str) or not REF.fullmatch(reference):
+        raise ValueError('credential reference required')
+    return uuid.uuid5(uuid.NAMESPACE_URL, 'holocene:withdrawal:credential:' + reference).hex
+
+
+@dataclass(frozen=True)
+class Principal:
+    installation: str
+    credential: str
+
+
+class RegistryAuthorizer:
+    """Explicit epoch binding to an existing immutable registry entry.
+
+    Adapter holds the registry's shared revocation lock through use/receipt commit.
+    A replacement uses a fresh registry entry/reference, while installation may
+    remain stable. This class never registers, rotates or changes any credential.
+    """
+    def __init__(self, registry_device, reference, *, installation=None):
+        self.registry_device = registry_device
+        self.installation = registry_device if installation is None else installation
+        self.reference = reference
+        self.credential = credential_identity(reference)
+
+    def __call__(self, path, bearer, reader):
+        if authorize(path, bearer, reader) != self.registry_device:
+            return None
+        item = read_registry(path)['devices'].get(self.registry_device)
+        if not item or item['status'] != 'enrolled' or item['credential_ref'] != self.reference:
+            return None
+        return Principal(self.installation, self.credential)
 
 
 def _no_duplicates(pairs):
@@ -21,7 +58,7 @@ def _no_duplicates(pairs):
 
 
 class Adapter:
-    def __init__(self, authority, registry_path, route, enrollment, reader=read_reference, authorizer=authorize):
+    def __init__(self, authority, registry_path, route, enrollment, reader=read_reference, *, authorizer):
         self.authority, self.registry_path = authority, registry_path
         self.route, self.enrollment, self.reader, self.authorizer = route, enrollment, reader, authorizer
 
@@ -40,13 +77,16 @@ class Adapter:
         if not isinstance(header, str) or len(header) > 4096 or not header.startswith('Bearer '):
             return 401, b''
         try:
-            device = self.authorizer(self.registry_path, header[7:], self.reader)
-            if not device:
+            principal = self.authorizer(self.registry_path, header[7:], self.reader)
+            if principal is None:
                 return 401, b''
+            if not isinstance(principal, Principal):
+                raise ValueError('epoch-aware Principal required')
             if method == 'GET':
                 if body:
                     return 400, b''
-                return 200, self.authority.snapshot(self.route, self.enrollment, device)
+                return 200, self.authority.snapshot(self.route, self.enrollment, principal.credential,
+                                                    installation=principal.installation)
             if method != 'POST':
                 return 405, b''
             if not isinstance(body, bytes) or not 0 < len(body) <= MAX_BODY:
@@ -55,7 +95,7 @@ class Adapter:
                                  parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid constant')))
             if not isinstance(receipt, dict) or receipt.get('route_id') != self.route or receipt.get('enrollment_id') != self.enrollment:
                 return 409, b''
-            echo = self.authority.receipt(device, receipt)
+            echo = self.authority.receipt(principal.credential, receipt, installation=principal.installation)
             return 200, json.dumps(echo, separators=(',', ':'), ensure_ascii=True).encode()
         except (ValueError, UnicodeError, json.JSONDecodeError):
             return 409, b''

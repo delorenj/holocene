@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from withdrawal_authority import Authority, VERSION
-from withdrawal_adapter import Adapter
+from withdrawal_adapter import Adapter, Principal
 
 
 class LedgerTests(unittest.TestCase):
@@ -24,6 +24,7 @@ class LedgerTests(unittest.TestCase):
 
     def publish(self):
         generation = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', self.digest, 15)
+        self.a.admit_transport(generation)
         self.a.finish_publication(generation, 15, '2026-12-17T00:00:00.123Z')
         self.a.mark_announced(generation)
         return generation
@@ -102,7 +103,7 @@ class LedgerTests(unittest.TestCase):
 
     def test_adapter_authentication_and_exact_echo(self):
         def auth(_registry, bearer, _reader):
-            return 'phone1' if bearer == 'synthetic-token' else None
+            return Principal('phone1', 'phone1') if bearer == 'synthetic-token' else None
         adapter = Adapter(self.a, Path(self.tmp.name) / 'synthetic-registry', 'route1', 'epoch1', authorizer=auth)
         self.assertEqual(adapter.handle('GET', 'Bearer incorrect')[0], 401)
         generation = self.publish()

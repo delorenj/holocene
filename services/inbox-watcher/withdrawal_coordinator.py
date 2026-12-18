@@ -20,7 +20,7 @@ class Coordinator:
             raise ValueError('lock directory missing')
 
     def publish(self, route, channel, key, raw, *, memo_key=None, owner=None, reserved=None, finalize=None,
-                announcing=None):
+                announcing=None, published=None, retiring=None):
         if not isinstance(raw, bytes):
             raise ValueError('bytes required')
         namespace = self.transport.canonical_namespace(route)
@@ -34,6 +34,7 @@ class Coordinator:
             try:
                 if reserved is not None:
                     reserved(generation)
+                self.authority.admit_transport(generation)
                 self.transport.put(route, key, raw)
                 entries = self.transport.list(route, key)
                 matches = [entry for entry in entries if entry.get('key') == key]
@@ -54,7 +55,11 @@ class Coordinator:
                 if announcing is not None:
                     announcing(generation)
                 self.authority.mark_announced(generation)
+                if published is not None:
+                    published(generation)
                 return generation
             except BaseException:
+                if retiring is not None:
+                    retiring(generation)
                 self.authority.fail_publication(generation)
                 raise

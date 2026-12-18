@@ -774,6 +774,39 @@ class FactQueue:
         return True
 
 
+class PublicationGate:
+    """Process-local advertisement admission, never persisted as receipt proof.
+
+    Closing admission is nonblocking under mu. Draining an already admitted
+    transport waits outside mu, BEFORE durable retirement. A nonce never reopens.
+    """
+    def __init__(self):
+        self.io = threading.RLock()
+        self._mu = threading.Lock()
+        self._active = False
+        self._closed = False
+
+    def admit(self):
+        with self._mu:
+            if self._closed:
+                raise ValueError('advertisement generation retired')
+            self._active = True
+
+    def active(self):
+        with self._mu:
+            return self._active and not self._closed
+
+    def close(self):
+        with self._mu:
+            self._closed = True
+            self._active = False
+
+    def retire(self):
+        self.close()
+        with self.io:
+            pass  # join in-flight advertisement without holding Watcher.mu
+
+
 class StatusWriter:
     """status/<yyyy>/<mm>/<dd>/<memo_id>.json for every memo, newest document wins.
 
@@ -790,16 +823,21 @@ class StatusWriter:
         self._versions: dict[str, int] = {}
         self._confirmed: dict[str, int] = {}
         self._forbidden: dict[str, set[str]] = {}
+        self._publications = {}
         self._last_err: str | None = None
         self.written = 0
 
-    def put(self, key: str, doc: dict) -> int:
+    def put(self, key: str, doc: dict, *, publications=None) -> int:
         with self._cv:
             version = self._versions.get(key, 0) + 1
             self._versions[key] = version
             body = json.dumps(self._scrub(doc, self._forbidden.get(key, set())),
                               separators=(",", ":"), default=str).encode()
+            prior = self._pending.get(key)
+            if prior:
+                self._publications.pop((key, prior[0]), None)
             self._pending[key] = (version, body)
+            self._publications[key, version] = dict(publications or {})
             self._cv.notify()
             return version
 
@@ -810,6 +848,23 @@ class StatusWriter:
         if isinstance(value, list):
             return [StatusWriter._scrub(v, forbidden) for v in value]
         return None if isinstance(value, str) and value in forbidden else value
+
+    @staticmethod
+    def _scrub_publications(doc, bindings):
+        # Field-scoped identities distinguish the same full key in two physical
+        # buckets. String bindings remain available for legacy direct callers.
+        blocked = {key for key, gate in bindings.items() if isinstance(key, str) and not gate.active()}
+        doc = StatusWriter._scrub(doc, blocked)
+        for binding, gate in bindings.items():
+            if isinstance(binding, str) or gate.active():
+                continue
+            path, expected = binding
+            parent = doc
+            for field in path[:-1]:
+                parent = parent.get(field) if isinstance(parent, dict) else None
+            if isinstance(parent, dict) and parent.get(path[-1]) == expected:
+                parent[path[-1]] = None
+        return doc
 
     def forbid(self, key: str, objects) -> None:
         """Fence only currently pending keys; a resolved generation must not poison later reuse."""
@@ -841,12 +896,24 @@ class StatusWriter:
 
     def _write(self, key: str, version: int, body: bytes) -> bool:
         try:
-            ok, err = self._upload(key, body)
+            with self._cv:
+                bindings = self._publications.get((key, version), {})
+            # Lock order is stable; retirement closes first, then joins outside
+            # watcher mu. Stale queued documents are scrubbed at actual send,
+            # not merely when a Python cursor happens to be cleared.
+            with contextlib.ExitStack() as stack:
+                for gate in sorted(set(bindings.values()), key=id):
+                    stack.enter_context(gate.io)
+                if bindings:
+                    body = json.dumps(self._scrub_publications(json.loads(body), bindings),
+                                      separators=(",", ":"), default=str).encode()
+                ok, err = self._upload(key, body)
         except Exception as exc:  # a transport exception retains exactly the same work as a failed response
             ok, err = False, f"{type(exc).__name__}: {exc}"[:200]
         if ok:
             with self._cv:
                 self._confirmed[key] = version
+                self._publications.pop((key, version), None)
             self.written += 1
             self._last_err = None
             return True
@@ -855,6 +922,8 @@ class StatusWriter:
         self._last_err = err
         with self._cv:
             self._pending.setdefault(key, (version, body))
+            if self._pending[key][0] != version:
+                self._publications.pop((key, version), None)
         return False
 
     def _once(self, wait=None) -> bool | None:
@@ -1008,6 +1077,7 @@ class Watcher:
         # bb-emit) run on worker threads and take it only to read inputs and to apply results, so a
         # 45 s (or 20 min) transcription no longer stops discovery, polling and the heartbeat.
         self.mu = threading.RLock()
+        self._publication_gates = {}
         self.running: set[str] = set()
         # Pending intents are durable; neither status writes nor absent objects are consumer receipts.
         self._withdrawn_audio: dict[str, set[str]] = {}
@@ -1060,6 +1130,9 @@ class Watcher:
                 record = (memo or {}).get('authority_publications', {}).get(row['generation'])
                 if not self._authority_cursor_matches(memo, record, row):
                     coordinator.authority.withdraw(row['route'], row['channel'], row['key'], row['generation'])
+                else:
+                    record['visible'] = True
+                    self._publication_gate(row['generation']).admit()
         self._load_withdrawn_audio()
         self._recover_authority()
         if coordinator is not None:
@@ -1135,6 +1208,13 @@ class Watcher:
         with self.mu:
             due = list(self.s.data.get('authority_cancellations', []))
         for task in due:
+            with self.mu:
+                memo = self.s.memos.get(task['memo_key'])
+                generations = [gen for gen, record in (memo or {}).get('authority_publications', {}).items()
+                               if record['route'] == task['route']
+                               and self._owner_binding(record['owner']) == task['owner']]
+            for gen in generations:
+                self._publication_gate(gen).retire()
             coordinator.authority.cancel_owner(task['route'], task['memo_key'], task['owner'])
             with self.mu:
                 memo = self.s.memos.get(task['memo_key'])
@@ -1143,6 +1223,7 @@ class Watcher:
                         if record['route'] == task['route'] and self._owner_binding(record['owner']) == task['owner']:
                             self._clear_authority_cursor(memo, gen, record)
                             record['state'] = 'retired'
+                    self.status(memo)
                 queue = self.s.data.get('authority_cancellations', [])
                 if task in queue:
                     queue.remove(task)
@@ -1321,6 +1402,24 @@ class Watcher:
             # Retained key-only obligations have no generation identity. A permanent
             # key scrub would also suppress a legitimate later publication.
             # Status is not revocation proof; stale publication remains unresolved.
+            if getattr(self, 'withdrawal_coordinator', None) is not None:
+                bindings = {}
+                cursors = m.get('authority_cursors', {})
+                for gen, record in m.get('authority_publications', {}).items():
+                    current = cursors.get(self._cursor_id(record))
+                    if current is None or current == gen:
+                        kind = record.get('cursor', {}).get('kind')
+                        paths = {'reply': [('reply_key',), ('conv', 'reply_key'), ('followup', 'reply_key')],
+                                 'narr_key': [('spoken_key',), ('narration', 'key')],
+                                 'earshot_key': [('earshot_key',)],
+                                 'earshot_text_key': [('earshot_text_key',)]}.get(kind, [])
+                        for path in paths:
+                            bindings[(path, record['key'])] = self._publication_gate(gen)
+                # A staged cursor can be read by tick/status while mark waits.
+                # Never put that key in the queued bytes, even before send guard.
+                doc = StatusWriter._scrub_publications(doc, bindings)
+                return {destination: self.status_writer.put(destination, doc, publications=bindings)
+                        for destination in destinations}
             return {destination: self.status_writer.put(destination, doc) for destination in destinations}
         except Exception as e:  # noqa: BLE001 - the car's view never stops the pipeline
             log("status_failed", "warn", memo_id=m["memo_id"], key=m["key"], error=f"{type(e).__name__}: {e}"[:200])
@@ -3730,6 +3829,7 @@ class Watcher:
         def announce(generation):
             # The phone grace window starts when bytes/LIST are verified, not
             # when a potentially slow coordinator upload began.
+            effects = []
             nonlocal t_up, journey
             t_up = time.time()
             journey = t_up - m.get("received_ts", m.get("detected_ts", t_up))
@@ -3758,15 +3858,16 @@ class Watcher:
                 # of a finished memo under the same key is not.
                 m["voiced_one"] = rkey
                 done_ts = m.get("agent_done_ts")
-                self.fact_fast("voiced", m, {
+                effects.append(lambda: self.fact_fast("voiced", m, {
                     "reply_s3_key": rkey, "chunk_s3_key": rkey, "chunk": 1, "chunks": 1, "spoken_text": spoken,
                     "spoken_chars": len(spoken), "command_id": m.get("command_id"), "tts_seconds": round(tts_s, 2),
                     "tts_engine": engine, **self._voice_fields(m), "audio_bytes": stat["size"],
                     "since_reply_seconds": round(t_up - t_speak, 2),
                     "since_agent_done_seconds": round(t_up - done_ts, 2) if done_ts else None, "late": late,
-                    "followup": (live_followup(m) or {}).get("n")})
+                    "followup": (live_followup(m) or {}).get("n")}))
             pending.clear()
-            self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1))
+            effects.append(lambda: self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1)))
+            return effects
 
 
         tmp = Path(tempfile.mkdtemp(prefix="memo-tts-"))
@@ -3817,7 +3918,8 @@ class Watcher:
         if coordinator is None:
             with self.mu:
                 if self._require_reply_current(m, owner):
-                    announce(None)
+                    for effect in announce(None) or []:
+                        effect()
 
     def step_mirror(self, m: dict) -> None:
         with self.mu:
@@ -4685,8 +4787,9 @@ class Watcher:
         with self.mu:
             agent, mid = owner['tile_agent'], memo['memo_id']
         def valid():
-            return (self._retry_for(memo, rkey) is retry and retry.get('state') == 'pending'
-                    and retry.get('voice_owner') == owner) if retry is not None else self._reply_current(memo, owner)
+            current = ((self._retry_for(memo, rkey) is retry and retry.get('state') == 'pending'
+                        and retry.get('voice_owner') == owner) if retry is not None else self._reply_current(memo, owner))
+            return current and not on_call(cached=True)
         def publish(kind, key, raw):
             if on_call():
                 raise OperatorOnCall(kind)
@@ -4698,7 +4801,8 @@ class Watcher:
                 else:
                     memo[kind] = key
             self._coordinated_reply_upload(memo, key, raw, owner, bucket=EARSHOT_BUCKET,
-                cursor={'kind': kind, 'rkey': rkey}, announce=announce, valid=valid)
+                cursor={'kind': kind, 'rkey': rkey}, announce=announce, valid=valid,
+                refresh=lambda: self._refresh_publication_call())
         if text:
             publish('earshot_text_key', earshot_key_for(stamp, agent, mid, ext='txt'),
                     cap_earshot_text(text)[0].encode('utf-8'))
@@ -4734,12 +4838,19 @@ class Watcher:
     def _cursor_id(record):
         return json.dumps([record['route'], record['key']], separators=(',', ':'))
 
+    def _publication_gate(self, generation):
+        # Calls are under mu or an entrypoint's serialized recovery boundary.
+        if not hasattr(self, '_publication_gates'):
+            self._publication_gates = {}
+        return self._publication_gates.setdefault(generation, PublicationGate())
+
     def _clear_authority_cursor(self, memo, generation, record):
         """Under mu; a bare key or an old owner cannot clear a replacement."""
         cursors = memo.get('authority_cursors', {})
         identity = self._cursor_id(record)
         if cursors.get(identity) != generation:
             return
+        self._publication_gate(generation).close()
         cursors.pop(identity)
         key = record['key']
         cursor = record.get('cursor', {})
@@ -4767,7 +4878,13 @@ class Watcher:
             return False
         return bool(valid()) if valid is not None else self._reply_current(m, owner)
 
-    def _coordinated_reply_upload(self, m, key, raw, owner, *, bucket=None, cursor=None, announce=None, valid=None):
+    @staticmethod
+    def _refresh_publication_call(*, car=False):
+        if on_call(car=car, force=True):
+            raise OperatorOnCall('post-upload admission')
+
+    def _coordinated_reply_upload(self, m, key, raw, owner, *, bucket=None, cursor=None, announce=None, valid=None,
+                                  refresh=None):
         """One protocol for every publisher: intent -> bytes/LIST/hash -> unannounced
         -> exact watcher cursor save -> mark_announced. All SQLite/transport work
         is outside mu, including cancellation and error paths. Coordinator holds
@@ -4778,6 +4895,7 @@ class Watcher:
         channel = key.split('/', 1)[0]
         captured = dict(owner)
         reserved_generation = None
+        effects = []
         # An already announced exact owner/object is resumable; an ambiguous
         # landing is NOT. Never adopt an mc exists/stat result by bare key.
         rows = coordinator.authority.publications(route)
@@ -4798,11 +4916,15 @@ class Watcher:
                     raise ValueError('owner changed before publication')
                 m.setdefault('authority_publications', {})[gen] = {
                     'route': route, 'channel': channel, 'key': key, 'owner': captured,
-                    'cursor': dict(cursor or {}), 'sha256': hashlib.sha256(raw).hexdigest(), 'state': 'pending'}
+                    'cursor': dict(cursor or {}), 'sha256': hashlib.sha256(raw).hexdigest(), 'state': 'pending',
+                    'visible': False}
+                self._publication_gate(gen)
                 for attempt in getattr(self._authority_local, 'attempts', []):
                     attempt.append(gen)
                 self.s.save()  # never bypass the write-ahead watcher inventory
         def finalize(gen, size, stamp):
+            if refresh is not None:
+                refresh()  # fresh post-I/O policy, NEVER under watcher mu
             with self.mu:
                 if not self._publication_current(m, captured, valid):
                     raise ValueError('owner changed during publication')
@@ -4811,7 +4933,7 @@ class Watcher:
                 if not self._publication_current(m, captured, valid):
                     raise ValueError('owner changed after publication')
                 if announce is not None:
-                    announce(gen)
+                    effects.extend(announce(gen) or [])
                 m['authority_publications'][gen]['state'] = 'active'
                 m.setdefault('authority_cursors', {})[self._cursor_id(m['authority_publications'][gen])] = gen
                 self.s.save()  # the actual cursor, not just an informational row
@@ -4821,9 +4943,23 @@ class Watcher:
             with self.mu:
                 if not self._publication_current(m, captured, valid):
                     raise ValueError('owner changed before announcement')
+        def published(gen):
+            if refresh is not None:
+                refresh()
+            with self.mu:
+                if not self._publication_current(m, captured, valid):
+                    raise ValueError('owner changed before external advertisement')
+                m['authority_publications'][gen]['visible'] = True
+                self.s.save()  # no irreversible effect until both saves + mark succeeded
+                self._publication_gate(gen).admit()
+                for effect in effects:
+                    effect()
+                self.status(m)
+                self.s.save()
         try:
             return coordinator.publish(route, channel, key, raw, memo_key=m['key'],
-                                       owner=captured, reserved=reserved, finalize=finalize, announcing=announcing)
+                                       owner=captured, reserved=reserved, finalize=finalize, announcing=announcing,
+                                       published=published, retiring=lambda gen: self._publication_gate(gen).retire())
         except BaseException:
             # Coordinator retires an active/unannounced row even if mark fails.
             # Clear the exact cursor too; don't leave status advertising it.
@@ -4832,6 +4968,7 @@ class Watcher:
                 if record:
                     self._clear_authority_cursor(m, reserved_generation, record)
                     record['state'] = 'retired'
+                self.status(m)
                 self.s.save()
             raise
         finally:
@@ -4871,6 +5008,7 @@ class Watcher:
         with self.mu:
             due = list(self.s.data.get('authority_retirements', []))
         for gen in due:
+            self._publication_gate(gen).retire()
             self.withdrawal_coordinator.authority.fail_publication(gen)
             with self.mu:
                 queue = self.s.data.get('authority_retirements', [])
@@ -4883,6 +5021,7 @@ class Watcher:
                     if record:
                         self._clear_authority_cursor(memo, gen, record)
                         record['state'] = 'retired'
+                        self.status(memo)
                 self.s.save()
         self._recover_authority()
 
@@ -4898,6 +5037,7 @@ class Watcher:
             self._journal_audio_upload([job["ckey"]], coordinated=coordinator is not None)
             size = job['audio'].stat().st_size
             def announce(generation):
+                effects = []
                 done = m.setdefault("voiced_keys", {})
                 first = str(job["i"]) not in done
                 done[str(job["i"])] = job["ckey"]
@@ -4913,16 +5053,17 @@ class Watcher:
                     chars=len(job["text"]))
                 if first:
                     done_ts = m.get("agent_done_ts")
-                    self.fact_fast("voiced", m, {
+                    effects.append(lambda: self.fact_fast("voiced", m, {
                         "reply_s3_key": job["rkey"], "chunk_s3_key": job["ckey"], "chunk": job["i"], "chunks": job["n"],
                         "spoken_text": job["text"], "spoken_chars": len(job["text"]), "command_id": m.get("command_id"),
                         "tts_seconds": round(job["tts_s"], 2), "tts_engine": job["engine"], **self._voice_fields(m),
                         "audio_bytes": size, "since_reply_seconds": since,
                         "since_agent_done_seconds": round(time.time() - done_ts, 2) if done_ts else None,
-                        "late": bool(m.get("late")), "followup": (live_followup(m) or {}).get("n")})
-                self.status(m)
+                        "late": bool(m.get("late")), "followup": (live_followup(m) or {}).get("n")}))
+                effects.append(lambda: self.status(m))
                 self.s.save()
                 pending.clear()
+                return effects
 
 
             generation = None
@@ -4940,7 +5081,8 @@ class Watcher:
             if coordinator is None:
                 with self.mu:
                     if self._require_reply_current(m, job['owner']):
-                        announce(None)
+                        for effect in announce(None) or []:
+                            effect()
 
     # ---- progress: what the agent says it is doing, while the driver waits --------------------------------------
     #
@@ -5115,6 +5257,7 @@ class Watcher:
     def _narrate_audio(self, job: dict, pending: list) -> None:
         key, mid = job["key"], job["mid"]
         def announce(generation):
+            effects = []
             m = self.s.memos.get(key)
             why = self._still_working(m, job)
             if why in ("cancelled", "command_changed") or m is None or not self._cue_current(m, choice):
@@ -5129,15 +5272,16 @@ class Watcher:
                 progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1),
                 voice=voice, voice_source=choice.get("source"), voice_fallback=choice.get("fallback"),
                 text=job["line"][:120])
-            self.fact("narrated", m, {
+            effects.append(lambda: self.fact("narrated", m, {
                 "command_id": job["cid"], "seq": job["seq"], "narration": job["n"], "progress_s3_key": pkey,
                 "spoken_text": job["spoken"], "elapsed_seconds": round(max(0.0, elapsed), 1),
                 "tts_seconds": round(tts_s, 2), "tts_engine": engine, "voice": voice, "audio_bytes": size,
                 # null for a progress line the agent wrote; "detached" for the one-off "still on it" notice
-                "kind": job.get("tag")})
-            self.status(m)
+                "kind": job.get("tag")}))
+            effects.append(lambda: self.status(m))
             self.s.save()
             pending.clear()
+            return effects
         tmp = Path(tempfile.mkdtemp(prefix="memo-progress-"))
         try:
             t0 = time.time()
@@ -5176,7 +5320,8 @@ class Watcher:
                 owner = self._cue_owner(memo, choice)
                 self._coordinated_reply_upload(memo, pkey, audio.read_bytes(), owner,
                     cursor={'kind': 'narr_key'}, announce=announce,
-                    valid=lambda: not self._still_working(memo, job) and self._cue_current(memo, choice) and not on_call(cached=True, car=True))
+                    valid=lambda: not self._still_working(memo, job) and self._cue_current(memo, choice) and not on_call(cached=True, car=True),
+                    refresh=lambda: self._refresh_publication_call(car=True))
             else:
                 r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
                 if r.returncode != 0:
@@ -5186,7 +5331,8 @@ class Watcher:
             shutil.rmtree(tmp, ignore_errors=True)
         if not coordinated:
             with self.mu:
-                announce(None)
+                for effect in announce(None) or []:
+                    effect()
 
 
 
@@ -5285,6 +5431,8 @@ class Watcher:
         try:
             with self._audio_attempt(m) as pending:
                 self._hold_audio(m, n, text, tag, still, since, cid, pending)
+        except OperatorOnCall:
+            log("hold_cue_dropped", memo_id=m["memo_id"], key=m["key"], reason="operator_on_call", stage="uploaded")
         finally:
             with self.mu:
                 self.narrating.discard(m["key"])
@@ -5294,8 +5442,9 @@ class Watcher:
         """Render/check/upload/check; slow uploads and stale-object removals never hold mu."""
         key, mid, agent = m["key"], m["memo_id"], m["agent"]
         def announce(generation):
+            effects = []
             why = still(m) or ("voice_round_changed" if not self._cue_current(m, choice) else None)
-            why = why or ("operator_on_call" if calling else None)
+            why = why or ("operator_on_call" if (on_call(cached=True, car=True) if coordinated else calling) else None)
             if why:
                 log("hold_cue_dropped", memo_id=mid, key=key, agent=agent, reason=why, stage="uploaded", progress_key=pkey)
                 return
@@ -5307,13 +5456,14 @@ class Watcher:
             log("hold_cue", memo_id=mid, key=key, agent=agent, stage="converse" if cid is None else "agent", n=n, tag=tag,
                 progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1), voice=voice,
                 voice_source=choice.get("source"), voice_fallback=choice.get("fallback"), text=text)
-            self.fact_fast("narrated", m, {
+            effects.append(lambda: self.fact_fast("narrated", m, {
                 "command_id": cid, "seq": n, "narration": n, "progress_s3_key": pkey, "spoken_text": text,
                 "elapsed_seconds": round(max(0.0, elapsed), 1), "tts_seconds": round(tts_s, 2), "tts_engine": engine,
-                "voice": voice, "audio_bytes": size, "kind": tag})
-            self.status(m)
+                "voice": voice, "audio_bytes": size, "kind": tag}))
+            effects.append(lambda: self.status(m))
             self.s.save()
             pending.clear()
+            return effects
         tmp = Path(tempfile.mkdtemp(prefix="memo-hold-"))
         try:
             t0 = time.time()
@@ -5348,7 +5498,8 @@ class Watcher:
                 owner = self._cue_owner(m, choice)
                 self._coordinated_reply_upload(m, pkey, audio.read_bytes(), owner,
                     cursor={'kind': 'narr_key'}, announce=announce,
-                    valid=lambda: not still(m) and self._cue_current(m, choice) and not on_call(cached=True, car=True))
+                    valid=lambda: not still(m) and self._cue_current(m, choice) and not on_call(cached=True, car=True),
+                    refresh=lambda: self._refresh_publication_call(car=True))
             else:
                 r = mc_.mc("cp", "--quiet", "--attr", "Content-Type=audio/ogg", str(audio), mc_.s3_url(pkey), timeout=30)
                 if r.returncode != 0:
@@ -5359,7 +5510,8 @@ class Watcher:
         calling = on_call(car=True)
         if not coordinated:
             with self.mu:
-                announce(None)
+                for effect in announce(None) or []:
+                    effect()
 
 
     def maybe_keepalive(self, m: dict) -> bool:
@@ -5504,7 +5656,7 @@ def fetch_operator() -> dict:
     return ans
 
 
-def call_state(cached: bool = False) -> dict:
+def call_state(cached: bool = False, *, force: bool = False) -> dict:
     """The operator's call state ({on_call, call, since, ...}), fail-open: a proxy that cannot be asked answers
     {"on_call": False}. One GET per CALL_CACHE_S (a failure is cached too, so a dead proxy costs one refused connect).
     cached=True never touches the network (a caller under the watcher's lock): the last answer while it is under
@@ -5516,7 +5668,7 @@ def call_state(cached: bool = False) -> dict:
         at, state = _CALL["at"], _CALL["state"]
     if cached:
         return state if at is not None and now - at <= CALL_CACHED_MAX_S else {"on_call": False}
-    if at is not None and now - at <= CALL_CACHE_S:
+    if not force and at is not None and now - at <= CALL_CACHE_S:
         return state
     try:
         ans = fetch_operator()
@@ -5535,11 +5687,11 @@ def call_state(cached: bool = False) -> dict:
     return state
 
 
-def on_call(cached: bool = False, car: bool = False) -> bool:
+def on_call(cached: bool = False, car: bool = False, *, force: bool = False) -> bool:
     """Call policy for this output: phone always holds; car-only audio may use the proxy's live-car exemption.
     Missing/malformed/expired presence never exempts a known call. No local device or UA inference.
     """
-    state = call_state(cached)
+    state = call_state(cached, force=force) if force else call_state(cached)
     exempt = False
     if car and state.get("in_car") is True:
         device, since, until = (state.get(k) for k in ("car_device", "car_since", "car_expires_at"))
