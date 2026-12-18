@@ -115,15 +115,15 @@ Reports are in the main checkout's `runtime/holoc-119-*.md`.
   all REPLY/PROGRESS audio. It fails closed, and needs bounded compaction or an owner-approved migration before
   provisioning. Low F2-F5.
 
-## Checks on merged candidate `d832b88` (recorded by the supervising parent; not rerun by the documentation worker)
+## Checks on merged candidate `d832b88`
 
-No report on disk records a run at `d832b88` itself. The `apps/auto`, `apps/reply-player` and `apps/agent-pad` trees equal
-the independently reviewed candidates, and the counts match those reviews.
+Run by the supervising parent on the exact integrated tree before this document commit:
 
 * `bash docs/audio-withdrawal/run-private-integration.sh`: exit 0, 10 tests OK.
 * Auto `./gradlew --offline --no-daemon :app:testDebugUnitTest`: BUILD SUCCESSFUL, 369 tests, 0 failures, 0 errors.
 * Reply Player, same command: 78 tests, 0 failures, 0 errors.
 * Agent Pad `node --test src/*.test.ts`: 206 pass, 0 fail. `tsc --noEmit -p tsconfig.json`: exit 0.
+* Full private watcher gate (`TMPDIR=<private scratch> /usr/bin/python3 -B services/inbox-watcher/run-private-gate.py`): exit 0; combined 836 discovered and run, 0 failures, 0 errors; one existing skip `test_inbox_watcher.Pipeline.test_17_pad_tiles_are_all_routable` (no live agent registry on this machine).
 
 ## Cross-consumer wire revision
 
