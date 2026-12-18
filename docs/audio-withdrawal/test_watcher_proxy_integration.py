@@ -140,11 +140,17 @@ class HttpComposition(unittest.TestCase):
             thread = threading.Thread(target=srv.serve_forever, daemon=True); thread.start()
             try:
                 journal = root / 'client.db'; Admission.initialize(journal, 'car', 'epoch')
+                from withdrawal_client import bind_journal
+                bind_journal(journal, 'car', 'epoch', ref)
                 env = dict(HOLOC_WITHDRAWAL_URL='http://127.0.0.1:%s/v1/withdrawal' % srv.server_port,
                            HOLOC_WITHDRAWAL_ROUTE='car', HOLOC_WITHDRAWAL_ENROLLMENT='epoch',
                            HOLOC_WITHDRAWAL_CREDENTIAL_REF=ref, HOLOC_WITHDRAWAL_JOURNAL=str(journal))
                 gate = proxy.install_configured_audio_admission(env, reader)
                 self.assertTrue(gate.permits([('replies/a.ogg', generation)]))
+                with self.assertRaises(ValueError):
+                    proxy.install_configured_audio_admission({**env, 'HOLOC_WITHDRAWAL_CREDENTIAL_REF': 'op://DeLoSecrets/other/credential'}, reader)
+                self.assertIsNone(proxy.AUDIO_ADMISSION)
+                gate = proxy.install_configured_audio_admission(env, reader)
                 device_registry.revoke_device(registry, 'proxy')
                 self.assertFalse(gate.permits([('replies/a.ogg', generation)]))
                 with self.assertRaises(ValueError): proxy.install_configured_audio_admission({'HOLOC_WITHDRAWAL_URL': env['HOLOC_WITHDRAWAL_URL']}, reader)

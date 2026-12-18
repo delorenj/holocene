@@ -4,8 +4,11 @@ No enrollment, credential material, journal initialization or service is created
 The caller supplies one existing scope-bound ledger and the registry's reference
 reader. Missing/bad configuration and failed reads cannot admit audio.
 """
+import contextlib
+import hashlib
 import ipaddress
 import re
+import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -69,6 +72,19 @@ class AuthorityHttpSource:
         return raw
 
 
+def bind_journal(path, route, enrollment, reference):
+    """Explicit private provisioning of reference identity; never called at startup."""
+    if not _REF.fullmatch(reference):
+        raise ValueError('credential reference required')
+    identity = hashlib.sha256(reference.encode('utf-8')).hexdigest()
+    with contextlib.closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=rw', uri=True)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute('SELECT route,enrollment FROM scope').fetchall() != [(route, enrollment)]:
+            raise ValueError('journal scope')
+        db.execute('CREATE TABLE credential_reference (identity TEXT NOT NULL)')
+        db.execute('INSERT INTO credential_reference VALUES (?)', (identity,))
+
+
 def configured_admission(env, reader):
     """Return None for absent config; incomplete config is an error, never fallback."""
     values = [env.get(k) for k in _KEYS]
@@ -82,4 +98,10 @@ def configured_admission(env, reader):
     path = Path(journal)
     if not path.is_absolute() or not path.is_file():
         raise ValueError('existing admission journal required')
-    return Admission(route, enrollment, AuthorityHttpSource(url, reference, reader), path)
+    source = AuthorityHttpSource(url, reference, reader)
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True)) as db:
+        if (db.execute('SELECT route,enrollment FROM scope').fetchall() != [(route, enrollment)] or
+                db.execute('SELECT identity FROM credential_reference').fetchall() !=
+                [(hashlib.sha256(reference.encode('utf-8')).hexdigest(),)]):
+            raise ValueError('journal scope/reference mismatch')
+    return Admission(route, enrollment, source, path)
