@@ -262,8 +262,9 @@ console.log(JSON.stringify(results));
         m['command_id'] = 'new-command'
         # The already queued document must also be scrubbed at actual send,
         # without depending on a later status() to replace it.
+        count = len(docs)
         self.w.status_writer.drain()
-        self.assertIsNone(docs[-1]['spoken_seq']); self.assertIsNone(docs[-1]['narration'])
+        self.assertEqual(len(docs), count)  # stale whole-command document suppressed
         self.w.status(m); self.w.status_writer.drain()
         self.assertIsNone(docs[-1]['spoken_seq']); self.assertIsNone(docs[-1]['narration'])
 
@@ -330,6 +331,162 @@ w.step_speak(m)
 if phase=='ack_save_failure': assert failed
 os._exit(0 if phase=='normal' else 37 if phase=='ack_save_failure' else 99)
 '''
+
+
+class ReplyStatusAdmission(unittest.TestCase):
+    setUp = fixture.ChunkIntegration.setUp
+    config = fixture.ChunkIntegration.config
+    fake_synth = fixture.ChunkIntegration.fake_synth
+    memo = fixture.ChunkIntegration.memo
+    make = fixture.ChunkIntegration.make
+    speak = fixture.ChunkIntegration.speak
+    enable_phone = fixture.ChunkIntegration.enable_phone
+
+    def taken(self, gate):
+        gate.io.acquire()
+        writer = self.w.status_writer
+        initial = writer.pending()
+        self.assertGreater(initial, 0)
+        thread = threading.Thread(target=writer._once)
+        thread.start()
+        deadline = time.monotonic() + 3
+        while writer.pending() == initial and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertEqual(writer.pending(), initial - 1)
+        self.assertTrue(thread.is_alive())
+        return thread
+
+    def test_taken_quick_reply_dropped_after_actual_followup_without_retiring_audio(self):
+        a, m, _, _, _ = self.make()
+        sent = []
+        self.w.status_writer = iw.StatusWriter(upload=lambda k, raw: (sent.append((k, json.loads(raw))) or (True, '')))
+        self.speak(m)
+        old_key, old_command = m['reply_key'], m['command_id']
+        row = a.publications('car')[0]; gate = self.w._publication_gate(row['generation'])
+        m['background_plan'] = 'continue work'
+        writer = self.taken(gate)
+        try:
+            with self.w.mu: self.w.start_followup(m)
+            self.assertNotEqual(m['command_id'], old_command)
+            self.assertTrue(a.is_active(row['generation']))
+        finally:
+            gate.io.release(); writer.join(5)
+        self.assertFalse(writer.is_alive())
+        self.w.status_writer.drain()
+        self.assertTrue(sent)
+        self.assertTrue(all(doc['command_id'] == m['command_id'] and doc['reply_key'] != old_key for _, doc in sent))
+        self.assertTrue(a.is_active(row['generation']))
+        self.assertIn(('car', old_key), self.w.withdrawal_coordinator.transport.objects)
+
+    def test_same_owner_control_and_stale_same_command_fields_at_actual_send(self):
+        a, m, _, _, _ = self.make()
+        sent = []
+        self.w.status_writer = iw.StatusWriter(upload=lambda k, raw: (sent.append(json.loads(raw)) or (True, '')))
+        self.speak(m)
+        key = m['reply_key']; row = a.publications('car')[0]; gate = self.w._publication_gate(row['generation'])
+        m['conv'] = {'reply_key': key, 'action': 'direct'}
+        m['followups'] = [{'reply_key': key, 'command_id': m['command_id'], 'state': 'spoken'}]
+        with self.w.mu: self.w.status(m)
+        self.w.status_writer.drain()
+        self.assertTrue(sent)
+        self.assertTrue(all(doc['reply_key'] == key and doc['conv']['reply_key'] == key
+                            and doc['followup']['reply_key'] == key for doc in sent))
+        sent.clear()
+        with self.w.mu: self.w.status(m)
+        thread = self.taken(gate)
+        try:
+            with self.w.mu: m['voice_lock']['lock_id'] = 'replacement-lock'
+        finally:
+            gate.io.release(); thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.w.status_writer.drain()
+        self.assertTrue(sent)
+        self.assertTrue(all(doc['reply_key'] is None and doc['conv']['reply_key'] is None
+                            and doc['followup']['reply_key'] is None for doc in sent))
+        self.assertTrue(a.is_active(row['generation']))
+
+    def test_followup_after_transport_admission_does_not_recall_inflight_status(self):
+        a, m, _, _, _ = self.make()
+        entered, release = threading.Event(), threading.Event()
+        sent = []
+        def upload(key, raw):
+            doc = json.loads(raw)
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(5): raise RuntimeError('test timeout')
+            sent.append(doc)
+            return True, ''
+        self.w.status_writer = iw.StatusWriter(upload=upload)
+        self.speak(m)
+        old_key, old_command = m['reply_key'], m['command_id']
+        writer = threading.Thread(target=self.w.status_writer._once); writer.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            m['background_plan'] = 'continue'
+            with self.w.mu: self.w.start_followup(m)
+            self.assertTrue(writer.is_alive())
+            self.assertTrue(a.is_active(a.publications('car')[0]['generation']))
+        finally:
+            release.set(); writer.join(5)
+        self.assertFalse(writer.is_alive())
+        self.w.status_writer.drain()
+        self.assertEqual((sent[0]['command_id'], sent[0]['reply_key']), (old_command, old_key))
+        self.assertTrue(all(doc['command_id'] == m['command_id'] for doc in sent[1:]))
+
+    def test_actual_phone_retry_still_publishes_old_owner_after_followup(self):
+        a, m, _, _, _ = self.make(); self.enable_phone(a)
+        self.speak(m)
+        old_key = m['reply_key']
+        with self.w.mu:
+            self.w.start_phone_retry(m, old_key, 1)
+            retry = m['phone_retry']
+            old_owner = copy.deepcopy(retry['voice_owner'])
+            m['background_plan'] = 'continue'
+            self.w.start_followup(m)
+        sent = []
+        self.w.status_writer = iw.StatusWriter(upload=lambda k, raw: (sent.append(json.loads(raw)) or (True, '')))
+        with patch.object(iw, 'EARSHOT_CHANNEL', 'desk'), patch.object(iw, 'on_call', return_value=False), \
+             patch.object(iw, 'claim_call', return_value={'ok': True}):
+            self.w.phone_retry_step(m)
+        self.w.status_writer.drain()
+        rows = a.publications('phone')
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['state'] == 'active' and row['owner'] == self.w._owner_binding(old_owner) for row in rows))
+        self.assertEqual(retry['state'], 'done')
+        self.assertTrue(retry.get('earshot_key'))
+        self.assertFalse(m.get('earshot_key'))
+        self.assertTrue(a.is_active(a.publications('car')[0]['generation']))
+        self.assertTrue(all(doc.get('reply_key') != old_key and not doc.get('earshot_key') for doc in sent))
+
+    def test_retained_phone_retry_owner_is_independent_of_followup_round(self):
+        a, m, _, _, _ = self.make(); self.enable_phone(a)
+        self.speak(m)
+        with self.w.mu:
+            self.w.start_phone_retry(m, m['reply_key'], 1)
+            retry = m['phone_retry']
+            m['background_plan'] = 'continue'
+            self.w.start_followup(m)
+        owner = copy.deepcopy(retry['voice_owner'])
+        self.assertNotEqual(m['command_id'], owner['identity'][0])
+        key = 'phone/independent.ogg'
+        def announce(_): retry['earshot_key'] = key
+        with patch.object(iw, 'on_call', return_value=False):
+            gen = self.w._coordinated_reply_upload(m, key, b'phone', owner, bucket=iw.EARSHOT_BUCKET,
+                cursor={'kind': 'earshot_key', 'rkey': retry['rkey']}, announce=announce,
+                valid=lambda: self.w._retry_for(m, retry['rkey']) is retry)
+        # A status field bearing that exact retry generation remains valid;
+        # the normal retry path itself stores the key on the retry, not the
+        # follow-up memo, and therefore does not mislabel the new round.
+        m['earshot_key'] = key
+        sent = []
+        self.w.status_writer = iw.StatusWriter(upload=lambda k, raw: (sent.append(json.loads(raw)) or (True, '')))
+        self.w.status(m); self.w.status_writer.drain()
+        self.assertTrue(sent); self.assertTrue(all(doc['earshot_key'] == key for doc in sent))
+        self.assertTrue(a.is_active(gen))
+        retry['voice_owner']['lock_id'] = 'other-owner'
+        sent.clear(); self.w.status(m); self.w.status_writer.drain()
+        self.assertTrue(sent); self.assertTrue(all(doc['earshot_key'] is None for doc in sent))
+        self.assertTrue(a.is_active(gen))
 
 
 class EffectRecovery(unittest.TestCase):

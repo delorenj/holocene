@@ -825,10 +825,11 @@ class StatusWriter:
         self._forbidden: dict[str, set[str]] = {}
         self._publications = {}
         self._narrations = {}
+        self._admissions = {}
         self._last_err: str | None = None
         self.written = 0
 
-    def put(self, key: str, doc: dict, *, publications=None, narrations=None) -> int:
+    def put(self, key: str, doc: dict, *, publications=None, narrations=None, admission=None) -> int:
         with self._cv:
             version = self._versions.get(key, 0) + 1
             self._versions[key] = version
@@ -838,7 +839,9 @@ class StatusWriter:
             if prior:
                 self._publications.pop((key, prior[0]), None)
                 self._narrations.pop((key, prior[0]), None)
+                self._admissions.pop((key, prior[0]), None)
             self._pending[key] = (version, body)
+            self._admissions[key, version] = admission
             self._publications[key, version] = dict(publications or {})
             self._narrations[key, version] = [(copy.deepcopy(frame), gate, current)
                                                 for frame, gate, current in (narrations or [])]
@@ -857,10 +860,13 @@ class StatusWriter:
     def _scrub_publications(doc, bindings):
         # Field-scoped identities distinguish the same full key in two physical
         # buckets. String bindings remain available for legacy direct callers.
-        blocked = {key for key, gate in bindings.items() if isinstance(key, str) and not gate.active()}
+        def allowed(binding):
+            gate, current = binding if isinstance(binding, tuple) else (binding, None)
+            return gate.active() and (current is None or current())
+        blocked = {key for key, binding in bindings.items() if isinstance(key, str) and not allowed(binding)}
         doc = StatusWriter._scrub(doc, blocked)
-        for binding, gate in bindings.items():
-            if isinstance(binding, str) or gate.active():
+        for binding, guard in bindings.items():
+            if isinstance(binding, str) or allowed(guard):
                 continue
             path, expected = binding
             parent = doc
@@ -912,18 +918,48 @@ class StatusWriter:
             with self._cv:
                 bindings = self._publications.get((key, version), {})
                 narrations = self._narrations.get((key, version), [])
+                admission = self._admissions.get((key, version))
             # Lock order is stable; retirement closes first, then joins outside
             # watcher mu. Stale queued documents are scrubbed at actual send,
             # not merely when a Python cursor happens to be cleared.
             with contextlib.ExitStack() as stack:
-                for gate in sorted(set(bindings.values()) | {gate for _, gate, _ in narrations}, key=id):
+                gates = {guard[0] if isinstance(guard, tuple) else guard for guard in bindings.values()}
+                for gate in sorted(gates | {gate for _, gate, _ in narrations}, key=id):
                     stack.enter_context(gate.io)
+                # A newer queued version supersedes even a body already taken
+                # by _once while it waited for an admission gate. Never send
+                # its stale command/stage metadata as a later status write.
+                with self._cv:
+                    superseded = self._versions.get(key) != version
+                    if superseded:
+                        self._publications.pop((key, version), None)
+                        self._narrations.pop((key, version), None)
+                        self._admissions.pop((key, version), None)
+                if superseded:
+                    return True
+                if admission is not None and not admission():
+                    with self._cv:
+                        self._publications.pop((key, version), None)
+                        self._narrations.pop((key, version), None)
+                        self._admissions.pop((key, version), None)
+                    return True
                 if bindings or narrations:
                     doc = self._scrub_publications(json.loads(body), bindings)
                     if narrations:
                         doc = self._apply_narration(doc, narrations)
                     body = json.dumps(doc,
                                       separators=(",", ":"), default=str).encode()
+                # A queue operation can race the owner checks above. The final
+                # version check is the admission linearization point; once past
+                # it a later follow-up cannot revoke an already-admitted send.
+                with self._cv:
+                    superseded = self._versions.get(key) != version
+                    if superseded:
+                        self._publications.pop((key, version), None)
+                        self._narrations.pop((key, version), None)
+                        self._admissions.pop((key, version), None)
+                if superseded:
+                    return True
                 ok, err = self._upload(key, body)
         except Exception as exc:  # a transport exception retains exactly the same work as a failed response
             ok, err = False, f"{type(exc).__name__}: {exc}"[:200]
@@ -932,6 +968,7 @@ class StatusWriter:
                 self._confirmed[key] = version
                 self._publications.pop((key, version), None)
                 self._narrations.pop((key, version), None)
+                self._admissions.pop((key, version), None)
             self.written += 1
             self._last_err = None
             return True
@@ -943,6 +980,7 @@ class StatusWriter:
             if self._pending[key][0] != version:
                 self._publications.pop((key, version), None)
                 self._narrations.pop((key, version), None)
+                self._admissions.pop((key, version), None)
         return False
 
     def _once(self, wait=None) -> bool | None:
@@ -1539,6 +1577,14 @@ class Watcher:
             # Status is not revocation proof; stale publication remains unresolved.
             if getattr(self, 'withdrawal_coordinator', None) is not None:
                 bindings = {}
+                captured_command = m.get('command_id')
+                captured_cancelled = self._cancelled(m)
+                memo_key = m['key']
+                def admission():
+                    with self.mu:
+                        current_memo = self.s.memos.get(memo_key)
+                        return bool(current_memo and current_memo.get('command_id') == captured_command
+                                    and self._cancelled(current_memo) == captured_cancelled)
                 narration_frames = self._published_narrations(m)
                 doc = StatusWriter._apply_narration(doc, narration_frames)
                 cursors = m.get('authority_cursors', {})
@@ -1549,13 +1595,38 @@ class Watcher:
                         paths = {'reply': [('reply_key',), ('conv', 'reply_key'), ('followup', 'reply_key')],
                                  'earshot_key': [('earshot_key',)],
                                  'earshot_text_key': [('earshot_text_key',)]}.get(kind, [])
+                        gate = self._publication_gate(gen)
+                        def current_publication(generation=gen, expected=copy.deepcopy(record['owner']),
+                                                route=record['route'], object_key=record['key'],
+                                                channel=record['channel'], cursor_kind=kind):
+                            with self.mu:
+                                memo = self.s.memos.get(memo_key)
+                                row = (memo or {}).get('authority_publications', {}).get(generation)
+                                if not memo or not row or not row.get('visible'):
+                                    return False
+                                binding = self._owner_binding(expected)
+                                if self._owner_binding(row.get('owner', {})) != binding:
+                                    return False
+                                if not self._authority_cursor_matches(memo, row, dict(
+                                        generation=generation, route=route, key=object_key,
+                                        channel=channel, owner=binding)):
+                                    return False
+                                # A retained phone retry is deliberately owned by
+                                # its original round, independent of the current
+                                # follow-up. Its stored immutable owner must match.
+                                retry = self._retry_for(memo, row.get('cursor', {}).get('rkey'))
+                                if cursor_kind in ('earshot_key', 'earshot_text_key') and retry and retry.get(cursor_kind) == object_key:
+                                    return (retry.get('state') == 'pending'
+                                            and self._owner_binding(retry.get('voice_owner', {})) == binding
+                                            and not self._owner_fenced(memo, expected))
+                                return self._reply_current(memo, expected)
                         for path in paths:
-                            bindings[(path, record['key'])] = self._publication_gate(gen)
+                            bindings[(path, record['key'])] = (gate, current_publication)
                 # A staged cursor can be read by tick/status while mark waits.
                 # Never put that key in the queued bytes, even before send guard.
                 doc = StatusWriter._scrub_publications(doc, bindings)
                 return {destination: self.status_writer.put(destination, doc, publications=bindings,
-                                                             narrations=narration_frames)
+                                                             narrations=narration_frames, admission=admission)
                         for destination in destinations}
             return {destination: self.status_writer.put(destination, doc) for destination in destinations}
         except Exception as e:  # noqa: BLE001 - the car's view never stops the pipeline

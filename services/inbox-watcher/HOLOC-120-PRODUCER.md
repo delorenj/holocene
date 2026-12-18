@@ -83,6 +83,13 @@ must fence withdrawals. These process-local gates are not receipts. Narration
 is a whole generation-bound frame (`spoken_seq`, `spoken_key`, and `narration`),
 not a key-only scrub: the last valid prior frame remains available while a newer
 one is staged or retired. Queued frames recheck current ownership at send.
+Reply, nested reply and phone status fields likewise revalidate the generation's
+exact current cursor and captured owner at send; an independent pending phone
+retry is checked against its own saved owner, not the newer follow-up owner.
+A whole taken document with a superseded status version or changed command is
+suppressed before transport admission. The final version check is the send
+admission point: an already-admitted I/O cannot be recalled by a later follow-up.
+This status fencing never retires an otherwise valid quick-answer generation.
 
 Hold/narration and phone publishers refresh call state **after** object I/O
 (bypassing the pre-PUT call cache), before finish/mark, and before external
