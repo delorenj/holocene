@@ -26,7 +26,10 @@ Remaining blockers for every enrolled native audio consumer:
   uncertainty across activity/engine/process replacement. An exception or an
   orphaned intent is not confirmed release.
 * Rework `ReplyPlayer` preparation and release: current preparation executes on
-  the main thread and Android backend catches release failures. A blocked or
+  the main thread. The backend now reports release success and the player retains
+  failed handles in its own instance, but release itself is still synchronous and
+  that registry does not survive host replacement. It is not a receipt barrier.
+  A blocked or
   late prepare and failed release must not block stop/destroy, start late, clear
   an intent, or permit a receipt. Confirm all owned handles and outputs released
   before recording settlement. Ensure byte ownership survives all handoffs.

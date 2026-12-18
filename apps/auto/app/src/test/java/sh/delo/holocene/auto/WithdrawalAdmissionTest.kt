@@ -47,7 +47,7 @@ class WithdrawalAdmissionTest {
             lateinit var complete: (ReplyBackend.Clip) -> Unit
             override fun start() { starts++ }
             override fun pause() { pauses++ }
-            override fun release() { released = true }
+            override fun release(): Boolean { released = true; return true }
             override fun durationSeconds() = 1.0
         }
         val clips = mutableListOf<Clip>(); val focuses = mutableListOf<(Int) -> Unit>()
@@ -98,7 +98,7 @@ class WithdrawalAdmissionTest {
         val backend = Backend(); val player = ReplyPlayer(backend)
         val output = object : SpeechArbiter.Output {
             override fun play(u: Utterance) { val c = u.parts.single() as SpeechPart.Clip; player.play(u.id, c.bytes, c.ext) }
-            override fun halt(u: Utterance, reason: String) = player.stop()
+            override fun halt(u: Utterance, reason: String) { player.stop() }
             override fun decision(d: SpeechDecision) {}
         }
         val queue = SpeechArbiter({ 10_000L }, output)
@@ -124,7 +124,7 @@ class WithdrawalAdmissionTest {
         val backend = Backend(); val player = ReplyPlayer(backend); val tasks = mutableListOf<() -> Unit>()
         val out = object : SpeechArbiter.Output {
             override fun play(u: Utterance) { val c = u.parts.single() as SpeechPart.Clip; player.play(u.id, c.bytes, c.ext) }
-            override fun halt(u: Utterance, reason: String) = player.stop()
+            override fun halt(u: Utterance, reason: String) { player.stop() }
             override fun decision(d: SpeechDecision) {}
         }
         val queue = SpeechArbiter({ 10_000L }, out)
@@ -148,7 +148,7 @@ class WithdrawalAdmissionTest {
         val backend = Backend(); val player = ReplyPlayer(backend)
         val queue = SpeechArbiter({ 10_000L }, object : SpeechArbiter.Output {
             override fun play(u: Utterance) {}
-            override fun halt(u: Utterance, reason: String) = player.stop()
+            override fun halt(u: Utterance, reason: String) { player.stop() }
             override fun decision(d: SpeechDecision) {}
         })
         val tasks = mutableListOf<() -> Unit>()
@@ -162,7 +162,7 @@ class WithdrawalAdmissionTest {
         val queue = SpeechArbiter({ 10_000L }, object : SpeechArbiter.Output {
             override fun play(u: Utterance) { val c = u.parts.single() as SpeechPart.Clip; player.play(u.id, c.bytes, c.ext) }
             override fun playChunk(u: Utterance, index: Int, clip: SpeechPart.Clip) { player.play(u.id, clip.bytes, clip.ext) }
-            override fun halt(u: Utterance, reason: String) = player.stop()
+            override fun halt(u: Utterance, reason: String) { player.stop() }
             override fun decision(d: SpeechDecision) {}
         })
         val tasks = mutableListOf<() -> Unit>()

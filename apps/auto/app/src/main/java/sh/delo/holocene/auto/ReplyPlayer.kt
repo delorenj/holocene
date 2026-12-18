@@ -30,7 +30,7 @@ class ReplyTracker {
 
 /** All calls and callbacks are serialized on the main thread. */
 interface ReplyBackend {
-    interface Clip { fun start(); fun pause(); fun release(); fun durationSeconds(): Double }
+    interface Clip { fun start(); fun pause(); fun release(): Boolean; fun durationSeconds(): Double }
     fun acquireFocus(onChange: (Int) -> Unit): Boolean
     fun abandonFocus()
     fun prepare(bytes: ByteArray, ext: String, prepared: (Clip) -> Unit,
@@ -41,6 +41,17 @@ class ReplyPlayer(private val backend: ReplyBackend, private val clock: () -> Lo
     constructor(context: Context) : this(AndroidReplyBackend(context))
     private val tracker = ReplyTracker()
     private var player: ReplyBackend.Clip? = null
+    // Never discard a handle merely because the backend threw or could not confirm release.
+    private val unreleased = mutableSetOf<ReplyBackend.Clip>()
+    private fun releaseHandle(clip: ReplyBackend.Clip): Boolean {
+        val ok = try { clip.release() } catch (_: Exception) { false }
+        if (ok) unreleased.remove(clip) else unreleased.add(clip)
+        return ok
+    }
+    fun retryReleases(): Boolean {
+        unreleased.toList().forEach { releaseHandle(it) }
+        return unreleased.isEmpty()
+    }
     private var focus = false
     private var paused = false
     private var prepared = false
@@ -55,7 +66,10 @@ class ReplyPlayer(private val backend: ReplyBackend, private val clock: () -> Lo
 
     fun play(id: String, bytes: ByteArray, ext: String, keepFocus: Boolean = false, stopOnFocusLoss: Boolean = false,
              expiresAt: Long? = null, admit: () -> Boolean = { true }) {
-        release(keepFocus)
+        if (!release(keepFocus) || !retryReleases()) {
+            onPhase?.invoke(id, "error", "player_release_unconfirmed")
+            return
+        }
         val token = ++epoch
         admission = admit; stopOnLoss = stopOnFocusLoss; deadline = expiresAt; tracker.begin(id)
         if (!admission()) { finish(id, "error", "withdrawal_authority_unavailable"); return }
@@ -98,13 +112,15 @@ class ReplyPlayer(private val backend: ReplyBackend, private val clock: () -> Lo
         onPhase?.invoke(id, phase, detail)
         if (tracker.current == null) abandon()
     }
-    fun stop() { tracker.clear(); release(false) }
-    private fun release(keepFocus: Boolean) {
+    fun stop(): Boolean { tracker.clear(); return release(false) }
+    private fun release(keepFocus: Boolean): Boolean {
         epoch++
         val keep = keepFocus && !paused
         paused = false; prepared = false; started = false
-        player?.release(); player = null
+        val ok = player?.let { releaseHandle(it) } ?: true
+        player = null
         if (!keep) abandon()
+        return ok && unreleased.isEmpty()
     }
     private fun abandon() { focusEpoch++; if (focus) backend.abandonFocus(); focus = false }
 }
@@ -134,9 +150,13 @@ private class AndroidReplyBackend(context: Context) : ReplyBackend {
                 override fun start() = media.start()
                 override fun pause() = media.pause()
                 override fun durationSeconds() = media.duration / 1000.0
-                override fun release() {
-                    try { media.setOnCompletionListener(null); media.setOnErrorListener(null); media.setOnPreparedListener(null); media.reset(); media.release() } catch (_: RuntimeException) {}
-                    f.delete()
+                override fun release(): Boolean {
+                    return try {
+                        media.setOnCompletionListener(null); media.setOnErrorListener(null); media.setOnPreparedListener(null)
+                        media.release()
+                        f.delete()
+                        true
+                    } catch (_: RuntimeException) { false }
                 }
             }
             media.setAudioAttributes(attrs); media.setDataSource(f.path)
