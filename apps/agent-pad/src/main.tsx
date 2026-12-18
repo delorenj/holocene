@@ -21,7 +21,20 @@ import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
 import { surfaceFromSearch } from './wingman'
-import { withdrawalAdmission, type WithdrawalGrant } from './withdrawal'
+import { withdrawalAdmission, installWithdrawalAuthority, WithdrawalAuthority, type WithdrawalGrant } from './withdrawal'
+import { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, type AuthenticatedWithdrawalRequest } from './withdrawal-io'
+import { BrowserWithdrawalOutput } from './withdrawal-browser'
+
+let browserWithdrawalOutput: BrowserWithdrawalOutput | null = null
+/** Trusted application composition only; never sourced from URL, upload or native page data. */
+export async function configureBrowserWithdrawal(config: { route: string; enrollment: string; request: AuthenticatedWithdrawalRequest; indexedDB: IDBFactory }): Promise<void> {
+  if ((window as any).HoloceneNative) throw Error('native requires a separate enrolled authority')
+  if (browserWithdrawalOutput) throw Error('withdrawal already configured')
+  const store = await IndexedDbWithdrawalStore.open(config.indexedDB, config.route, config.enrollment)
+  const authority = new WithdrawalAuthority(config.route, config.enrollment, new AuthenticatedWithdrawalTransport(config.request), store)
+  browserWithdrawalOutput = new BrowserWithdrawalOutput(store, grant => withdrawalAdmission.valid(grant))
+  installWithdrawalAuthority(authority)
+}
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
 const FALLBACK_AGENTS: Agent[] = [
@@ -651,6 +664,7 @@ function App() {
   // removal fences only affected generations. This path emits no receipt.
   useEffect(() => {
     const offFence = withdrawalAdmission.subscribe(removed => {
+      void browserWithdrawalOutput?.stop(removed?.generations || null).catch(() => {})
       const n = (window as any).HoloceneNative
       const keys = new Set(removed?.keys || [])
       const generations = new Set(removed?.generations || [])
@@ -893,6 +907,7 @@ function App() {
   }
   // pump false: the reply was dropped because a note is starting, and the note's end pumps the queue itself.
   const finish = useCallback((key: string, pump_ = true) => {
+    void browserWithdrawalOutput?.stop().catch(() => {})
     settle(key)
     queue.current = queue.current.filter((k) => k !== key)
     claims.current.delete(key)
@@ -1153,8 +1168,8 @@ function App() {
         np.playReply(key, b64, replyExt(key), withdrawalAdmission.permit(grant)) // the host answers through __hnPlayback
         return
       }
-      el.src = URL.createObjectURL(blob)
-      await el.play()
+      if (!browserWithdrawalOutput) throw Error('browser withdrawal output unavailable')
+      await browserWithdrawalOutput.start(el, blob, grant, ownsAttempt)
     } catch (e) {
       // The call paused it while play() was still resolving (AbortError), or took the download: muteForCall already put
       // it back at the head (or does so now). Not a failure: no strike, no 'play failed' line.
@@ -1174,10 +1189,14 @@ function App() {
     if (flights.current.get(p.memoId)?.finalAt) { pump.current(); return }
     playingKey.current = p.key
     playingProgress.current = true
-    el.src = URL.createObjectURL(p.blob)
-    el.play().catch(() => endProgress())
+    if (!browserWithdrawalOutput) { endProgress(); return }
+    void browserWithdrawalOutput.start(el, p.blob, p.grant,
+      () => playingKey.current === p.key && playingProgress.current && !onCallNow()).catch(() => {
+        if (playingKey.current === p.key && playingProgress.current) endProgress()
+      })
   }
   const endProgress = () => {
+    void browserWithdrawalOutput?.stop().catch(() => {})
     playingKey.current = ''
     playingProgress.current = false
     pump.current()
@@ -1380,6 +1399,7 @@ function App() {
     const t = window.setTimeout(() => {
       if (playingKey.current !== speaking.key) return
       try { nativeReply()?.stopReply?.() } catch { /* host bridge absent */ }
+      void browserWithdrawalOutput?.stop().catch(() => {})
       try { audioRef.current?.pause() } catch { /* nothing playing */ }
       speak({ t: 'watchdog' })
       playFailed(speaking.key, `play failed: no end reported in ${Math.round(limit / 1000)} s`)
@@ -1392,6 +1412,7 @@ function App() {
   const interruptReply = () => {
     if (!playingKey.current) return
     if (playingProgress.current) {
+      void browserWithdrawalOutput?.stop().catch(() => {})
       try { audioRef.current?.pause() } catch { /* nothing playing */ }
       playingKey.current = ''
       playingProgress.current = false
@@ -1399,6 +1420,7 @@ function App() {
     }
     const key = playingKey.current
     try { nativeReply()?.stopReply?.() } catch { /* host bridge absent */ }
+    void browserWithdrawalOutput?.stop().catch(() => {})
     try { audioRef.current?.pause() } catch { /* nothing playing */ }
     playingKey.current = ''
     streaming.current = null
@@ -1444,11 +1466,13 @@ function App() {
     const key = playingKey.current
     const what = onCallStart(!key ? null : playingProgress.current ? 'progress' : 'reply')
     if (what === 'drop') {
+      void browserWithdrawalOutput?.stop().catch(() => {})
       try { audioRef.current?.pause() } catch { /* nothing playing */ }
       playingKey.current = ''
       playingProgress.current = false
     } else if (what === 'requeue') {
       try { nativeReply()?.stopReply?.() } catch { /* host bridge absent */ }
+      void browserWithdrawalOutput?.stop().catch(() => {})
       try { audioRef.current?.pause() } catch { /* nothing playing */ }
       callStopped(key)
     }
