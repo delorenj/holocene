@@ -18,7 +18,13 @@ from withdrawal_coordinator import Coordinator
 class ChunkIntegration(unittest.TestCase):
     w: Any
     root: Path
-    setUp = fixtures.AssignedVoices.setUp
+    def setUp(self):
+        fixtures.AssignedVoices.setUp(self)
+        # Managed effects use run/Popen, not subprocess.run; keep the shared
+        # baseline's fake bus untouched unless an individual test opts in.
+        p = patch.object(iw, 'run', side_effect=AssertionError('bus subprocess forbidden'))
+        p.start()
+        self.addCleanup(p.stop)
     config = fixtures.AssignedVoices.config
     fake_synth = fixtures.AssignedVoices.fake_synth
     memo = fixtures.AssignedVoices.memo

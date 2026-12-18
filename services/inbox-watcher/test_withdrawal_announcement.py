@@ -1,7 +1,8 @@
 """Positive public-boundary regressions for the final HOLOC-120 review.
 
-All object/bus sinks are private fakes. Consumer selection executes the unchanged
-pollFlight block and actual pure status.ts helper, not an alternative selector.
+All object/bus sinks are private fakes. Consumer selection executes the pinned
+unchanged pollFlight block and type-erased status.ts helpers from 7b0550b; the
+upstream application was subsequently retired.
 """
 import copy
 import json
@@ -432,6 +433,42 @@ class EffectRecovery(unittest.TestCase):
         self.assertFalse(any(rec.get('publication') for rec in watcher.s.data['outbox']))
         self.assertEqual(a.publications('car')[0]['state'], 'withdrawn')
         self.assertFalse(any(rec.get('publication') for rec in iw.State(root / 'state').data['outbox']))
+
+    def test_admitted_effect_send_is_joined_before_retirement_without_holding_mu(self):
+        a, memo, _, _, _ = self.make()
+        entered, release = threading.Event(), threading.Event()
+        failures, sent = [], []
+        def send(rec):
+            sent.append(rec['event_id']); entered.set()
+            if not release.wait(5): raise RuntimeError('send timeout')
+            return dict(id=rec['event_id'], stream='PRIVATE_EVENTS', seq=1)
+        def speak():
+            try: self.speak(memo)
+            except BaseException as error: failures.append(error)
+        def cancel():
+            try: self.w.cancel_memo(memo)
+            except BaseException as error: failures.append(error)
+        with patch.object(self.w, '_emit_raw', side_effect=send):
+            publisher = threading.Thread(target=speak); publisher.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                row = a.publications('car')[0]
+                retire = threading.Thread(target=cancel); retire.start()
+                deadline = time.monotonic() + 3
+                while self.w._publication_gate(row['generation']).active() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertFalse(self.w._publication_gate(row['generation']).active())
+                self.assertTrue(retire.is_alive())
+                self.assertTrue(self.w.mu.acquire(timeout=1))
+                self.w.mu.release()
+                self.assertTrue(a.is_active(row['generation']))
+            finally:
+                release.set(); publisher.join(5)
+                if 'retire' in locals(): retire.join(5)
+        self.assertFalse(publisher.is_alive()); self.assertFalse(retire.is_alive())
+        self.assertFalse(failures)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(a.publications('car')[0]['state'], 'withdrawn')
 
     def test_replaced_current_owner_cannot_replay_pending_generation(self):
         root, a = self.process('after_mark')
