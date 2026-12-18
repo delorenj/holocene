@@ -17,6 +17,9 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _CHANNEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _MAX = 50 * 1024 * 1024
+# JSON revisions must be exactly representable by every v1 consumer. Keep the
+# ledger's wider counter so withdrawal can still commit at the wire boundary.
+_MAX_WIRE_REVISION = 9007199254740991
 
 
 def _identity(value):
@@ -447,6 +450,10 @@ class Authority:
             if kind == 'earshot' and c.execute("SELECT 1 FROM generations WHERE route=? AND channel='replies' LIMIT 1", (route,)).fetchone():
                 raise ValueError('invalid Earshot channel')
             revision = c.execute("SELECT revision FROM routes WHERE id=?", (route,)).fetchone()[0]
+            if revision > _MAX_WIRE_REVISION:
+                # Do not freeze retirement or emit a rounded/unreadable snapshot.
+                # All consumers must treat this as unavailable, not empty.
+                raise UnresolvedPublication('wire revision exhausted; migration required')
             active = [dict(zip(("channel", "key", "generation", "sha256", "size", "published_at"), r)) for r in
                       c.execute("SELECT channel,key,generation,sha,size,published_at FROM generations WHERE route=? AND active=1 ORDER BY generation", (route,))]
             withdrawals = [dict(zip(("request_id", "channel", "key", "generation"), r)) for r in

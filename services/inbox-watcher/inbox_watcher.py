@@ -1377,6 +1377,13 @@ class Watcher:
         if generation is None:
             return lambda: (self.fact_fast if fast else self.fact)(action, memo, payload)
         record = memo['authority_publications'][generation]
+        # Only this publication's exact key is proved by this generation. A
+        # chunk's reply_s3_key can name a full reply which is not uploaded yet.
+        bindings = {field: generation for field in ('reply_s3_key', 'chunk_s3_key', 'progress_s3_key')
+                    if payload.get(field) == record['key']}
+        if not bindings:
+            raise ValueError('publication fact lacks its exact object key')
+        payload = {**payload, 'audio_generations': bindings}
         event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'holocene:publication:{generation}:{action}'))
         ids = record.setdefault('effect_ids', [])
         if event_id not in ids:
@@ -1532,7 +1539,7 @@ class Watcher:
                     error=str(e)[:300], outbox=len(self.s.data["outbox"]))
         self.facts.submit(work)
 
-    PUSH_HINT_KEYS = ("chunk_s3_key", "reply_s3_key", "progress_s3_key", "chunk", "chunks", "narration", "seq")
+    PUSH_HINT_KEYS = ("chunk_s3_key", "reply_s3_key", "progress_s3_key", "audio_generations", "chunk", "chunks", "narration", "seq")
 
     def fact_fast(self, action: str, m: dict, payload: dict) -> None:
         """received | transcribed | voiced: the car is told over loopback first (push_hint, ~2 ms, on a thread of its own so it

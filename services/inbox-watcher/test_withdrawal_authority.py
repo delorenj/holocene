@@ -33,6 +33,22 @@ class LedgerTests(unittest.TestCase):
         return dict(version=VERSION, route_id='route1', enrollment_id='epoch1', request_id=request,
                     channel='desk', key='desk/synthetic.ogg', generation=generation, result='withdrawn')
 
+    def test_wire_revision_boundary_fails_closed_but_withdrawal_remains_durable(self):
+        generation = self.publish()
+        with sqlite3.connect(self.path) as c:
+            c.execute('UPDATE routes SET revision=? WHERE id=?', (9007199254740991, 'route1'))
+        raw = self.a.snapshot('route1', 'epoch1', 'phone1')
+        self.assertEqual(json.loads(raw)['revision'], 9007199254740991)
+        request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', generation)
+        adapter = Adapter(self.a, self.path.parent / 'registry', 'route1', 'epoch1',
+                          authorizer=lambda *_: Principal('phone1', 'phone1'))
+        self.assertEqual(adapter.handle('GET', 'Bearer synthetic'), (503, b''))
+        reopened = Authority(self.path)
+        self.assertEqual(reopened.withdraw('route1', 'desk', 'desk/synthetic.ogg', generation), request)
+        self.assertEqual(reopened.publications('route1')[0]['state'], 'withdrawn')
+        with sqlite3.connect(self.path) as c:
+            self.assertEqual(c.execute('SELECT revision FROM routes').fetchone()[0], 9007199254740992)
+
     def test_restart_same_key_and_idempotent_receipt(self):
         old = self.publish()
         first = self.a.snapshot('route1', 'epoch1', 'phone1')

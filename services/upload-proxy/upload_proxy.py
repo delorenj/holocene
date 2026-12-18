@@ -1548,9 +1548,14 @@ def push_event(env) -> dict | None:
             out[k] = v
     generations = data.get("audio_generations")
     if isinstance(generations, dict):
+        # A voiced chunk may carry a future full-reply key as correlation. It
+        # is not yet an audio grant: never forward it as an admitted key.
         out["audio_generations"] = {k: generations[k] for k in PUSH_KEY_PREFIX
                                     if k in out and isinstance(generations.get(k), str)
                                     and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", generations[k])}
+        for field in PUSH_KEY_PREFIX:
+            if field not in out["audio_generations"]:
+                out.pop(field, None)
     for k in ("chunk", "chunks", "narration", "seq"):
         v = data.get(k)
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
@@ -1685,7 +1690,9 @@ _HINTED_LOCK = threading.Lock()
 def push_ident(ev: dict) -> tuple:
     """What makes two push events the same fact: the fact, the memo and whichever key / index names the audio."""
     key = ev.get("chunk_s3_key") or ev.get("reply_s3_key") or ev.get("progress_s3_key")
-    return (ev.get("fact"), ev.get("memo_id"), key, None if key else (ev.get("chunk"), ev.get("narration"), ev.get("seq")))
+    bindings = ev.get("audio_generations")
+    exact = tuple(sorted(bindings.items())) if isinstance(bindings, dict) else ()
+    return (ev.get("fact"), ev.get("memo_id"), key, None if key else (ev.get("chunk"), ev.get("narration"), ev.get("seq")), exact)
 
 
 def hint_push(body, hub: PushHub = PUSH, now: float | None = None) -> dict | None:
@@ -2229,7 +2236,25 @@ class ThreadedServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+def install_configured_audio_admission(env, reader):
+    """Explicit source composition; failures leave the process default-deny."""
+    global AUDIO_ADMISSION
+    AUDIO_ADMISSION = None
+    from withdrawal_client import configured_admission
+    AUDIO_ADMISSION = configured_admission(env, reader)
+    return AUDIO_ADMISSION
+
+
 if __name__ == "__main__":
+    # The registry's existing reference reader must be available on PYTHONPATH
+    # only when explicitly configured. No credentials or journal are created.
+    if any(os.environ.get(name) for name in ('HOLOC_WITHDRAWAL_URL', 'HOLOC_WITHDRAWAL_ROUTE',
+           'HOLOC_WITHDRAWAL_ENROLLMENT', 'HOLOC_WITHDRAWAL_CREDENTIAL_REF', 'HOLOC_WITHDRAWAL_JOURNAL')):
+        try:
+            from device_registry import read_reference
+            install_configured_audio_admission(os.environ, read_reference)
+        except Exception:
+            log('withdrawal_admission_unavailable', severity='warn')
     log("starting", port=PORT, nats=f"{NATS_HOST}:{NATS_PORT}", emit_facts=EMIT_FACTS, push_boot=PUSH.boot,
         claims_file=CLAIM_STATE_FILE or None, claims_loaded=CLAIMS.loaded, claims_settle_s=CLAIMS.settle_s,
         call_file=CALL_STATE_FILE or None, call_loaded=OPERATOR_CALL.loaded, call_gate=OPERATOR_CALL_GATE,

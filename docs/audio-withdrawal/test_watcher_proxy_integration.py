@@ -1,0 +1,159 @@
+"""Private source composition: actual watcher facts to proxy + authority HTTP."""
+import copy
+import io
+import json
+import os
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'services/inbox-watcher'), str(ROOT / 'services/upload-proxy')]
+import test_holoc120_watcher as watcher_fixture
+from test_inbox_watcher import iw
+from withdrawal_adapter import Adapter, Principal, RegistryAuthorizer, credential_identity
+from withdrawal_authority import VERSION
+from withdrawal_http import server
+from withdrawal_admission import Admission
+import device_registry
+import upload_proxy as proxy
+
+MEMO = '12345678-1234-1234-1234-123456789012'
+
+
+class WatcherProxy(unittest.TestCase):
+    def setUp(self):
+        self.fixture = watcher_fixture.ChunkIntegration('test_full_reply_public_speak_uses_authority')
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.authority, self.memo, self.job, _, _ = self.fixture.make()
+        self.memo['memo_id'] = MEMO
+        path = self.fixture.root / 'proxy.db'
+        Admission.initialize(path, 'car', 'epoch')
+        self.adapter = Adapter(self.authority, self.fixture.root / 'registry', 'car', 'epoch',
+                               authorizer=lambda *_: Principal('device', 'device'))
+        def source():
+            code, raw = self.adapter.handle('GET', 'Bearer synthetic')
+            if code != 200: raise ValueError('unavailable')
+            return raw
+        self.gate = Admission('car', 'epoch', source, path)
+        self.hub = proxy.PushHub()
+        proxy._HINTED.clear()
+
+    def emit(self, ev):
+        handler = object.__new__(proxy.Handler); handler.wfile = io.BytesIO()
+        with patch.object(proxy, 'AUDIO_ADMISSION', self.gate):
+            handler._emit_event(ev, 'id')
+        return handler.wfile.getvalue().decode()
+
+    def test_chunk_fact_hint_nats_withdrawal_reuse_and_dedup(self):
+        w = self.fixture.w
+        w._publish_chunk(self.memo, self.job)
+        rec = copy.deepcopy(w.s.data['outbox'][0])
+        row = self.authority.publications('car')[0]
+        generation = row['generation']
+        self.assertEqual(rec['data']['audio_generations'], {'chunk_s3_key': generation})
+        self.assertEqual(rec['data']['reply_s3_key'], self.job['rkey'])
+        hooks = os.environ.get('HOLOC_BLOODBANK_HOOKS')
+        if hooks:
+            sys.path.insert(0, hooks)
+            from core.envelope import build_envelope
+            from core.validate import validate_envelope
+            env = build_envelope(ce_type='bloodbank.audio.memo.voiced', source='urn:33god:service:inbox-watcher',
+                producer='inbox-watcher', service='inbox-watcher', actor={'type': 'service', 'agent_id': 'inbox-watcher'},
+                data=rec['data'], correlation_id=MEMO, causation_id=MEMO, ordering_key='memo:' + MEMO,
+                event_id=rec['event_id'], validate=False)
+            validate_envelope(env)
+        event = proxy.push_event({'type': 'bloodbank.audio.memo.voiced', 'data': rec['data']})
+        self.assertNotIn('reply_s3_key', event)
+        self.assertIn('chunk_s3_key', self.emit(event))
+        # The real outbox drain sends identical bindings to the bus and hint.
+        sent, hints = [], []
+        def bus(item):
+            sent.append(copy.deepcopy(item))
+            return {'id': item['event_id'], 'stream': 'fixture', 'seq': 1}
+        w.outbox_blocked_at = 0
+        with patch.object(w, '_emit_raw', side_effect=bus), patch.object(iw, 'PUSH_HINT_URL', 'private'), \
+             patch.object(iw, 'push_hint', side_effect=lambda *args: hints.append(copy.deepcopy(args))):
+            w.flush_outbox()
+        self.assertEqual(sent[0]['data']['audio_generations'], rec['data']['audio_generations'])
+        self.assertEqual(hints[0][2]['audio_generations'], rec['data']['audio_generations'])
+        hint = proxy.hint_push({'action': hints[0][0], 'memo_id': MEMO, 'data': hints[0][2]}, self.hub)
+        self.assertIn('chunk_s3_key', self.emit(hint))
+        nats = {'type': 'bloodbank.audio.memo.voiced', 'data': sent[0]['data']}
+        self.assertIsNone(proxy.handle_nats_msg('private', json.dumps(nats).encode(), self.hub))
+        # New generation at same key must not be deduped by an old hint.
+        self.authority.withdraw('car', 'replies', self.job['ckey'], generation)
+        self.assertNotIn('chunk_s3_key', self.emit(event))
+        self.authority.set_inventory_complete('car', True)
+        req = self.authority.publications('car')[0]['request']
+        self.authority.receipt('device', dict(version=VERSION, route_id='car', enrollment_id='epoch',
+            request_id=req, channel='replies', key=self.job['ckey'], generation=generation, result='withdrawn'))
+        # This private receipt is synthetic: it does not prove consumer quiescence.
+        newer = self.fixture.w.withdrawal_coordinator.publish('car', 'replies', self.job['ckey'], b'new')
+        self.assertNotIn('chunk_s3_key', self.emit(event))
+        newdata = {**rec['data'], 'audio_generations': {'chunk_s3_key': newer}}
+        proxy.hint_push({'action': 'voiced', 'memo_id': MEMO, 'data': rec['data']}, self.hub)
+        newer_event = proxy.handle_nats_msg('private', json.dumps({'type': 'bloodbank.audio.memo.voiced', 'data': newdata}).encode(), self.hub)
+        self.assertIsNotNone(newer_event)
+        self.assertIn('chunk_s3_key', self.emit(newer_event))
+        self.assertNotIn('chunk_s3_key', self.emit(event))
+
+    def test_single_file_binds_both_names(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        rec = w.s.data['outbox'][0]
+        gen = self.authority.publications('car')[0]['generation']
+        self.assertEqual(rec['data']['audio_generations'], {'reply_s3_key': gen, 'chunk_s3_key': gen})
+        event = proxy.push_event({'type': 'bloodbank.audio.memo.voiced', 'data': rec['data']})
+        self.assertIn('reply_s3_key', self.emit(event))
+        self.assertIn('chunk_s3_key', self.emit(event))
+
+
+class HttpComposition(unittest.TestCase):
+    def test_real_registry_adapter_http_and_proxy_config(self):
+        import tempfile
+        from withdrawal_authority import Authority
+        from withdrawal_coordinator import Coordinator
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ref = 'op://DeLoSecrets/test-fixture/credential'
+            secret = 'synthetic-' + 'a' * 40
+            reader = lambda _: secret
+            registry = root / 'devices.json'
+            device_registry.put_device(registry, 'proxy', ref, reader)
+            authority = Authority.initialize(root / 'authority.db')
+            authority.add_route('car', kind='car')
+            authority.add_enrollment('car', 'epoch', 'proxy', credential=credential_identity(ref))
+            class Objects:
+                def canonical_namespace(self, route): return 'https://private.invalid/bucket'
+                def put(self, route, key, raw): self.raw = raw
+                def get(self, route, key): return self.raw
+                def list(self, route, key): return [dict(key=key, size=len(self.raw), last_modified='2026-12-17T00:00:00Z')]
+            generation = Coordinator(authority, root, Objects()).publish('car', 'replies', 'replies/a.ogg', b'bytes')
+            adapter = Adapter(authority, registry, 'car', 'epoch', reader=reader,
+                              authorizer=RegistryAuthorizer('proxy', ref))
+            srv = server(adapter)
+            thread = threading.Thread(target=srv.serve_forever, daemon=True); thread.start()
+            try:
+                journal = root / 'client.db'; Admission.initialize(journal, 'car', 'epoch')
+                env = dict(HOLOC_WITHDRAWAL_URL='http://127.0.0.1:%s/v1/withdrawal' % srv.server_port,
+                           HOLOC_WITHDRAWAL_ROUTE='car', HOLOC_WITHDRAWAL_ENROLLMENT='epoch',
+                           HOLOC_WITHDRAWAL_CREDENTIAL_REF=ref, HOLOC_WITHDRAWAL_JOURNAL=str(journal))
+                gate = proxy.install_configured_audio_admission(env, reader)
+                self.assertTrue(gate.permits([('replies/a.ogg', generation)]))
+                device_registry.revoke_device(registry, 'proxy')
+                self.assertFalse(gate.permits([('replies/a.ogg', generation)]))
+                with self.assertRaises(ValueError): proxy.install_configured_audio_admission({'HOLOC_WITHDRAWAL_URL': env['HOLOC_WITHDRAWAL_URL']}, reader)
+                self.assertIsNone(proxy.AUDIO_ADMISSION)
+                self.assertIsNone(proxy.install_configured_audio_admission({}, reader))
+            finally:
+                proxy.AUDIO_ADMISSION = None
+                srv.shutdown(); srv.server_close(); thread.join(5)
+
+
+if __name__ == '__main__':
+    unittest.main()
