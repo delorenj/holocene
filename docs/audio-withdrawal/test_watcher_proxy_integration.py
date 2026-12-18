@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -100,6 +101,112 @@ class WatcherProxy(unittest.TestCase):
         self.assertIsNotNone(newer_event)
         self.assertIn('chunk_s3_key', self.emit(newer_event))
         self.assertNotIn('chunk_s3_key', self.emit(event))
+
+    def test_real_mirror_replied_generation_retry_and_withdrawal(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        generation = self.authority.publications('car')[0]['generation']
+        # Preserve the managed fact, force a real outbox retry, and run the
+        # actual mirror with no phone drop.
+        w.outbox_blocked_at = time.time()
+        with patch.object(iw, 'phone_copy_decision', return_value=('car_spoke', 'car_started')), \
+             patch.object(iw, 'on_call', return_value=False):
+            w.step_mirror(self.memo)
+        records = [r for r in w.s.data['outbox'] if r['action'] == 'replied']
+        self.assertEqual(len(records), 1)
+        rec = copy.deepcopy(records[0])
+        self.assertEqual(rec['data']['audio_generations'], {'reply_s3_key': generation})
+        sent = []
+        def send(item):
+            sent.append(copy.deepcopy(item))
+            if len(sent) == 1: raise OSError('injected retry')
+            return {'id': item['event_id'], 'stream': 'private', 'seq': 1}
+        # Skip earlier voiced fact to isolate the later real replied obligation.
+        w.s.data['outbox'][:] = [r for r in w.s.data['outbox'] if r['action'] == 'replied']
+        w.outbox_blocked_at = 0
+        with patch.object(w, '_emit_raw', side_effect=send):
+            w.flush_outbox()
+            w.outbox_blocked_at = 0
+            w.flush_outbox()
+        self.assertEqual(sent, [rec, rec])
+        self.assertFalse(w.s.data['outbox'])
+        ev = proxy.push_event({'type': 'bloodbank.audio.memo.replied', 'data': rec['data']})
+        self.assertIn('reply_s3_key', self.emit(ev))
+        hooks = os.environ.get('HOLOC_BLOODBANK_HOOKS')
+        if hooks:
+            sys.path.insert(0, hooks)
+            from core.envelope import build_envelope
+            from core.validate import validate_envelope
+            env = build_envelope(ce_type='bloodbank.audio.memo.replied', source='urn:33god:service:inbox-watcher',
+                producer='inbox-watcher', service='inbox-watcher', actor={'type': 'service', 'agent_id': 'inbox-watcher'},
+                data=rec['data'], correlation_id=MEMO, causation_id=MEMO, ordering_key='memo:' + MEMO,
+                event_id=rec['event_id'], validate=False)
+            validate_envelope(env)
+        self.authority.withdraw('car', 'replies', rec['data']['reply_s3_key'], generation)
+        self.assertNotIn('reply_s3_key', self.emit(ev))
+        sent = []
+        w.outbox_blocked_at = 0
+        with patch.object(w, '_emit_raw', side_effect=lambda item: sent.append(item)):
+            w.flush_outbox()
+        self.assertFalse(any(item['event_id'] == rec['event_id'] for item in sent))
+
+    def test_replied_save_and_transport_wait_outside_watcher_mutex(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        w.s.data['outbox'].clear()
+        entered, release = threading.Event(), threading.Event()
+        original = w.s.save
+        def blocked_save():
+            if any(r.get('action') == 'replied' for r in w.s.data['outbox']):
+                entered.set()
+                if not release.wait(4): raise TimeoutError('fixture')
+            return original()
+        errors = []
+        def run():
+            try:
+                with patch.object(iw, 'phone_copy_decision', return_value=('car_spoke', 'car_started')), \
+                     patch.object(iw, 'on_call', return_value=False):
+                    w.step_mirror(self.memo)
+            except Exception as exc:
+                errors.append(exc)
+        with patch.object(w.s, 'save', side_effect=blocked_save):
+            t = threading.Thread(target=run); t.start()
+            try:
+                self.assertTrue(entered.wait(4))
+                self.assertTrue(w.mu.acquire(timeout=1))
+                w.mu.release()
+            finally:
+                release.set(); t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(errors, errors)
+
+    def test_replied_never_relabels_newer_same_key_owner(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        row = self.authority.publications('car')[0]
+        owner = copy.deepcopy(self.memo['reply_up']['voice_owner'])
+        record = self.memo['authority_publications'][row['generation']]
+        record['owner'] = {**record['owner'], 'lock_id': 'newer'}
+        with self.assertRaisesRegex(ValueError, 'no unique replied publication'):
+            w._stage_replied_fact(self.memo, {'reply_s3_key': row['key']}, owner)
+        self.assertFalse(any(r['action'] == 'replied' for r in w.s.data['outbox']))
+
+    def test_real_narration_positive_and_retirement(self):
+        self.memo.update(stage='await_agent', dispatched_ts=time.time() - 5)
+        w = self.fixture.w
+        with patch.object(iw, 'on_call', return_value=False), patch.object(iw.mc_, 'probe_audio', return_value={'duration': .2}):
+            w._narrate(dict(key=self.memo['key'], mid=MEMO, cid=self.memo['command_id'], agent=self.memo['agent'],
+                n=1, seq=1, spoken='Working on it', line='Working on it'))
+        rec = next(r for r in w.s.data['outbox'] if r['action'] == 'narrated')
+        row = self.authority.publications('car')[-1]
+        self.assertEqual(rec['data']['audio_generations'], {'progress_s3_key': row['generation']})
+        ev = proxy.push_event({'type': 'bloodbank.audio.memo.narrated', 'data': rec['data']})
+        self.assertIn('progress_s3_key', self.emit(ev))
+        self.authority.withdraw('car', 'progress', row['key'], row['generation'])
+        self.assertNotIn('progress_s3_key', self.emit(ev))
 
     def test_single_file_binds_both_names(self):
         w = self.fixture.w

@@ -1135,6 +1135,9 @@ class Watcher:
         # 45 s (or 20 min) transcription no longer stops discovery, polling and the heartbeat.
         self.mu = threading.RLock()
         self._publication_gates = {}
+        # Late managed facts are staged under mu but must not drain before the
+        # outer worker persists them without holding mu.
+        self._late_facts_pending = set()
         self.running: set[str] = set()
         # Pending intents are durable; neither status writes nor absent objects are consumer receipts.
         self._withdrawn_audio: dict[str, set[str]] = {}
@@ -1397,6 +1400,33 @@ class Watcher:
                                 'owner': self._owner_binding(record['owner'])}})
         return lambda: None
 
+    def _stage_replied_fact(self, memo, payload, owner):
+        """Under mu, stage only the captured owner's exact, locally active cursor.
+
+        The unlocked outbox revalidates the durable authority row and gate.
+        """
+        route = self.withdrawal_route
+        key = payload['reply_s3_key']
+        rows = [(gen, r) for gen, r in memo.get('authority_publications', {}).items()
+                if r.get('route') == route and r.get('key') == key and r.get('state') == 'active'
+                and r.get('cursor', {}).get('kind') == 'reply'
+                and self._owner_binding(r.get('owner', {})) == self._owner_binding(owner)]
+        if len(rows) != 1:
+            raise ValueError('no unique replied publication for captured owner')
+        generation, record = rows[0]
+        if (not record or record.get('state') != 'active' or not record.get('visible')
+                or memo.get('authority_cursors', {}).get(self._cursor_id(record)) != generation
+                or record.get('cursor', {}).get('kind') != 'reply'
+                or self._owner_binding(record.get('owner', {})) != self._owner_binding(owner)
+                or not self._reply_current(memo, owner)):
+            raise ValueError('replied publication is not current for captured owner')
+        event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'holocene:publication:{generation}:replied'))
+        if not hasattr(self, '_late_facts_pending'):
+            self._late_facts_pending = set()
+        self._late_facts_pending.add(event_id)
+        self._publication_fact('replied', memo, payload, generation)
+        return event_id
+
     def _drop_publication_effects(self, generation):
         """Under mu: dropping one retired nonce never drops a later same-key event."""
         box = self.s.data.get('outbox', [])
@@ -1421,6 +1451,8 @@ class Watcher:
                     if not box or time.time() - getattr(self, 'outbox_blocked_at', 0) < OUTBOX_RETRY_S:
                         return
                     rec = copy.deepcopy(box[0])
+                    if rec.get('event_id') in getattr(self, '_late_facts_pending', set()):
+                        return
                 publication = rec.get('publication')
                 gate = self._publication_gate(publication['generation']) if publication else None
                 try:
@@ -4149,6 +4181,16 @@ class Watcher:
             owner = self._reply_owner(m, selected=False)
         with self._audio_attempt(m, owner):
             self._step_mirror(m)
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            # Snapshot/write without the outer watcher mutex; staged late facts
+            # cannot drain until this save succeeds.
+            with self.mu:
+                persisted = set(getattr(self, '_late_facts_pending', ()))
+            self.s.save()
+            with self.mu:
+                if hasattr(self, '_late_facts_pending'):
+                    self._late_facts_pending.difference_update(persisted)
+            self.flush_outbox()
 
     def _step_mirror(self, m: dict) -> None:
         """Who speaks the reply, the car or the phone (the Earshot copy), then the replied fact. Resumable: a restart
@@ -4200,7 +4242,7 @@ class Watcher:
                     and not self._reply_current(m, up['voice_owner'])):
                 raise StageError('tts', 'voice_round_changed', 'mirror belongs to an older rendered owner', retryable=False)
             parts_n = up["chunks"]
-            self.fact("replied", m, {
+            replied_payload = {
                 "reply_s3_key": rkey, "reply_text": m["reply_text"], "reply_chars": len(m["reply_text"]),
                 "spoken_chars": up["spoken_chars"], "command_id": m.get("command_id"), "profile": m.get("profile"),
                 "session_id": m.get("session_id"), "agent_seconds": m.get("agent_seconds"),
@@ -4236,7 +4278,15 @@ class Watcher:
                 "model_override": m.get("model_override"),
                 # the fast desk's turn this reply belongs to (only on a memo the desk decided)
                 **({"conv": {k: m["conv"].get(k) for k in ("conv_id", "sid", "turn", "action", "path")}}
-                   if isinstance(m.get("conv"), dict) else {})})
+                   if isinstance(m.get("conv"), dict) else {})}
+            if getattr(self, 'withdrawal_coordinator', None) is None:
+                self.fact('replied', m, replied_payload)
+            else:
+                if (not self._reply_current(m, up['voice_owner'])
+                        or (m.get('reply_up') or {}).get('voice_owner') != up['voice_owner']
+                        or (m.get('reply_up') or {}).get('rkey') != rkey):
+                    raise ValueError('mirror changed before replied staging')
+                self._stage_replied_fact(m, replied_payload, up['voice_owner'])
             fu = live_followup(m)
             if fu is not None:
                 fu.update(state="failed" if m.get("followup_failed") else "spoken", reply_key=rkey, ended_at=iso(now_utc()))
@@ -6659,8 +6709,11 @@ def main() -> int:
     lock.write(str(os.getpid()))
     lock.flush()
 
+    from withdrawal_composition import composition
     state = State(STATE_DIR)
-    w = Watcher(state)
+    # An explicitly incomplete/invalid authority configuration aborts startup;
+    # it must never fall back to the unjournaled legacy publisher.
+    w = Watcher(state, **composition(os.environ, mc_.mc, mc_.BUCKET))
     w.lane_probe = LaneProbe()
     w.lane_probe.start()
     w.status_writer.start()
