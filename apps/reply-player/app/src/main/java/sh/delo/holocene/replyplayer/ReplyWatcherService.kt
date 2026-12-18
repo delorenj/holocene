@@ -52,9 +52,10 @@ class ReplyWatcherService : Service() {
     private suspend fun pollLoop() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val http = OkHttpClient.Builder().callTimeout(2, TimeUnit.SECONDS).build()
-        // Source seam only, deliberately not a page/Intent/global install switch.
-        val admission = ReplyAdmission("unprovisioned", "unprovisioned", null,
-            AtomicAdmissionStore(File(filesDir, "withdrawal-ledger")))
+        // Explicit native Application opt-in only; no UI, Intent or preference enables it.
+        val config = try { (application as? ReplyPlayerAuthorityProvider)?.replyPlayerAuthority() } catch (_: Exception) { null }
+        val admission = ReplyPlayerComposition.admission(config,
+            AtomicAdmissionStore(File(filesDir, "withdrawal-ledger")), http)
         val engine = createPipeline(admission, HttpReplyObjects(http), LocalPlayback(cacheDir), object : PlayedStore {
             override fun contains(generation: String) = generation in (prefs.getStringSet("completed_generations", emptySet()) ?: emptySet())
             override fun latestKey() = prefs.getString("last_played_key", "") ?: ""

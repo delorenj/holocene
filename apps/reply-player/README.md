@@ -44,14 +44,21 @@ microphones, devices, real audio or live endpoints.
   orphan token with no matching live owner remains uncertain, not acknowledged.
   No receipt confirms other consumers.
 
-The **actual shipped constructor has a null authority**, so it fails closed
-before LIST/download/playback. There is no Intent, WebView, preference, environment
-or UI switch that turns the positive seam on. `AtomicAdmissionStore` refuses a
+The shipped Android Application does not implement `ReplyPlayerAuthorityProvider`,
+so it remains fail-closed before LIST/download/playback. A trusted native
+Application can explicitly supply an HTTPS `/v1/withdrawal` endpoint bound by
+its adapter to the exact route/enrollment and a bearer issued through the existing
+registry. The client disallows redirects, retries and cleartext and bounds bodies
+and call time; snapshots are independently scope-checked. There is no Intent,
+WebView, preference, environment or UI switch. No credential or enrollment is
+created here. A host integration must provide safe native credential custody and
+coordinate credential revocation with in-flight calls; this source seam alone is
+not an enrollment or revocation solution. `AtomicAdmissionStore` refuses a
 missing/corrupt runtime journal; it does not silently re-enroll after data loss.
-Authenticated transport, explicit enrollment/scope, journal provisioning and
-runtime rollout belong to HOLOC-120 / parent HOLOC-119, not this source ticket.
-No real deployment or playback is claimed. Older journal versions fail closed;
-there is no silent migration that discards unresolved output obligations.
+Provisioning that journal, exposing an endpoint, enabling the provider and runtime
+rollout remain separate work. No real deployment or playback is claimed. Older
+journal versions fail closed; there is no silent migration that discards unresolved
+output obligations.
 
 The independent rejection of `59c91be` is preserved verbatim at
 `services/upload-proxy/evidence/HOLOC-122-review-59c91be.md`. Its three findings
@@ -68,8 +75,12 @@ GRADLE_USER_HOME=/home/delorenj/.gradle \
 heavy bash ./gradlew --offline --no-daemon :app:testDebugUnitTest
 ```
 
-Tests are JVM-only, with synthetic wire, in-memory durable-store doubles,
-synthetic XML/raw bytes and a fake player through the real service factory.
-Android MediaPlayer/device audio routing and distribution are separate runtime
-acceptance, not inferred from those tests. Mobile versions ship only through
-mobile-deploy-hub; this ticket does not bump or install a version.
+Private JVM checks use synthetic object bytes and playback through the service
+factory. `ProducerInteropTest` also invokes the real Python Coordinator,
+Authority and Adapter with a typed synthetic Principal in private user/network
+namespaces; an OkHttp interceptor bridges requests to the adapter rather than
+opening a socket. It tests producer wire, exact receipt echo and same-key reuse,
+not TLS, an actual Android process crash, MediaPlayer or a real device. Android
+MediaPlayer/device audio routing and distribution are separate runtime acceptance.
+Mobile versions ship only through mobile-deploy-hub; this ticket does not bump
+or install a version.
