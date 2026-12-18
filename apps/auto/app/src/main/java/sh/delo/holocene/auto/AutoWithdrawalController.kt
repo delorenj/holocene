@@ -81,6 +81,9 @@ internal class AudioLease internal constructor(
     /** A release failed or its player is gone: the controller keeps retrying it, never the lease's owner alone. */
     fun retain() { synchronized(this) { if (state == LeaseState.HANDED) retained = true } }
 
+    /** A handle exists and its release was refused: it may still be sounding. */
+    internal fun stuck(): Boolean = synchronized(this) { state == LeaseState.HANDED && retained }
+
     internal fun needsRetry(): Boolean = synchronized(this) { state == LeaseState.HANDED && retained && release != null && !retrying }
 
     /** Controller-side retry of an attached, unconfirmed release. True only when it was confirmed. */
@@ -209,6 +212,9 @@ internal class AutoWithdrawalController(
 
     /** Leases still waiting in the speech queue: the host reconciles them against the queue's live clips. */
     fun queuedLeases(): List<AudioLease> = leases.values.filter { it.state() == LeaseState.QUEUED }
+
+    /** True while any handle of this process (whichever player or host made it) has an unconfirmed release. */
+    fun stuckHandles(): Boolean = leases.values.any { it.stuck() }
 
     /** Every lease that is not yet confirmed closed in the journal (diagnostics and tests). */
     fun outstandingLeases(): List<AudioLease> = leases.values.toList()

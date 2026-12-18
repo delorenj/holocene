@@ -813,7 +813,9 @@ class AgentPadHost(
             if (bytes == null || bytes.isEmpty()) return
             activity.runOnUiThread {
                 if (web != null) speech.replyChunk(id, index, total, bytes, ReplyFocus.ext(ext), WithdrawalAdmission.metadata(generation),
-                    beforeOffer = { speech.stopSummary(); digestBridge.interrupt() })
+                    beforeOffer = { speech.stopSummary(); digestBridge.interrupt() },
+                    // A denied first chunk means nothing was queued: the page must hear it, not wait for a phase that never comes.
+                    denied = { js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','withdrawal_authority_unavailable')") })
             }
         }
 

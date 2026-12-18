@@ -105,9 +105,14 @@ class ReplyPlayer internal constructor(
             failed.add(a); a.reopen(); a.lease?.retain(); inflight.decrementAndGet()
         }
     }
+    /** Handles the controller already confirmed gone (it retries them after this player is replaced) no longer count. */
+    private fun settled(): Boolean {
+        failed.removeAll { it.lease?.live == false }
+        return failed.isEmpty() && inflight.get() == 0
+    }
     fun retryReleases(): Boolean {
         failed.toList().forEach { releaseAttempt(it) }
-        return failed.isEmpty() && inflight.get() == 0
+        return settled()
     }
     private var focus = false
     private var paused = false
@@ -130,6 +135,7 @@ class ReplyPlayer internal constructor(
                             expiresAt: Long?, admit: () -> Boolean, lease: AudioLease?) {
         if (destroyed) { lease?.discard(); onPhase?.invoke(id, "error", "player_destroyed"); return }
         release(keepFocus)
+        settled()
         if (failed.isNotEmpty()) retryReleases()
         if (failed.isNotEmpty()) {
             lease?.discard()
@@ -228,7 +234,7 @@ class ReplyPlayer internal constructor(
         if (tracker.current == null) abandon()
     }
     /** True when every handle is confirmed released (nothing failed or still in flight). */
-    fun stop(): Boolean { tracker.clear(); release(false); return failed.isEmpty() && inflight.get() == 0 }
+    fun stop(): Boolean { tracker.clear(); release(false); return settled() }
     /** The owner is gone: stop now; unconfirmed handles stay with their leases for the controller to retry. */
     fun destroy() { destroyed = true; stop() }
     private fun release(keepFocus: Boolean): Boolean {

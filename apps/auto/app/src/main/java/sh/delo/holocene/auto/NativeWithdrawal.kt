@@ -27,6 +27,9 @@ internal object NativeWithdrawal {
      * A provider for one configured native scope, or null (deny) when the configuration cannot be trusted:
      * a bad endpoint, an unsafe scheme, or a journal that is missing, corrupt or bound to another scope.
      * One controller per provider, so every speech host in the process shares the same leases and retries.
+     *
+     * Reads the journal from disk (a replay), so call it from a worker thread during native composition, never from
+     * the main thread or from a speech host's constructor. [current] only returns an already composed provider.
      */
     fun configured(endpoint: String, routeId: String, enrollmentId: String,
                    credentials: CredentialResolver, journal: File): NativeWithdrawalProvider? = try {
@@ -34,7 +37,7 @@ internal object NativeWithdrawal {
             AutoWithdrawalFileStore(journal))
     } catch (_: Exception) { null }
 
-    /** Same, for an already built source and store (the unit tests' seam). Never initializes the store. */
+    /** Same, for an already built source and store (the unit tests' seam). Never initializes the store. Worker thread only. */
     fun fromSource(source: AutoWithdrawalSource, store: AutoWithdrawalStore): NativeWithdrawalProvider? {
         val controller = AutoWithdrawalController.create(source, store)
         if (controller.outstandingTokens() == null) return null // unreadable, foreign or corrupt journal: deny

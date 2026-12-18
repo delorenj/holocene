@@ -71,6 +71,7 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         w.producer.withdraw("replies", key, unseen) // withdrawn before the app ever saw it active
         val live = w.producer.publish("replies", "replies/live.ogg", other)
         w.boot()
+        assertNotNull("positive control: trust is up, so the denials below are the generations' own", w.controller.readSnapshot())
         w.controller.maintain(); w.main.pump()
         assertTrue("an unseen withdrawal is not ours to acknowledge", w.bridge.posts.isEmpty())
 
@@ -80,6 +81,9 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         assertEquals(3, w.host.denied.size); assertTrue(w.backend.clips.isEmpty()); assertTrue(w.tokens().isEmpty())
         w.controller.maintain(); w.main.pump()
         assertTrue(w.bridge.posts.isEmpty())
+        w.host.reply("replies/live.ogg", other, Fx.generation(live, "replies/live.ogg", other))
+        assertEquals("the same host does play the live generation with its own bytes", 3, w.host.denied.size)
+        assertEquals(1, w.backend.clips.single().started.get()); assertEquals(listOf(live), w.tokens().values.toList())
     }
 
     @Test fun receiptWaitsForEveryOutstandingTokenOfTheGeneration() {
@@ -212,6 +216,34 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         assertEquals(setOf(g), w.tokens().values.toSet()); assertNotEquals(firstToken, w.tokens().keys.single())
     }
 
+    @Test fun aPrepareThatThrowsLeavesNoHandleAndReleasesItsToken() {
+        val w = world(); val a = Fx.audio("a")
+        val g = w.producer.publish("replies", key, a)
+        w.boot()
+        w.backend.failPrepare = true
+        w.host.reply(key, a, Fx.generation(g, key, a))
+        assertTrue(w.backend.clips.isEmpty())
+        assertTrue("no handle ever existed: the intent is closed", w.tokens().isEmpty())
+        assertTrue(w.host.phases.toString(), w.host.phases.any { it.startsWith("$key:error:player_IllegalStateException") })
+        assertNull(w.host.arbiter.current)
+        assertTrue(w.bridge.posts.isEmpty())
+    }
+
+    @Test fun aWithdrawalBeforeTheHandleReportsPreparedNeverStartsItAndStillReleasesItOnce() {
+        val w = world(); val a = Fx.audio("a")
+        val g = w.producer.publish("replies", key, a)
+        w.boot()
+        w.backend.deferPrepared = true
+        w.host.reply(key, a, Fx.generation(g, key, a))
+        val clip = w.backend.clips.single(); assertEquals(0, clip.started.get())
+        w.producer.withdraw("replies", key, g)
+        w.controller.maintain(); w.main.pump()
+        assertEquals(1, clip.releases.get())
+        clip.reportPrepared(); w.main.pump() // the late callback of a handle that is already gone
+        assertEquals("a handle that was cut is never started", 0, clip.started.get()); assertEquals(1, clip.releases.get())
+        assertTrue(w.tokens().isEmpty()); assertEquals(1, w.bridge.posts.size)
+    }
+
     @Test fun aPageSnapshotNeverGrantsNativeTrust() {
         val w = world(); val a = Fx.audio("a")
         val g = w.producer.publish("replies", key, a)
@@ -230,13 +262,54 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         bare.path.withdrawalSignal(pageRaw); bare.main.pump()
         assertFalse("no controller: no trust root at all", bare.path.permits(a, gen, "replies"))
         bare.reply(key, a, gen); bare.progress("m", 1, a, gen); bare.chunk("c", 1, 2, a, gen)
-        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), bare.denied.toList())
+        assertEquals("a denied REPLY and a denied first CHUNK each tell the page; a denied progress line has no page id",
+            listOf(NativeAudioPath.UNAVAILABLE, NativeAudioPath.UNAVAILABLE), bare.denied.toList())
         assertTrue(bare.backend.clips.isEmpty()); assertTrue(bare.arbiter.queued.isEmpty()); assertNull(bare.arbiter.current)
 
         w.bridge.offline = false // only the native refresh grants trust
         w.host.path.withdrawalSignal(pageRaw); w.main.pump()
         assertEquals(pageRaw, w.controller.readSnapshot())
         assertTrue(w.host.path.permits(a, gen, "replies"))
+    }
+
+    @Test fun aDeniedFirstChunkIsReportedOnceAndNothingIsQueued() {
+        val bare = Host(null, FakeBackend(), Main()); val a = Fx.audio("a")
+        val gen = Fx.generation("f".repeat(32), "replies/c.ogg", a)
+        bare.chunk("c", 2, 3, a, gen)
+        assertTrue("a later chunk's denial is a gap the stream's own timeout reports, not a second page error", bare.denied.isEmpty())
+        bare.chunk("c", 1, 3, a, gen)
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), bare.denied.toList())
+        assertTrue(bare.backend.clips.isEmpty()); assertTrue(bare.arbiter.queued.isEmpty()); assertNull(bare.arbiter.current)
+    }
+
+    @Test fun aResetThatWipesTheMainQueueDoesNotWedgeLaterReconciliation() {
+        val w = world()
+        val bytes = (1..3).map { Fx.audio("r$it") }
+        val ids = bytes.mapIndexed { i, b -> w.producer.publish("progress", "progress/r-${i + 1}.ogg", b) }
+        w.boot()
+        fun gen(i: Int) = Fx.generation(ids[i], "progress/r-${i + 1}.ogg", bytes[i])
+        w.host.progress("m1", 1, bytes[0], gen(0)); w.host.progress("m1", 2, bytes[1], gen(1))
+        assertEquals(setOf(ids[0], ids[1]), w.tokens().values.toSet())
+
+        // SpeechHost.reset(): the queue reset posts a reconcile that the main-queue wipe then deletes.
+        w.host.reset()
+        assertTrue("the reset closes what played and what never did", w.tokens().isEmpty())
+        assertEquals(1, w.backend.clips.single().releases.get())
+
+        w.host.advance(SpeechArbiter.HALT_DRAIN_MS + 1)
+        w.host.progress("m2", 1, bytes[0], gen(0))   // plays
+        w.host.progress("m2", 2, bytes[0], gen(0))   // queued, same generation as the playing clip
+        w.host.progress("m2", 3, bytes[2], gen(2))   // supersedes the queued one
+        assertEquals("the superseded clip's token is released although a reset wiped the queue before", 2, w.tokens().size)
+        assertEquals(setOf(ids[0], ids[2]), w.tokens().values.toSet())
+        val playing = w.backend.clips.last(); assertEquals(1, playing.started.get())
+
+        val request = w.producer.withdraw("progress", "progress/r-1.ogg", ids[0])
+        w.controller.maintain(); w.main.pump()
+        assertEquals("the trust change still cuts the playing clip", 1, playing.releases.get())
+        assertEquals("and the receipt is not held back by a leaked token", 1, w.bridge.posts.size)
+        assertEquals(request, (StrictJson.parse(w.bridge.posts.single()) as Map<*, *>)["request_id"])
+        assertFalse(w.tokens().values.contains(ids[0]))
     }
 
     @Test fun offlineSourceDeniesAndNeverFallsBackToTheLastSnapshot() {

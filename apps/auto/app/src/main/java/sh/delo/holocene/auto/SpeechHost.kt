@@ -276,8 +276,8 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
 
     /** Chunk [index] of [total] of the reply [id] (the page sends them in order as they arrive). */
     fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null,
-                   beforeOffer: (() -> Unit)? = null) =
-        audio.replyChunk(id, index, total, bytes, ext, generation, beforeOffer)
+                   beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) =
+        audio.replyChunk(id, index, total, bytes, ext, generation, beforeOffer, denied)
 
     fun stopReply(id: String?) {
         audio.noteStop(id)
@@ -347,9 +347,11 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
 
     fun reset() {
         arbiter.reset()
-        audio.afterReset()
         recordingFocus.release()
         main.removeCallbacksAndMessages(null)
+        // After the wipe, never before: it also deleted this path's coalesced posts (reconcile, adopt, a grant's drain),
+        // so everything they would have done is redone, and every latch they would have cleared is cleared, here.
+        audio.afterReset()
     }
 
     fun shutdown() {

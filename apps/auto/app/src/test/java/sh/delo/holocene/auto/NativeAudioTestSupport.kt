@@ -132,22 +132,29 @@ internal class Main {
     private val queue = ConcurrentLinkedQueue<() -> Unit>()
     val post: (() -> Unit) -> Unit = { queue.add(it) }
     fun pump(): Int { var n = 0; while (true) { (queue.poll() ?: return n)(); n++ } }
+    /** Handler.removeCallbacksAndMessages(null): everything posted and not yet run is gone. */
+    fun clear() { queue.clear() }
 }
 
 /** A fake audio backend: every prepared handle is recorded, preparation and release can be held or refused. */
 internal class FakeBackend : ReplyBackend {
-    inner class Clip(private val completed: (ReplyBackend.Clip) -> Unit) : ReplyBackend.Clip {
+    inner class Clip(private val prepared: (ReplyBackend.Clip) -> Unit, private val completed: (ReplyBackend.Clip) -> Unit) : ReplyBackend.Clip {
         val started = AtomicInteger()
         val releases = AtomicInteger()
         override fun start() { started.incrementAndGet() }
         override fun pause() = Unit
         override fun durationSeconds() = 1.0
         override fun release(): Boolean { releases.incrementAndGet(); releaseGate?.await(30, TimeUnit.SECONDS); return releaseAllowed }
+        fun reportPrepared() = prepared(this)
         fun complete() = completed(this)
     }
     val clips = CopyOnWriteArrayList<Clip>()
     @Volatile var releaseAllowed = true
     @Volatile var releaseGate: CountDownLatch? = null
+    /** prepare() throws (after discarding its own partial state, as the contract demands): no handle exists. */
+    @Volatile var failPrepare = false
+    /** The backend reports 'prepared' only when the test says so ([Clip.reportPrepared]), like a real async player. */
+    @Volatile var deferPrepared = false
     @Volatile var prepareGate: CountDownLatch? = null
     val prepareEntered = AtomicInteger()
     override fun acquireFocus(onChange: (Int) -> Unit) = true
@@ -156,8 +163,9 @@ internal class FakeBackend : ReplyBackend {
                          completed: (ReplyBackend.Clip) -> Unit, error: (ReplyBackend.Clip, String) -> Unit): ReplyBackend.Clip {
         prepareEntered.incrementAndGet()
         prepareGate?.await(30, TimeUnit.SECONDS)
-        val clip = Clip(completed).also { clips.add(it) }
-        prepared(clip)
+        if (failPrepare) throw IllegalStateException("backend refused to prepare")
+        val clip = Clip(prepared, completed).also { clips.add(it) }
+        if (!deferPrepared) prepared(clip)
         return clip
     }
 }
@@ -219,7 +227,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
         path.reply(id, bytes, "ogg", generation, null) { denied.add(it) }; main.pump()
     }
     fun chunk(id: String, index: Int, total: Int, bytes: ByteArray, generation: AudioGeneration?) {
-        path.replyChunk(id, index, total, bytes, "ogg", generation, null); main.pump()
+        path.replyChunk(id, index, total, bytes, "ogg", generation, null) { denied.add(it) }; main.pump()
     }
     fun progress(memo: String, seq: Int, bytes: ByteArray, generation: AudioGeneration?) {
         path.progress(memo, seq, bytes, "ogg", generation); main.pump()
@@ -227,8 +235,10 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
     /** The queue's own wake-up (the real host posts it delayed): time passed, ask the arbiter to look again. */
     fun advance(ms: Long) { now += ms; arbiter.tick(); main.pump() }
     fun stopReply(id: String) { path.noteStop(id); arbiter.cancel(id, "stopped"); main.pump() }
-    /** SpeechHost.shutdown(): reset the queue, then destroy the output path. */
-    fun shutdown() { arbiter.reset(); path.afterReset(); path.destroy(); main.pump() }
+    /** SpeechHost.reset(), in its exact order: reset the queue, wipe the main queue, then let the output path redo what the wipe lost. */
+    fun reset() { arbiter.reset(); main.clear(); path.afterReset(); main.pump() }
+    /** SpeechHost.shutdown(): reset, then destroy the output path. */
+    fun shutdown() { reset(); path.destroy(); main.pump() }
 }
 
 internal object Fx {

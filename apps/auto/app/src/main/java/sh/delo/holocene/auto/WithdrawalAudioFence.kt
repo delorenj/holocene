@@ -30,6 +30,9 @@ class WithdrawalAudioFence(private val admission: WithdrawalAdmission, private v
     }
     fun refresh(): Boolean = refreshAndPrune()
 
+    /** The host's queue was reset and its posted work wiped: nothing is scheduled any more, and nothing is pending. */
+    fun reset() { scheduled = false; pending.clear(); pendingAll = false }
+
     fun snapshot(raw: String) {
         admission.snapshot(raw)
         captureInvalid(); prune()

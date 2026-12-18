@@ -101,9 +101,11 @@ internal class NativeAudioPath(
     }
 
     fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration?,
-                   beforeOffer: (() -> Unit)? = null) {
+                   beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) {
         val clip = SpeechPart.Clip(bytes, ext, generation)
-        admit("replies", clip, id, null) { lease ->
+        // Only a denied FIRST chunk is reported: nothing was queued, so no phase would ever follow. A later denied chunk
+        // leaves a gap that the stream's own chunk timeout ends with an explicit error.
+        admit("replies", clip, id, { why -> if (index == 1) denied?.invoke(why) }) { lease ->
             beforeOffer?.invoke()
             clip.lease = lease
             arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, clip)
@@ -167,6 +169,11 @@ internal class NativeAudioPath(
     private fun playClip(id: String, clip: SpeechPart.Clip, channel: String, keepFocus: Boolean, fail: (String) -> Unit) {
         val lease = clip.lease
         if (lease == null || !lease.live) { fail(UNAVAILABLE); return }
+        // A handle whose release could not be confirmed (by any earlier player or host of this process) may still be
+        // sounding: nothing new starts over it. The controller keeps retrying it; the next clip finds it gone.
+        if (controller?.stuckHandles() == true) {
+            controller.maintain(); lease.discard(); fail("player_release_unconfirmed"); return
+        }
         player.playLeased(id, clip.bytes, clip.ext, keepFocus, false, null,
             { permits(clip.bytes, clip.generation, channel) }, lease)
     }
@@ -178,7 +185,8 @@ internal class NativeAudioPath(
      */
     fun start(u: Utterance, channel: String, valid: () -> Boolean, onClip: (String, String, String) -> Unit) {
         begin(u, channel) { ok ->
-            if (!valid()) return@begin
+            // Halted or replaced while a fresh lease was being reserved: it never reaches a player, so it is closed now.
+            if (!valid()) { reconcile(); return@begin }
             val clip = u.parts.filterIsInstance<SpeechPart.Clip>().firstOrNull()
             if (!ok || clip == null) post { if (arbiter.current === u) arbiter.cancel(u.id, UNAVAILABLE) }
             else playClip(u.id, clip, channel, false) { why -> onClip(u.id, "error", why) }
@@ -217,7 +225,12 @@ internal class NativeAudioPath(
     private fun discardMail() { while (true) { (mail.poll() ?: return).lease?.discard() } }
 
     /** The queue was reset (page torn down): nothing may stay reserved on behalf of it. */
-    fun afterReset() { resetEpoch++; discardMail(); reconcile() }
+    fun afterReset() {
+        resetEpoch++
+        // The host wiped its main queue just before this: the posts that would have cleared these latches are gone.
+        adopting.set(false); reconciling.set(false); fence.reset()
+        discardMail(); reconcile(); adopt()
+    }
 
     /** The host is gone. Handles that cannot be confirmed released stay on their leases for the controller. */
     fun destroy() {

@@ -115,9 +115,15 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
     @Test fun sourceHasNoClockNoParkedOnlyGateNoPageTrustAndNoProductionEnablement() {
         val dir = File("src/main/java/sh/delo/holocene/auto")
         val native = listOf("AutoWithdrawalController.kt", "NativeAudioPath.kt", "NativeWithdrawal.kt", "AutoWithdrawalJournal.kt")
+        val clocks = listOf("schedule(", "scheduleAtFixedRate", "scheduleWithFixedDelay", "newScheduled", "SystemClock.sleep", "LockSupport.park", "timer(", "fixedRateTimer", "Choreographer")
+        // The player owns no clock either (its one Looper use is the Android focus-listener handler, which schedules nothing).
+        val player = File(dir, "ReplyPlayer.kt").readText()
+        for (token in listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(") + clocks) {
+            assertFalse("ReplyPlayer.kt must not schedule anything ($token)", player.contains(token))
+        }
         for (name in native) {
             val text = File(dir, name).readText()
-            for (token in listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(", "Looper", "Handler(")) {
+            for (token in listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(", "Looper", "Handler(") + clocks) {
                 assertFalse("$name must not schedule anything ($token)", text.contains(token))
             }
             for (token in listOf("PadMode", "isDriving", "DRIVING", "parked")) {
@@ -133,6 +139,12 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         assertFalse("the host never builds a page-fed admission", host.contains("WithdrawalAdmission("))
         assertEquals("the only direct player.play is the SUMMARY path", 1, Regex("""player\.play\(""").findAll(host).count())
         assertTrue(host.contains("NativeAudioPath("))
+        // reset() wipes the main queue, and with it the posts that clear NativeAudioPath's coalescing latches: the path
+        // must be told AFTER the wipe (SpeechHost cannot run in a unit test; the Host harness mirrors this exact order).
+        val reset = host.substringAfter("fun reset()").substringBefore("fun shutdown()")
+        val wipe = reset.indexOf("main.removeCallbacksAndMessages(null)"); val after = reset.indexOf("audio.afterReset()")
+        assertTrue("reset() must wipe the main queue and then call audio.afterReset()", wipe in 0 until after)
+        assertTrue("reset() resets the queue before anything else", reset.indexOf("arbiter.reset()") in 0 until wipe)
         assertFalse("AgentPad must not decide admission from a synchronous page check", File(dir, "AgentPad.kt").readText().contains("permitsAudio("))
     }
 }
