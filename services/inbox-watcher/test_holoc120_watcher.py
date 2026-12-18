@@ -692,6 +692,9 @@ os._exit(99)
         # generations must retire; the car and sibling phone text stay active.
         state.memos[m['key']].pop('earshot_key')
         state.memos[m['key']].pop('narr_key')
+        for record in state.memos[m['key']]['authority_publications'].values():
+            if record['cursor']['kind'] == 'narr_key':
+                record.pop('announcement')  # lose the durable whole-frame cursor, not just its local cache
         watcher = iw.Watcher(state, withdrawal_coordinator=self.w.withdrawal_coordinator,
             withdrawal_route='car', withdrawal_routes=self.w.withdrawal_routes)
         self.addCleanup(lambda: [p.shutdown(wait=True) for p in watcher.pools.values()])

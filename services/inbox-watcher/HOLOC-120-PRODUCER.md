@@ -58,13 +58,20 @@ Ordering is:
 4. Recheck local captured owner/fence under mu, stage only the actual cursor,
    persist cursor and `authority_cursors[route,key]=nonce` with the exact owner.
    Facts, push hints, StatusWriter queue puts and stage-transition status are
-   deferred effects, NOT executed by this staging callback.
+   deferred effects, NOT executed by this staging callback; durable fact
+   obligations are saved in the outbox as part of staging.
 5. Recheck admission, then `mark_announced` outside mu. Only now may the
    authority serve a successful snapshot containing the generation.
-6. After mark succeeds, refresh call policy unlocked where applicable, recheck
-   exact local admission under mu, save, admit this nonce's advertisement gate,
-   and execute deferred facts/status/stage effects. No voiced fact is queued
-   for a failed unannounced mark or failed staged cursor save.
+6. Before mark, persist each managed voiced/narrated fact in the real outbox,
+   bound to the generation, owner and stable UUID. After mark succeeds, refresh
+   call policy unlocked where applicable, recheck the owner, save and admit its
+   gate. The unlocked outbox checks the active announced exact generation,
+   current owner and cursor under the gate before sending with `bb-emit --id`
+   and `--ack`. Only a matching stream PubAck permits a durable outbox removal.
+   Recovery retries the identical event ID and payload; broker deduplication is
+   bounded by its configured window, so this is at-least-once, not an
+   exactly-once promise. No managed fact is sent for unannounced or retired
+   generations. Already-admitted sends are joined before durable retirement.
 
 Concurrent tick/status requests scrub staged keys before queueing. Each actual
 StatusWriter send also checks its immutable nonce-bound gates; a pending stale
@@ -72,7 +79,10 @@ document cannot resurrect a retired nonce, and a new nonce at the same bare key
 has its own independent gate. Retirement closes admission nonblockingly and
 joins already-admitted status object I/O **outside mu, before** durable
 retirement. It cannot unsend a previously valid advertisement; consumers still
-must fence withdrawals. These process-local gates are not receipts.
+must fence withdrawals. These process-local gates are not receipts. Narration
+is a whole generation-bound frame (`spoken_seq`, `spoken_key`, and `narration`),
+not a key-only scrub: the last valid prior frame remains available while a newer
+one is staged or retired. Queued frames recheck current ownership at send.
 
 Hold/narration and phone publishers refresh call state **after** object I/O
 (bypassing the pre-PUT call cache), before finish/mark, and before external

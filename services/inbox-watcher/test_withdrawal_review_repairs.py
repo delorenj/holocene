@@ -327,7 +327,11 @@ class WatcherReviewRepairs(unittest.TestCase):
             return True, ''
         self.w.status_writer = iw.StatusWriter(upload=upload)
         self.speak(m)
-        self.w.fact_fast.assert_called_once()
+        # Managed announcements now enter the durable real outbox instead of a
+        # mocked legacy fact_fast call. This fixture forbids the bus subprocess.
+        self.assertEqual([rec['action'] for rec in self.w.s.data['outbox']], ['voiced'])
+        self.assertEqual(self.w.s.data['outbox'][0]['publication']['generation'],
+                         a.publications('car')[0]['generation'])
         self.assertTrue(a.publications('car')[0]['announced'])
         writer = threading.Thread(target=self.w.status_writer.drain); writer.start()
         self.assertTrue(entered.wait(3))

@@ -59,7 +59,13 @@ class Coordinator:
                     published(generation)
                 return generation
             except BaseException:
-                if retiring is not None:
-                    retiring(generation)
-                self.authority.fail_publication(generation)
+                # A caller cleanup failure must never strand a successful
+                # authoritative advertisement. Watcher's callback closes and
+                # joins its gate first; generic callback errors retain their
+                # diagnostic context while durable cleanup still runs.
+                try:
+                    if retiring is not None:
+                        retiring(generation)
+                finally:
+                    self.authority.fail_publication(generation)
                 raise

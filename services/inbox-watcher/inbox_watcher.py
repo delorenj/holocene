@@ -824,10 +824,11 @@ class StatusWriter:
         self._confirmed: dict[str, int] = {}
         self._forbidden: dict[str, set[str]] = {}
         self._publications = {}
+        self._narrations = {}
         self._last_err: str | None = None
         self.written = 0
 
-    def put(self, key: str, doc: dict, *, publications=None) -> int:
+    def put(self, key: str, doc: dict, *, publications=None, narrations=None) -> int:
         with self._cv:
             version = self._versions.get(key, 0) + 1
             self._versions[key] = version
@@ -836,8 +837,11 @@ class StatusWriter:
             prior = self._pending.get(key)
             if prior:
                 self._publications.pop((key, prior[0]), None)
+                self._narrations.pop((key, prior[0]), None)
             self._pending[key] = (version, body)
             self._publications[key, version] = dict(publications or {})
+            self._narrations[key, version] = [(copy.deepcopy(frame), gate, current)
+                                                for frame, gate, current in (narrations or [])]
             self._cv.notify()
             return version
 
@@ -864,6 +868,15 @@ class StatusWriter:
                 parent = parent.get(field) if isinstance(parent, dict) else None
             if isinstance(parent, dict) and parent.get(path[-1]) == expected:
                 parent[path[-1]] = None
+        return doc
+
+    @staticmethod
+    def _apply_narration(doc, frames):
+        # spoken_seq alone triggers consumer LIST/selection. Treat the ENTIRE
+        # announcement as one nonce-bound value, with a prior-success fallback.
+        frame = next((frame for frame, gate, current in reversed(frames) if gate.active() and current()), None)
+        doc.update(copy.deepcopy(frame) if frame is not None else
+                   dict(spoken_seq=None, spoken_key=None, narration=None))
         return doc
 
     def forbid(self, key: str, objects) -> None:
@@ -898,14 +911,18 @@ class StatusWriter:
         try:
             with self._cv:
                 bindings = self._publications.get((key, version), {})
+                narrations = self._narrations.get((key, version), [])
             # Lock order is stable; retirement closes first, then joins outside
             # watcher mu. Stale queued documents are scrubbed at actual send,
             # not merely when a Python cursor happens to be cleared.
             with contextlib.ExitStack() as stack:
-                for gate in sorted(set(bindings.values()), key=id):
+                for gate in sorted(set(bindings.values()) | {gate for _, gate, _ in narrations}, key=id):
                     stack.enter_context(gate.io)
-                if bindings:
-                    body = json.dumps(self._scrub_publications(json.loads(body), bindings),
+                if bindings or narrations:
+                    doc = self._scrub_publications(json.loads(body), bindings)
+                    if narrations:
+                        doc = self._apply_narration(doc, narrations)
+                    body = json.dumps(doc,
                                       separators=(",", ":"), default=str).encode()
                 ok, err = self._upload(key, body)
         except Exception as exc:  # a transport exception retains exactly the same work as a failed response
@@ -914,6 +931,7 @@ class StatusWriter:
             with self._cv:
                 self._confirmed[key] = version
                 self._publications.pop((key, version), None)
+                self._narrations.pop((key, version), None)
             self.written += 1
             self._last_err = None
             return True
@@ -924,6 +942,7 @@ class StatusWriter:
             self._pending.setdefault(key, (version, body))
             if self._pending[key][0] != version:
                 self._publications.pop((key, version), None)
+                self._narrations.pop((key, version), None)
         return False
 
     def _once(self, wait=None) -> bool | None:
@@ -1299,6 +1318,10 @@ class Watcher:
                "--correlation", rec["memo_id"], "--ordering-key", f"memo:{rec['memo_id']}"]
         if rec.get("causation"):
             cmd += ["--causation", rec["causation"]]
+        if rec.get("event_id"):
+            # Existing bb-emit event API: stable envelope identity and a real
+            # stream PubAck, rather than interpreting a core-PUB PONG as ack.
+            cmd += ["--id", rec["event_id"], "--ack"]
         r = run(cmd, 20, stdin=json.dumps(rec["data"]))
         if r.returncode != 0:
             raise RuntimeError(f"bb-emit rc={r.returncode}: {r.stderr.strip()[-300:]}")
@@ -1306,6 +1329,118 @@ class Watcher:
             return json.loads(r.stdout.strip().splitlines()[-1])
         except (json.JSONDecodeError, IndexError):
             return {}
+
+    def _publication_fact(self, action, memo, payload, generation, *, fast=False):
+        """Stage a real outbox obligation; return only legacy in-memory work.
+
+        Managed records are persisted by finalize before mark. Sending is the
+        supported outbox path after mark, never this staging callback.
+        """
+        if generation is None:
+            return lambda: (self.fact_fast if fast else self.fact)(action, memo, payload)
+        record = memo['authority_publications'][generation]
+        event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'holocene:publication:{generation}:{action}'))
+        ids = record.setdefault('effect_ids', [])
+        if event_id not in ids:
+            ids.append(event_id)
+            self.s.data.setdefault('outbox', []).append({
+                'event_id': event_id, 'action': action, 'memo_id': memo['memo_id'], 'fast': fast,
+                'data': {'memo_id': memo['memo_id'], 's3_key': memo['key'], 'target_agent_id': memo['agent'],
+                         'occurred_at': iso(now_utc()), **copy.deepcopy(payload)},
+                'causation': memo.get('last_fact_id'),
+                'publication': {'memo_key': memo['key'], 'generation': generation, 'route': record['route'],
+                                'owner': self._owner_binding(record['owner'])}})
+        return lambda: None
+
+    def _drop_publication_effects(self, generation):
+        """Under mu: dropping one retired nonce never drops a later same-key event."""
+        box = self.s.data.get('outbox', [])
+        box[:] = [rec for rec in box if (rec.get('publication') or {}).get('generation') != generation]
+
+    def _flush_generation_outbox(self):
+        """Outermost unlocked boundary; serialize send/ack and retain retry ID.
+
+        No authority read, gate join or bus subprocess runs under Watcher.mu.
+        A gate joins an admitted send before cancellation can retire its nonce.
+        """
+        with self.mu:
+            if not hasattr(self, '_generation_outbox_mu'):
+                self._generation_outbox_mu = threading.Lock()
+            drain = self._generation_outbox_mu
+        if not drain.acquire(blocking=False):
+            return
+        try:
+            while True:
+                with self.mu:
+                    box = self.s.data.setdefault('outbox', [])
+                    if not box or time.time() - getattr(self, 'outbox_blocked_at', 0) < OUTBOX_RETRY_S:
+                        return
+                    rec = copy.deepcopy(box[0])
+                publication = rec.get('publication')
+                gate = self._publication_gate(publication['generation']) if publication else None
+                try:
+                    with gate.io if gate else contextlib.nullcontext():
+                        row = None
+                        if publication:
+                            rows = self.withdrawal_coordinator.authority.publications(publication['route'])
+                            row = next((r for r in rows if r['generation'] == publication['generation']), None)
+                        with self.mu:
+                            if not box or box[0] != rec:
+                                continue
+                            if publication:
+                                memo = self.s.memos.get(publication['memo_key'])
+                                record = (memo or {}).get('authority_publications', {}).get(publication['generation'])
+                                current_owner = (bool(memo and record) and
+                                                 (self._narration_owner_current(memo, record['owner'])
+                                                  if record.get('cursor', {}).get('kind') == 'narr_key'
+                                                  else self._reply_current(memo, record['owner'])))
+                                valid = (row and record and row['owner'] == publication['owner']
+                                         and self._owner_binding(record['owner']) == publication['owner']
+                                         and record.get('state') == 'active' and row['state'] == 'active'
+                                         and self._authority_cursor_matches(memo, record, dict(row, route=publication['route']))
+                                         and current_owner and rec['event_id'] in record.get('effect_ids', []))
+                                waiting = (row and row['state'] in ('pending', 'active')
+                                           and not row['announced'] and record and record.get('state') != 'retired'
+                                           and not self._cancelled(memo) and not self._owner_fenced(memo, record['owner']))
+                                if waiting:
+                                    return  # staged intent is durable but NOT publishable
+                                if not valid:
+                                    box.pop(0)
+                                    self.s.save()
+                                    continue
+                                if not row['announced'] or not gate.active():
+                                    return
+                        receipt = self._emit_raw(rec)
+                        if publication and (receipt.get('id') != rec['event_id'] or not receipt.get('stream')
+                                            or type(receipt.get('seq')) is not int or receipt['seq'] <= 0):
+                            raise RuntimeError('publication event missing matching stream acknowledgment')
+                        if publication and rec.get('fast') and PUSH_HINT_URL:
+                            hint = {key: rec['data'][key] for key in ('target_agent_id', *self.PUSH_HINT_KEYS)
+                                    if key in rec['data']}
+                            push_hint(rec['action'], rec['memo_id'], hint)
+                        with self.mu:
+                            if not box or box[0] != rec:
+                                continue
+                            box.pop(0)
+                            if publication:
+                                record.setdefault('effects_acked', []).append(rec['event_id'])
+                                memo['last_fact_id'] = rec['event_id']
+                            try:
+                                self.s.save()  # ack lost to a crash retries the SAME event ID
+                            except BaseException:
+                                box.insert(0, rec)
+                                if publication:
+                                    record['effects_acked'].remove(rec['event_id'])
+                                raise
+                            self.outbox_blocked_at = 0.0
+                except Exception as error:
+                    with self.mu:
+                        self.outbox_blocked_at = time.time()
+                    log('outbox_blocked', 'warn', memo_id=rec['memo_id'], stage=rec['action'],
+                        error=str(error)[:200])
+                    return
+        finally:
+            drain.release()
 
     def fact(self, action: str, m: dict, payload: dict) -> None:
         """Publish bloodbank.audio.memo.<action>. Failure queues it in the outbox (never lost, never blocks)."""
@@ -1404,13 +1539,14 @@ class Watcher:
             # Status is not revocation proof; stale publication remains unresolved.
             if getattr(self, 'withdrawal_coordinator', None) is not None:
                 bindings = {}
+                narration_frames = self._published_narrations(m)
+                doc = StatusWriter._apply_narration(doc, narration_frames)
                 cursors = m.get('authority_cursors', {})
                 for gen, record in m.get('authority_publications', {}).items():
                     current = cursors.get(self._cursor_id(record))
                     if current is None or current == gen:
                         kind = record.get('cursor', {}).get('kind')
                         paths = {'reply': [('reply_key',), ('conv', 'reply_key'), ('followup', 'reply_key')],
-                                 'narr_key': [('spoken_key',), ('narration', 'key')],
                                  'earshot_key': [('earshot_key',)],
                                  'earshot_text_key': [('earshot_text_key',)]}.get(kind, [])
                         for path in paths:
@@ -1418,7 +1554,8 @@ class Watcher:
                 # A staged cursor can be read by tick/status while mark waits.
                 # Never put that key in the queued bytes, even before send guard.
                 doc = StatusWriter._scrub_publications(doc, bindings)
-                return {destination: self.status_writer.put(destination, doc, publications=bindings)
+                return {destination: self.status_writer.put(destination, doc, publications=bindings,
+                                                             narrations=narration_frames)
                         for destination in destinations}
             return {destination: self.status_writer.put(destination, doc) for destination in destinations}
         except Exception as e:  # noqa: BLE001 - the car's view never stops the pipeline
@@ -1426,6 +1563,8 @@ class Watcher:
             return {}
 
     def flush_outbox(self) -> None:
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            return self._flush_generation_outbox()
         box = self.s.data["outbox"]
         if box and time.time() - self.outbox_blocked_at < OUTBOX_RETRY_S:
             return  # blocked a moment ago: do not fork bb-emit and log on every tick of an outage
@@ -1732,8 +1871,12 @@ class Watcher:
                                                   and time.time() - self.fast_listed_at < 3 * DISCOVER_FAST_S + 1.0):
             listing = self.list_inbox()
         self.process_control()  # cancel owns its outermost lock and unlocked durable drain
-        with self.mu:
+        coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+        if coordinated:
             self.flush_outbox()
+        with self.mu:
+            if not coordinated:
+                self.flush_outbox()
             if listing is not None:
                 self.discover(listing)
             self.rescue_late()
@@ -3778,6 +3921,8 @@ class Watcher:
         attempt = {}
         with self._audio_attempt(m, attempt) as pending:
             self._step_speak(m, pending, attempt)
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            self.flush_outbox()
 
     def _step_speak(self, m: dict, pending: list, attempt: dict) -> None:
         """Render the reply and put the car's copy up (replies/...). The phone decision and the replied fact are the next
@@ -3858,13 +4003,13 @@ class Watcher:
                 # of a finished memo under the same key is not.
                 m["voiced_one"] = rkey
                 done_ts = m.get("agent_done_ts")
-                effects.append(lambda: self.fact_fast("voiced", m, {
+                effects.append(self._publication_fact("voiced", m, {
                     "reply_s3_key": rkey, "chunk_s3_key": rkey, "chunk": 1, "chunks": 1, "spoken_text": spoken,
                     "spoken_chars": len(spoken), "command_id": m.get("command_id"), "tts_seconds": round(tts_s, 2),
                     "tts_engine": engine, **self._voice_fields(m), "audio_bytes": stat["size"],
                     "since_reply_seconds": round(t_up - t_speak, 2),
                     "since_agent_done_seconds": round(t_up - done_ts, 2) if done_ts else None, "late": late,
-                    "followup": (live_followup(m) or {}).get("n")}))
+                    "followup": (live_followup(m) or {}).get("n")}, generation, fast=True))
             pending.clear()
             effects.append(lambda: self.done_stage(m, "tts", "mirror", ms=(t_up - t1) * 1000, reply_key=rkey, journey_s=round(journey, 1)))
             return effects
@@ -4831,7 +4976,8 @@ class Watcher:
             retry = self._retry_for(memo, cursor.get('rkey'))
             return (memo.get(kind) == row['key'] or (retry or {}).get(kind) == row['key'])
         if kind == 'narr_key':
-            return memo.get('narr_key') == row['key']
+            return (record.get('announcement', {}).get('spoken_key') == row['key']
+                    and self._narration_owner_current(memo, row['owner']))
         return False
 
     @staticmethod
@@ -4844,8 +4990,37 @@ class Watcher:
             self._publication_gates = {}
         return self._publication_gates.setdefault(generation, PublicationGate())
 
+    def _narration_owner_current(self, memo, owner):
+        return (not self._cancelled(memo) and not self._owner_fenced(memo, owner)
+                and owner['identity'] == self._voice_identity(memo) and owner['tile_agent'] == memo.get('agent')
+                and any(lock.get('lock_id') == owner['lock_id']
+                        and (memo.get('reply_stamp') or 'cue-' + owner['lock_id']) == owner['stamp']
+                        for lock in [memo.get('voice_lock') or {}, memo.get('cue_voice_lock') or {}]))
+
+    def _published_narrations(self, memo):
+        """Under mu: immutable successful frames for this exact current owner."""
+        if self._cancelled(memo):
+            return []
+        frames = []
+        for gen, record in memo.get('authority_publications', {}).items():
+            owner = record['owner']
+            if (record.get('state') != 'active' or not record.get('visible')
+                    or record.get('cursor', {}).get('kind') != 'narr_key'
+                    or 'announcement' not in record or not self._narration_owner_current(memo, owner)):
+                continue
+            def current(generation=gen, expected=copy.deepcopy(owner), memo_key=memo['key']):
+                with self.mu:
+                    active_memo = self.s.memos.get(memo_key)
+                    active_record = (active_memo or {}).get('authority_publications', {}).get(generation)
+                    return bool(active_record and active_record.get('state') == 'active'
+                                and active_record.get('visible') and self._narration_owner_current(active_memo, expected)
+                                and active_memo.get('authority_cursors', {}).get(self._cursor_id(active_record)) == generation)
+            frames.append((copy.deepcopy(record['announcement']), self._publication_gate(gen), current))
+        return frames
+
     def _clear_authority_cursor(self, memo, generation, record):
         """Under mu; a bare key or an old owner cannot clear a replacement."""
+        self._drop_publication_effects(generation)
         cursors = memo.get('authority_cursors', {})
         identity = self._cursor_id(record)
         if cursors.get(identity) != generation:
@@ -4934,6 +5109,10 @@ class Watcher:
                     raise ValueError('owner changed after publication')
                 if announce is not None:
                     effects.extend(announce(gen) or [])
+                if (cursor or {}).get('kind') == 'narr_key':
+                    doc = status_doc(m)
+                    m['authority_publications'][gen]['announcement'] = {
+                        field: copy.deepcopy(doc[field]) for field in ('spoken_seq', 'spoken_key', 'narration')}
                 m['authority_publications'][gen]['state'] = 'active'
                 m.setdefault('authority_cursors', {})[self._cursor_id(m['authority_publications'][gen])] = gen
                 self.s.save()  # the actual cursor, not just an informational row
@@ -4956,6 +5135,7 @@ class Watcher:
                     effect()
                 self.status(m)
                 self.s.save()
+            self.flush_outbox()
         try:
             return coordinator.publish(route, channel, key, raw, memo_key=m['key'],
                                        owner=captured, reserved=reserved, finalize=finalize, announcing=announcing,
@@ -5053,13 +5233,13 @@ class Watcher:
                     chars=len(job["text"]))
                 if first:
                     done_ts = m.get("agent_done_ts")
-                    effects.append(lambda: self.fact_fast("voiced", m, {
+                    effects.append(self._publication_fact("voiced", m, {
                         "reply_s3_key": job["rkey"], "chunk_s3_key": job["ckey"], "chunk": job["i"], "chunks": job["n"],
                         "spoken_text": job["text"], "spoken_chars": len(job["text"]), "command_id": m.get("command_id"),
                         "tts_seconds": round(job["tts_s"], 2), "tts_engine": job["engine"], **self._voice_fields(m),
                         "audio_bytes": size, "since_reply_seconds": since,
                         "since_agent_done_seconds": round(time.time() - done_ts, 2) if done_ts else None,
-                        "late": bool(m.get("late")), "followup": (live_followup(m) or {}).get("n")}))
+                        "late": bool(m.get("late")), "followup": (live_followup(m) or {}).get("n")}, generation, fast=True))
                 effects.append(lambda: self.status(m))
                 self.s.save()
                 pending.clear()
@@ -5272,12 +5452,12 @@ class Watcher:
                 progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1),
                 voice=voice, voice_source=choice.get("source"), voice_fallback=choice.get("fallback"),
                 text=job["line"][:120])
-            effects.append(lambda: self.fact("narrated", m, {
+            effects.append(self._publication_fact("narrated", m, {
                 "command_id": job["cid"], "seq": job["seq"], "narration": job["n"], "progress_s3_key": pkey,
                 "spoken_text": job["spoken"], "elapsed_seconds": round(max(0.0, elapsed), 1),
                 "tts_seconds": round(tts_s, 2), "tts_engine": engine, "voice": voice, "audio_bytes": size,
                 # null for a progress line the agent wrote; "detached" for the one-off "still on it" notice
-                "kind": job.get("tag")}))
+                "kind": job.get("tag")}, generation, fast=False))
             effects.append(lambda: self.status(m))
             self.s.save()
             pending.clear()
@@ -5456,10 +5636,10 @@ class Watcher:
             log("hold_cue", memo_id=mid, key=key, agent=agent, stage="converse" if cid is None else "agent", n=n, tag=tag,
                 progress_key=pkey, tts_ms=int(tts_s * 1000), engine=engine, elapsed_s=round(elapsed, 1), voice=voice,
                 voice_source=choice.get("source"), voice_fallback=choice.get("fallback"), text=text)
-            effects.append(lambda: self.fact_fast("narrated", m, {
+            effects.append(self._publication_fact("narrated", m, {
                 "command_id": cid, "seq": n, "narration": n, "progress_s3_key": pkey, "spoken_text": text,
                 "elapsed_seconds": round(max(0.0, elapsed), 1), "tts_seconds": round(tts_s, 2), "tts_engine": engine,
-                "voice": voice, "audio_bytes": size, "kind": tag}))
+                "voice": voice, "audio_bytes": size, "kind": tag}, generation, fast=True))
             effects.append(lambda: self.status(m))
             self.s.save()
             pending.clear()
