@@ -46,19 +46,30 @@ microphones, devices, real audio or live endpoints.
 
 The shipped Android Application does not implement `ReplyPlayerAuthorityProvider`,
 so it remains fail-closed before LIST/download/playback. A trusted native
-Application can explicitly supply an HTTPS `/v1/withdrawal` endpoint bound by
-its adapter to the exact route/enrollment and a bearer issued through the existing
-registry. The client disallows redirects, retries and cleartext and bounds bodies
-and call time; snapshots are independently scope-checked. There is no Intent,
-WebView, preference, environment or UI switch. No credential or enrollment is
-created here. A host integration must provide safe native credential custody and
-coordinate credential revocation with in-flight calls; this source seam alone is
-not an enrollment or revocation solution. `AtomicAdmissionStore` refuses a
-missing/corrupt runtime journal; it does not silently re-enroll after data loss.
-Provisioning that journal, exposing an endpoint, enabling the provider and runtime
-rollout remain separate work. No real deployment or playback is claimed. Older
-journal versions fail closed; there is no silent migration that discards unresolved
-output obligations.
+Application can supply an HTTPS `/v1/withdrawal` endpoint bound by its adapter to
+one route/enrollment and a `ReplyCredentialGate.forScope(route, enrollment)`.
+Custody must use that canonical process gate's `change` fence for every durable
+local replacement or revocation, including same-value replacements, and publish
+the selected value through `replace` within that transition. The gate atomically registers the
+actual HTTP call; transitions cancel it and invalidate late responses. Snapshot
+validation and durable state commit are fenced with the same gate. Previously
+committed server-side POSTs cannot be undone by cancellation. This gate does not
+create, store durably, enroll or revoke a registry credential; secure custody and
+cross-process coordination remain prerequisites. No UI, Intent, WebView or
+preference enables it. The client disallows redirects, retries and cleartext.
+
+`ReplyPlayerEnrollment.bootstrap(context, config, guard)` is a separate explicit
+native first-enrollment operation, never called by ordinary service startup. It
+requires an authenticated scoped snapshot and an external, atomically consumed,
+durable one-shot first-enrollment claim before creating a marker-first version-2
+journal. Missing, corrupt, partial, wrong-scope or already present state is not
+reset. Losing both local files or clearing app data cannot prove first enrollment;
+the guard must live outside that failure domain and refuse previous or uncertain
+claims. No real guard implementation is installed here: host custody must provide
+one before enabling this API. Once consumed, even a failed bootstrap remains held
+for external recovery. Journal provisioning, endpoint exposure, provider enablement
+and runtime rollout remain separate work; none was performed here. Older journals
+do not silently migrate and orphan output obligations are never discarded.
 
 The independent rejection of `59c91be` is preserved verbatim at
 `services/upload-proxy/evidence/HOLOC-122-review-59c91be.md`. Its three findings

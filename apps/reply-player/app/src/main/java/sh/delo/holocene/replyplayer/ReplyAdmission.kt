@@ -8,9 +8,13 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Authenticated complete wire only. No production source is installed by this ticket. */
+internal interface AuthorityEpoch { fun <T> use(block: () -> T): T }
+private object UnfencedTestEpoch : AuthorityEpoch { override fun <T> use(block: () -> T) = block() }
 internal interface ReplyAuthority {
     fun snapshot(): ByteArray
     fun receipt(body: ByteArray): ByteArray
+    fun <T> snapshotUse(block: (ByteArray, AuthorityEpoch) -> T): T = block(snapshot(), UnfencedTestEpoch)
+    fun <T> receiptUse(body: ByteArray, block: (ByteArray) -> T): T = block(receipt(body))
 }
 internal interface AdmissionStore {
     /** Stable file identity in production; private stores default to object identity. */
@@ -33,16 +37,17 @@ internal class ReplyAdmission(private val route: String, private val enrollment:
     internal val outputs get() = lane.outputs
     private val closed = AtomicBoolean(false)
     @Volatile private var current: Snapshot? = null
+    @Volatile private var currentEpoch: AuthorityEpoch? = null
     @Volatile private var ledger: Ledger? = null
     init { require(validId(route) && validId(enrollment) && timeoutMs in 1..2000) }
     private fun <T> bounded(work: () -> T): T? = lane.bounded(timeoutMs, work)
 
     @Synchronized fun refresh(): Boolean {
-        current = null; ledger = null
+        current = null; currentEpoch = null; ledger = null
         if (closed.get()) return false
         val a = authority ?: return false
-        val result = bounded {
-            val raw = a.snapshot().copyOf()
+        val result = bounded { a.snapshotUse { response, epoch ->
+            val raw = response.copyOf()
             val next = decodeSnapshot(raw, route, enrollment)
             val old = store.load()?.let { decodeLedger(it) }
             val previous = old?.let { decodeSnapshot(it.wire, route, enrollment) }
@@ -65,15 +70,23 @@ internal class ReplyAdmission(private val route: String, private val enrollment:
             }
             val updated = Ledger(raw.copyOf(), known, retired, requests, observed, old?.inFlight ?: emptyMap())
             store.save(encodeLedger(updated))
-            next to updated
-        } ?: return false
-        if (closed.get()) return false
-        current = result.first; ledger = result.second
-        return true
+            Triple(next, updated, epoch)
+        } } ?: return false
+        return try { result.third.use {
+            if (closed.get()) false else {
+                current = result.first; ledger = result.second; currentEpoch = result.third; true
+            }
+        } } catch (_: Exception) { false }
     }
-    @Synchronized fun generations(): Map<String, Generation> = current?.active?.values?.associateBy { it.key } ?: emptyMap()
-    @Synchronized fun generation(key: String): Generation? = current?.active?.values?.find { it.key == key }
-    @Synchronized fun permits(g: Generation): Boolean = current?.active?.get(g.generation) == g
+    private fun <T> withCurrent(default: T, block: (Snapshot) -> T): T {
+        return try {
+            val epoch = currentEpoch ?: return default
+            epoch.use { current?.let(block) ?: default }
+        } catch (_: Exception) { default }
+    }
+    @Synchronized fun generations(): Map<String, Generation> = withCurrent(emptyMap()) { it.active.values.associateBy { g -> g.key } }
+    @Synchronized fun generation(key: String): Generation? = withCurrent(null) { it.active.values.find { g -> g.key == key } }
+    @Synchronized fun permits(g: Generation): Boolean = withCurrent(false) { it.active[g.generation] == g }
     @Synchronized fun withdrawals(): List<Withdrawal> = ledger?.requests?.values?.toList() ?: emptyList()
     @Synchronized fun acknowledge(w: Withdrawal): Boolean {
         if (closed.get() || outputs.blocks(w.generation)) return false
@@ -85,7 +98,7 @@ internal class ReplyAdmission(private val route: String, private val enrollment:
             if (w.generation !in l.observed || w.generation !in l.retired || l.requests[w.requestId] != w ||
                 w.generation in snapshot.active || w.generation in l.inFlight.values || outputs.blocks(w.generation)) return@bounded false
             val body = receipt(w, route, enrollment)
-            receiptMatches(authority!!.receipt(body), w, route, enrollment)
+            authority!!.receiptUse(body) { receiptMatches(it, w, route, enrollment) }
         } == true
     }
     internal fun reserveOutput(token: String, g: Generation): Boolean {
@@ -108,6 +121,15 @@ internal class ReplyAdmission(private val route: String, private val enrollment:
     // Nonblocking lifecycle fence. Shared journal/native lanes deliberately survive
     // this Service instance until all exact output obligations are quiescent.
     override fun close() { closed.set(true); current = null; ledger = null }
+
+    internal fun initialLedger(raw: ByteArray): ByteArray {
+        val snapshot = decodeSnapshot(raw, route, enrollment)
+        val requests = snapshot.withdrawals.associateBy { it.requestId }
+        val known = snapshot.active
+        return encodeLedger(Ledger(raw.copyOf(), known, snapshot.withdrawals.map { it.generation }.toSet(),
+            requests, known.keys, emptyMap()))
+    }
+    internal fun validateLedger(bytes: ByteArray) { decodeLedger(bytes) }
 
     private fun encodeLedger(l: Ledger): ByteArray {
         val bytes = ByteArrayOutputStream()

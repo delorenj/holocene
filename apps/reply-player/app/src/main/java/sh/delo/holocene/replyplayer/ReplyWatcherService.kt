@@ -54,8 +54,9 @@ class ReplyWatcherService : Service() {
         val http = OkHttpClient.Builder().callTimeout(2, TimeUnit.SECONDS).build()
         // Explicit native Application opt-in only; no UI, Intent or preference enables it.
         val config = try { (application as? ReplyPlayerAuthorityProvider)?.replyPlayerAuthority() } catch (_: Exception) { null }
-        val admission = ReplyPlayerComposition.admission(config,
-            AtomicAdmissionStore(File(filesDir, "withdrawal-ledger")), http)
+        val scoped = config?.takeIf { validId(it.route) && validId(it.enrollment) }
+        val admission = ReplyPlayerComposition.admission(scoped,
+            AtomicAdmissionStore(File(filesDir, "withdrawal-ledger"), scoped?.route ?: "unprovisioned", scoped?.enrollment ?: "unprovisioned"), http)
         val engine = createPipeline(admission, HttpReplyObjects(http), LocalPlayback(cacheDir), object : PlayedStore {
             override fun contains(generation: String) = generation in (prefs.getStringSet("completed_generations", emptySet()) ?: emptySet())
             override fun latestKey() = prefs.getString("last_played_key", "") ?: ""
@@ -103,18 +104,6 @@ class ReplyWatcherService : Service() {
     }
 }
 
-private class AtomicAdmissionStore(file: File) : AdmissionStore {
-    override val coordinationKey: Any = file.canonicalPath
-    private val atomic = AtomicFile(file)
-    override fun load(): ByteArray = atomic.openRead().use { input ->
-        input.readBytesLimited(32 * 1024 * 1024 + 32)
-    }
-    override fun save(bytes: ByteArray) {
-        val out = atomic.startWrite()
-        try { out.write(bytes); out.fd.sync(); atomic.finishWrite(out) }
-        catch (e: Exception) { atomic.failWrite(out); throw e }
-    }
-}
 private fun java.io.InputStream.readBytesLimited(limit: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
     while (true) {

@@ -16,10 +16,12 @@ import java.util.concurrent.TimeUnit
 /** Real Python Coordinator/Authority/Adapter in private user+network namespaces; no socket or device. */
 class ProducerInteropTest {
     private val secret = "synthetic-token-" + "x".repeat(40)
+    private fun gate(route: String = "car", enrollment: String = "player", token: String? = secret) =
+        ReplyCredentialGate.forScope(route, enrollment).apply { replace(token) }
     private val key = "replies/2026/12/17/a.ogg"
     private val bytes = "synthetic not audio".toByteArray()
     private val stamp = "2026-12-17T12:00:00.123Z"
-    private val appDir = File(System.getProperty("user.dir")).let { if (File(it, "producer_fixture.py").exists()) it else requireNotNull(it.parentFile) }.canonicalFile
+    private val appDir = File(requireNotNull(System.getProperty("user.dir"))).let { if (File(it, "producer_fixture.py").exists()) it else requireNotNull(it.parentFile) }.canonicalFile
     private val root = Files.createTempDirectory(File(requireNotNull(System.getenv("TMPDIR"))).toPath(), "reply-producer-").toFile()
     private val fixture = File(appDir, "producer_fixture.py").canonicalFile
     private val watcher = File(appDir, "../../services/inbox-watcher").canonicalFile
@@ -86,13 +88,16 @@ class ProducerInteropTest {
                 .body(result.toResponseBody()).build()
         }
         val http = OkHttpClient.Builder().addInterceptor(bridge).build()
-        val config = ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player") { secret }
-        val store = Store(); val player = Player(); val played = Played()
+        val config = ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player", gate())
+        val claim = java.util.concurrent.atomic.AtomicBoolean(false)
+        ReplyPlayerEnrollment.bootstrap(root, config, http, ReplyFirstEnrollmentGuard { _, _ -> claim.compareAndSet(false, true) })
+        fun store() = AtomicAdmissionStore(File(root, "withdrawal-ledger"), "car", "player")
+        val player = Player(); val played = Played()
         val objects = object : ReplyObjects {
             override fun list() = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>$key</Key><Size>${bytes.size}</Size><LastModified>$stamp</LastModified></Contents></ListBucketResult>".toByteArray()
             override fun raw(key: String) = File(root, "object").readBytes()
         }
-        fun engine() = ReplyWatcherService.createPipeline(ReplyPlayerComposition.admission(config, store, http), objects, player, played)
+        fun engine() = ReplyWatcherService.createPipeline(ReplyPlayerComposition.admission(config, store(), http), objects, player, played)
         val session = ReplyServiceSession()
         var p = engine(); assertTrue(session.install(p))
         val stale = python("GET", "Bearer $secret")
@@ -136,7 +141,7 @@ class ProducerInteropTest {
             Response.Builder().request(c.request()).protocol(Protocol.HTTP_1_1).code(code).message("synthetic")
                 .header("Location", "https://other.invalid/").body(raw.toResponseBody()).build()
         }).build()
-        val config = ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player") { secret }
+        val config = ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player", gate())
         val authority = HttpReplyAuthority(config, http)
         code = 302
         assertThrows(Exception::class.java) { authority.snapshot() }
@@ -145,15 +150,15 @@ class ProducerInteropTest {
         assertThrows(Exception::class.java) { authority.snapshot() }
         code = 200; raw = ByteArray(1024 * 1024 + 1)
         assertThrows(Exception::class.java) { authority.snapshot() }
-        val missing = HttpReplyAuthority(ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player") { null }, http)
+        val missing = HttpReplyAuthority(ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "car", "player", gate(token = null)), http)
         val before = calls
         assertThrows(Exception::class.java) { missing.snapshot() }
         assertEquals(before, calls)
     }
     @Test fun missingOrInvalidConfigAndForeignScopeDenyWithoutListing() {
         val http = OkHttpClient.Builder().addInterceptor(Interceptor { error("no request expected") }).build()
-        for (config in listOf(null, ReplyPlayerAuthorityConfig("http://private.invalid/v1/withdrawal", "car", "player") { secret },
-            ReplyPlayerAuthorityConfig("https://private.invalid/other", "car", "player") { secret })) {
+        for (config in listOf(null, ReplyPlayerAuthorityConfig("http://private.invalid/v1/withdrawal", "car", "player", gate()),
+            ReplyPlayerAuthorityConfig("https://private.invalid/other", "car", "player", gate()))) {
             val a = ReplyPlayerComposition.admission(config, Store(), http)
             assertFalse(a.refresh()); a.close()
         }
@@ -163,7 +168,7 @@ class ProducerInteropTest {
             val raw = python("GET", "Bearer $secret")
             Response.Builder().request(c.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(raw.toResponseBody()).build()
         }).build()
-        val a = ReplyPlayerComposition.admission(ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "foreign", "player") { secret }, Store(), bridge)
+        val a = ReplyPlayerComposition.admission(ReplyPlayerAuthorityConfig("https://private.invalid/v1/withdrawal", "foreign", "player", gate("foreign")), Store(), bridge)
         assertFalse(a.refresh()); a.close()
     }
 }
