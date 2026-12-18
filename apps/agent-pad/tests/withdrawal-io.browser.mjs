@@ -32,25 +32,31 @@ try {
     const first = await reopened.load(), second = await other.load()
     reopened.close(); other.close()
     let sent
-    const req = bearerRequest('https://authority.invalid/v1/withdrawal', 'https://authority.invalid', async () => 'synthetic', async (url, init) => {
-      sent = { url, method: init.method, headers: init.headers, credentials: init.credentials, redirect: init.redirect }
+    const { CredentialEpoch: Epoch } = window
+    const epoch = new Epoch('io', async () => 'synthetic')
+    const req = bearerRequest('https://authority.invalid/v1/withdrawal', 'https://authority.invalid', epoch, async (url, init) => {
+      sent = { url, method: init.method, headers: init.headers, credentials: init.credentials, redirect: init.redirect, signal: init.signal instanceof AbortSignal }
       return new Response('{"ok":true}', { status: 200 })
     })
     const response = await new Transport(req).snapshot()
-    let wrongEndpoint = false, emptyCredential = false, failed = false, oversize = false
+    let wrongEndpoint = false, emptyCredential = false, failed = false, oversize = false, bareCallback = false, noLease = false
+    const lease = () => ({ signal: new AbortController().signal, current: () => true, release() {}, abort() {} })
     try {
       const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); controller.enqueue(new Uint8Array(1)); controller.close() } })
-      await new Transport(async () => new Response(body, { status: 200 })).snapshot()
+      await new Transport(async () => ({ response: new Response(body, { status: 200 }), lease: lease() })).snapshot()
     } catch { oversize = true }
-    try { bearerRequest('https://other.invalid/v1/withdrawal', 'https://authority.invalid', async () => 'x') } catch { wrongEndpoint = true }
-    try { await bearerRequest('https://authority.invalid/v1/withdrawal', 'https://authority.invalid', async () => '')('GET') } catch { emptyCredential = true }
-    try { await new Transport(async () => new Response('', { status: 503 })).snapshot() } catch { failed = true }
-    return { staleRejected, conflictRejected, first, second, sent, response: new TextDecoder().decode(response), wrongEndpoint, emptyCredential, failed, oversize }
+    try { bearerRequest('https://other.invalid/v1/withdrawal', 'https://authority.invalid', epoch) } catch { wrongEndpoint = true }
+    try { await bearerRequest('https://authority.invalid/v1/withdrawal', 'https://authority.invalid', new Epoch('empty', async () => ''))('GET') } catch { emptyCredential = true }
+    try { bearerRequest('https://authority.invalid/v1/withdrawal', 'https://authority.invalid', async () => 'synthetic') } catch { bareCallback = true }
+    try { await new Transport(async () => ({ response: new Response('{}', { status: 200 }) })).snapshot() } catch { noLease = true }
+    try { await new Transport(async () => ({ response: new Response('', { status: 503 }), lease: lease() })).snapshot() } catch { failed = true }
+    return { staleRejected, conflictRejected, first, second, sent, response: new TextDecoder().decode(response), wrongEndpoint, emptyCredential, failed, oversize, bareCallback, noLease }
   })
   assert.equal(result.staleRejected, true); assert.equal(result.conflictRejected, true)
   assert.equal(result.first.revision, 2); assert.equal(result.second.wire, 'other')
-  assert.deepEqual(result.sent, { url: 'https://authority.invalid/v1/withdrawal', method: 'GET', headers: { Authorization: 'Bearer synthetic' }, credentials: 'omit', redirect: 'error' })
+  assert.deepEqual(result.sent, { url: 'https://authority.invalid/v1/withdrawal', method: 'GET', headers: { Authorization: 'Bearer synthetic' }, credentials: 'omit', redirect: 'error', signal: true })
   assert.equal(result.response, '{"ok":true}'); assert.equal(result.wrongEndpoint, true); assert.equal(result.emptyCredential, true); assert.equal(result.failed, true); assert.equal(result.oversize, true)
+  assert.equal(result.bareCallback, true, 'a bare credential callback is not a credential epoch'); assert.equal(result.noLease, true, 'a response without its lease is refused')
   console.log('PASS IndexedDB scope, committed restart, stale/conflicting writes; opt-in authenticated request and refusal')
   const leaseProof = await page.evaluate(async () => {
     const { IndexedDbWithdrawalStore: Store, WithdrawalAuthority: Authority } = window
@@ -83,5 +89,49 @@ try {
   assert.equal(leaseProof.wrongRelease, true); assert.equal(leaseProof.staleAdmission, true); assert.equal(leaseProof.blockedOrphan, true)
   assert.equal(leaseProof.receipt.generation, 'g1'); assert.equal(leaseProof.receipt.request_id, 'r1'); assert.equal(leaseProof.unseen, true)
   console.log('PASS cross-connection exact token journal, durable orphan hold and retired observed receipt reservation')
+  const receiptProof = await page.evaluate(async () => {
+    const { IndexedDbWithdrawalStore: Store, WithdrawalAuthority: Authority } = window
+    const scope = 'receipt-test'
+    const store = await Store.open(indexedDB, 'car', scope)
+    const active = { channel: 'replies', key: 'replies/r.ogg', generation: 'g1', sha256: 'b'.repeat(64), size: 3, published_at: '2026-12-17T03:00:00.123Z' }
+    const wire = { version: 'earshot-withdrawal.v1', route_id: 'car', enrollment_id: scope }
+    let snapshot = { ...wire, revision: 1, active: [active], withdrawals: [] }
+    const auth = new Authority('car', scope, { snapshot: async () => new TextEncoder().encode(JSON.stringify(snapshot)), receipt: async () => { throw Error('unused') } }, store)
+    const request = { request_id: 'r1', channel: 'replies', key: active.key, generation: 'g1' }
+    // withdrawn in the very first snapshot this enrollment reads: never observed active
+    snapshot = { ...wire, revision: 1, active: [], withdrawals: [request] }
+    await auth.refresh()
+    const neverObserved = await store.reserveReceipt(request) === null
+    snapshot = { ...wire, revision: 2, active: [{ ...active, generation: 'g2', key: 'replies/s.ogg' }], withdrawals: [request] }
+    await auth.refresh()
+    const request2 = { request_id: 'r2', channel: 'replies', key: 'replies/s.ogg', generation: 'g2' }
+    const stillActive = await store.reserveReceipt(request2) === null
+    snapshot = { ...wire, revision: 3, active: [], withdrawals: [request, request2] }
+    await auth.refresh()
+    const body = new TextDecoder().decode(await store.reserveReceipt(request2))
+    const again = new TextDecoder().decode(await store.reserveReceipt(request2))
+    const pending = (await store.receipts()).map(r => r.state)
+    const receipt = JSON.parse(body)
+    const refusals = []
+    for (const echo of [{ ...receipt, result: 'pending' }, { ...receipt, extra: 'x' }, { ...receipt, generation: 'g9' }, null, 'x', []]) { try { await store.ackReceipt(receipt, echo); refusals.push(false) } catch { refusals.push(true) } }
+    let unreserved = false
+    try { await store.ackReceipt({ ...receipt, request_id: 'never' }, { ...receipt, request_id: 'never' }) } catch { unreserved = true }
+    await store.ackReceipt(receipt, JSON.parse(body))
+    await store.ackReceipt(receipt, JSON.parse(body))
+    const acked = (await store.receipts()).map(r => r.state)
+    const downgraded = await store.reserveReceipt(request2) === null
+    const afterAck = (await store.receipts()).map(r => r.state)
+    // a later same-name enrollment never sees this one
+    const other = await Store.open(indexedDB, 'car', 'receipt-other')
+    const otherReceipts = await other.receipts()
+    store.close(); other.close()
+    return { neverObserved, stillActive, body, again, pending, refusals, unreserved, acked, downgraded, afterAck, otherReceipts }
+  })
+  assert.equal(receiptProof.neverObserved, true, 'a generation never seen active gets no receipt'); assert.equal(receiptProof.stillActive, true, 'an active generation gets no receipt')
+  assert.equal(receiptProof.body, JSON.stringify({ version: 'earshot-withdrawal.v1', route_id: 'car', enrollment_id: 'receipt-test', request_id: 'r2', channel: 'replies', key: 'replies/s.ogg', generation: 'g2', result: 'withdrawn' }))
+  assert.equal(receiptProof.again, receiptProof.body, 'the reserved identity is resent byte-identically'); assert.deepEqual(receiptProof.pending, ['pending'])
+  assert.deepEqual(receiptProof.refusals, [true, true, true, true, true, true], 'only the exact echo acknowledges'); assert.equal(receiptProof.unreserved, true)
+  assert.deepEqual(receiptProof.acked, ['acked']); assert.equal(receiptProof.downgraded, true, 'an acked receipt is never reserved again'); assert.deepEqual(receiptProof.afterAck, ['acked']); assert.deepEqual(receiptProof.otherReceipts, [])
+  console.log('PASS receipt reservation: observed+retired only, byte-identical identity, strict ack, never downgraded, scope isolated')
   await context.close()
 } finally { await browser.close(); await new Promise(done => server.close(done)) }

@@ -158,3 +158,37 @@ test('overlapping refreshes and stale hash continuations cannot revive a grant',
   await Promise.all([older, newer])
   assert.equal(authority.grant(grant.key), null)
 })
+
+test('the committed ledger is read on every refresh: a newer record is adopted, a vanished, older or malformed one denies without reset', async () => {
+  const base = snapshot()
+  const act = (generation: string, key: string) => ({ ...base.active[0], generation, key })
+  const wire = (revision: number, active: unknown[], withdrawals: unknown[] = []) => enc({ ...base, revision, active, withdrawals })
+  let saved: WithdrawalLedger | null = null
+  let next: Uint8Array = wire(1, [act('g1', 'replies/test.ogg')])
+  const authority = new WithdrawalAuthority('car', 'epoch1', { snapshot: async () => next, receipt: async () => new Uint8Array() },
+    { load: async () => (saved ? structuredClone(saved) : null), save: async value => { saved = structuredClone(value) } })
+  await authority.refresh()
+  assert.deepEqual(saved!.observed, ['g1'])
+  // Another tab observed g2 and committed revision 2 while this one was idle: the next refresh must keep that observation.
+  const other: WithdrawalLedger = structuredClone(saved!)
+  other.revision = 2; other.wire = new TextDecoder().decode(wire(2, [act('g2', 'replies/other.ogg')]))
+  other.active = { g2: act('g2', 'replies/other.ogg') }; other.known = { ...other.known, g2: act('g2', 'replies/other.ogg') }
+  other.retired = ['g1']; other.observed = ['g1', 'g2']
+  saved = other
+  next = wire(3, [act('g2', 'replies/other.ogg')], [{ request_id: 'r1', channel: 'replies', key: 'replies/test.ogg', generation: 'g1' }])
+  await authority.refresh()
+  assert.deepEqual([...saved!.observed].sort(), ['g1', 'g2'])
+  assert.equal(saved!.revision, 3)
+  // A record that vanished, regressed or lost its shape is corruption.
+  const intact = structuredClone(saved!)
+  for (const [name, broken] of [['vanished', null], ['regressed', { ...intact, revision: 1, wire: 'old' }], ['malformed', { ...intact, retired: 'g1' }], ['unshaped', { revision: 'x' }]] as const) {
+    saved = broken as WithdrawalLedger | null
+    await assert.rejects(authority.refresh(), /ledger/, name)
+    assert.equal(authority.grant('replies/other.ogg'), null, `${name} fences every grant`)
+    assert.equal(authority.currentWire(), null)
+    assert.deepEqual(saved, broken, `${name} is never reset or rewritten`)
+  }
+  saved = intact
+  await authority.refresh()
+  assert.ok(authority.grant('replies/other.ogg'), 'the intact record is trusted again')
+})

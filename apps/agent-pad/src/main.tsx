@@ -22,18 +22,46 @@ import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
 import { surfaceFromSearch } from './wingman'
 import { withdrawalAdmission, installWithdrawalAuthority, WithdrawalAuthority, type WithdrawalGrant } from './withdrawal'
-import { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, type AuthenticatedWithdrawalRequest } from './withdrawal-io'
+import { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, withdrawalBearerRequest } from './withdrawal-io'
 import { BrowserWithdrawalOutput } from './withdrawal-browser'
+import { type CredentialEpoch } from './withdrawal-credential'
+import { WithdrawalReceiptController, type DrainReport } from './withdrawal-receipts'
 
 let browserWithdrawalOutput: BrowserWithdrawalOutput | null = null
-/** Trusted application composition only; never sourced from URL, upload or native page data. */
-export async function configureBrowserWithdrawal(config: { route: string; enrollment: string; request: AuthenticatedWithdrawalRequest; indexedDB: IDBFactory }): Promise<void> {
+/**
+ * Opt-in, trusted application composition only; never sourced from URL, upload or native page data. Absent, the page
+ * has no authority and every generation is denied. A web page speaks only for its own browser output: it refuses a
+ * native host, never hands a web grant to one (the bridge getters below return null once this is configured), and
+ * its receipt controller sends nothing while any native bridge exists. Native Auto is a separate enrolled consumer.
+ *
+ * `credential` is the epoch lease source: revoking it aborts every request in flight and fences the authority, so no
+ * snapshot, grant or receipt echo that was still travelling is accepted afterwards.
+ */
+export async function configureBrowserWithdrawal(config: {
+  route: string; enrollment: string; endpoint: string; origin: string; credential: CredentialEpoch; indexedDB: IDBFactory
+  fetcher?: typeof fetch; database?: string
+}): Promise<{ drain(): Promise<DrainReport> }> {
   if ((window as any).HoloceneNative) throw Error('native requires a separate enrolled authority')
   if (browserWithdrawalOutput) throw Error('withdrawal already configured')
-  const store = await IndexedDbWithdrawalStore.open(config.indexedDB, config.route, config.enrollment)
-  const authority = new WithdrawalAuthority(config.route, config.enrollment, new AuthenticatedWithdrawalTransport(config.request), store)
-  browserWithdrawalOutput = new BrowserWithdrawalOutput(store, grant => withdrawalAdmission.valid(grant))
+  if (config.credential.isRevoked()) throw Error('withdrawal credential revoked')
+  const store = await IndexedDbWithdrawalStore.open(config.indexedDB, config.route, config.enrollment, config.database)
+  const transport = new AuthenticatedWithdrawalTransport(withdrawalBearerRequest(config.endpoint, config.origin, config.credential, config.fetcher))
+  const authority = new WithdrawalAuthority(config.route, config.enrollment, transport, store)
+  const receipts = new WithdrawalReceiptController({
+    route: config.route, enrollment: config.enrollment, store, transport,
+    nativePresent: () => !!(window as any).HoloceneNative,
+    credentialCurrent: () => !config.credential.isRevoked(),
+  })
+  const drain = () => { void receipts.drain().catch(() => {}) }
+  // Revocation or rotation: abort what is in flight and fence every grant. A new epoch is a new trusted configuration.
+  config.credential.onRevoke(() => authority.invalidate())
+  authority.subscribe(removed => { if (removed === null) config.credential.cancelInFlight() })
+  browserWithdrawalOutput = new BrowserWithdrawalOutput(store, grant => withdrawalAdmission.valid(grant), drain)
   installWithdrawalAuthority(authority)
+  // Retry rides the existing refresh path: every successful refresh, and every confirmed output release (above).
+  withdrawalAdmission.onReady(drain)
+  void withdrawalAdmission.refresh().catch(() => {})
+  return { drain: () => receipts.drain() }
 }
 
 // First-start fallback only: the live list is the roster (see roster.ts), cached across cold starts.
@@ -373,14 +401,14 @@ function emitHost(e: PadEventMsg) {
 // WebView <audio> element takes permanent music focus, which stops the car radio and may never give it back.
 type NativeReply = { playReply(id: string, b64: string, ext: string, generation: string): void; stopReply?(): void }
 function nativeReply(): NativeReply | null {
-  const n = (window as any).HoloceneNative
+  const n = browserWithdrawalOutput ? null : (window as any).HoloceneNative // a web grant is never delegated to a native host
   return n && typeof n.playReply === 'function' ? (n as NativeReply) : null
 }
 // speechVersion 2: the host's speech queue plays a chunked reply (chunk after chunk, one reply, nothing between them).
 // Without it the pad waits for the reply's full file, as before chunking.
 type NativeChunks = { playReplyChunk(id: string, index: number, total: number, b64: string, ext: string, generation: string): void }
 function nativeChunks(): NativeChunks | null {
-  const n = (window as any).HoloceneNative
+  const n = browserWithdrawalOutput ? null : (window as any).HoloceneNative
   return n && typeof n.playReplyChunk === 'function' ? (n as NativeChunks) : null
 }
 // The host's one speech queue (SpeechArbiter): progress narration and "this memo is final". Absent on an
@@ -391,7 +419,7 @@ type NativeSpeech = {
   speechMemoFinal(memoId: string): void
 }
 function nativeSpeech(): NativeSpeech | null {
-  const n = (window as any).HoloceneNative
+  const n = browserWithdrawalOutput ? null : (window as any).HoloceneNative
   return n && typeof n.speechProgress === 'function' && typeof n.speechEcho === 'function' ? (n as NativeSpeech) : null
 }
 // A memo is followed (status line, text-only transcript acknowledgement, progress) for this long after it was sent, and a failed one stays on its
@@ -704,7 +732,7 @@ function App() {
     })
     const offReady = withdrawalAdmission.onReady(wire => {
       try {
-        const host = (window as any).HoloceneNative
+        const host = browserWithdrawalOutput ? null : (window as any).HoloceneNative
         host?.setWithdrawalSnapshot?.(wire)
       } catch { /* native independently denies */ }
       pollNow.current()
@@ -2595,7 +2623,7 @@ function App() {
           if (unlockingRef.current) return
           if (playingProgress.current) { endProgress(); return }
           const key = playingKey.current
-          if (!key) return
+          if (!key) { void browserWithdrawalOutput?.stop().catch(() => {}); return } // nothing owns it: do not strand its token
           report('ended', { seconds: (e.currentTarget as HTMLAudioElement).duration })
           setStatus('reply played')
           finish(key)
@@ -2604,7 +2632,7 @@ function App() {
           if (unlockingRef.current) return
           if (playingProgress.current) { endProgress(); return }
           const key = playingKey.current
-          if (!key) return
+          if (!key) { void browserWithdrawalOutput?.stop().catch(() => {}); return }
           const err = (e.currentTarget as HTMLAudioElement).error
           report('error', { error: `media error ${err?.code ?? '?'} ${err?.message ?? ''}`.trim().slice(0, 200) })
           finish(key)
