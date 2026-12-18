@@ -1,4 +1,4 @@
-# HOLOC-122 — repaired source candidate, independent re-review pending
+# HOLOC-122 — independently accepted source, source landing authorized
 
 ## Scope and recovery identity
 
@@ -16,9 +16,12 @@ positive implementation.
   `d7f5df42aa11fa2df029f0ef4c9d3584d826f7ea`).
 * Candidate: the commit containing this checkpoint (`git rev-parse HEAD`);
   the exact immutable SHA and push result are returned to PM with the candidate.
-* **Stop before main landing.** PM independently reviews the candidate first.
-  No main switch/merge, deployment, restart, enrollment, credentials/permissions,
-  board write, real audio send, or physical object removal is authorized here.
+* **Independent source PASS / landing instruction received.** Exact reviewed
+  candidate `0b34954539aaf089e6c2e975d0128ccb8c60d6f1` is accepted for ordinary
+  source delivery to main. No application edits during landing. Shared main stays
+  on its existing branch with unrelated WIP untouched. Runtime restart, rollout,
+  enrollment, credentials/permissions, board writes, real audio sends and physical
+  object removal remain unauthorized.
 * Shared main's unrelated `.project.json` and runtime notes were not touched.
   HOLOC-120 watcher/authority and Agent Pad/Auto are read-only and unchanged.
 
@@ -27,6 +30,34 @@ admission for every replay/discovery/download/play edge at the consumer level,
 not a one-off replay filter or a permanently denied fake positive path. The
 language-local adapters consume the **same authority**, not a second authority.
 Default actual production entrypoints remain unprovisioned and fail closed.
+
+## Source acceptance and final landing checks
+
+Independent re-review **PASS** for all six source AC at exact candidate
+`0b34954539aaf089e6c2e975d0128ccb8c60d6f1` is archived byte-for-byte as
+`services/upload-proxy/evidence/HOLOC-122-review-0b34954.md` (archive commit
+`f6887b933b0d08aa93bb8f925074c3cceb49a6b2`). Original runtime report was not
+modified. `cmp` exit 0; archive SHA-256:
+`d2046f2d9a63702fdd3d2380f5d7da34c779593d0dca865f817a2a3abda7c9b2`.
+
+One final independent carrier check round, after the last implementation exit:
+
+- Private proxy runner: **exit 0**, **191 tests**, OK, 17.557s.
+- Offline Kotlin `:app:testDebugUnitTest --rerun-tasks`: **exit 0**, BUILD
+  SUCCESSFUL in 14s, all 22 tasks executed. Actual full XML read before cleanup:
+  **41 tests, 0 skipped, 0 failures, 0 errors**, timestamp
+  `2026-12-18T00:02:50Z`, test execution 0.704s.
+- API and web typechecks: each **exit 0** (existing unresolved NPM_TOKEN warning).
+- Logs and retained XML counts: profile scratch `holoc122-landing/`.
+
+`git pull --no-rebase origin main` in this worktree exited 0, already up to date;
+main and its last clean deploy ref were both
+`6e6caa8a76e22b7e7e4ad8292bf081781382971f`. The pending diff contains only
+Reply Player / proxy / tests / documentation. Workflow source predicts
+`deps=false api=false web=false`; the exact landed-SHA workflow must confirm
+those values and skipped API/web restart steps. Runtime identities and hashes
+of pre-existing main dirty/untracked files were recorded read-only for comparison.
+No live/device/quorum/rollout result is inferred from source acceptance.
 
 ## Exact owned paths
 
@@ -37,6 +68,7 @@ services/upload-proxy/test_withdrawal_admission.py
 services/upload-proxy/run-private-tests.sh
 services/upload-proxy/HOLOC-122-checkpoint.md
 services/upload-proxy/evidence/HOLOC-122-review-59c91be.md
+services/upload-proxy/evidence/HOLOC-122-review-0b34954.md
 apps/reply-player/README.md
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/WithdrawalWire.kt
 apps/reply-player/app/src/main/java/sh/delo/holocene/replyplayer/PlaybackQuiescence.kt
@@ -292,8 +324,10 @@ pnpm --filter @holocene/api typecheck
 pnpm --filter @holocene/web typecheck
 ```
 
-Next is PM independent re-review of the immutable pushed candidate. Address concrete
-findings in this same branch and push only explicit owned paths. Do not switch or
-modify shared main; do not infer landing/deploy authority from green checks.
+Independent re-review of the immutable repaired source is PASS. Source landing
+is now expressly authorized; use the supplied non-rebasing, no-stash landing
+sequence, keep shared main on its existing branch, preserve unrelated WIP, verify
+commit ancestry and the exact-SHA no-restart workflow, then remove only this
+clean merged worktree/local branch. Keep its remote checkpoint branch.
 Parent HOLOC-119 retains real transport/credential/enrollment/inventory rollout,
 all actual-consumer coverage, runtime acceptance and physical deletion authority.
