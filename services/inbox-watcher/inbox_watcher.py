@@ -1135,9 +1135,13 @@ class Watcher:
         # 45 s (or 20 min) transcription no longer stops discovery, polling and the heartbeat.
         self.mu = threading.RLock()
         self._publication_gates = {}
-        # Late managed facts are staged under mu but must not drain before the
-        # outer worker persists them without holding mu.
-        self._late_facts_pending = set()
+        # Late managed facts are staged under mu but must not drain before a save
+        # that BEGAN after their staging section ended has returned (see _persist).
+        # event_id -> {"memo_key", "token"}: token None while the section is open.
+        self._late_facts_pending = {}
+        self._persist_mu = threading.Lock()
+        self._persist_began = 0
+        self._persist_done = 0
         self.running: set[str] = set()
         # Pending intents are durable; neither status writes nor absent objects are consumer receipts.
         self._withdrawn_audio: dict[str, set[str]] = {}
@@ -1188,7 +1192,7 @@ class Watcher:
                     continue
                 memo = self.s.memos.get(row['memo_key'])
                 record = (memo or {}).get('authority_publications', {}).get(row['generation'])
-                if not self._authority_cursor_matches(memo, record, row):
+                if not self._authority_cursor_matches(memo, record, row, closed_round=True):
                     coordinator.authority.withdraw(row['route'], row['channel'], row['key'], row['generation'])
                 else:
                     record['visible'] = True
@@ -1421,15 +1425,64 @@ class Watcher:
                 or not self._reply_current(memo, owner)):
             raise ValueError('replied publication is not current for captured owner')
         event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'holocene:publication:{generation}:replied'))
-        if not hasattr(self, '_late_facts_pending'):
-            self._late_facts_pending = set()
-        self._late_facts_pending.add(event_id)
+        self.__dict__.setdefault('_late_facts_pending', {})[event_id] = {'memo_key': memo['key'], 'token': None}
         self._publication_fact('replied', memo, payload, generation)
         return event_id
+
+    def _persist(self):
+        """self.s.save(), counted. A staged late fact is released only by a save that BEGAN after its staging
+        section ended and RETURNED: one failed save never strands it, and no later healthy save is ignored."""
+        lock = self.__dict__.setdefault('_persist_mu', threading.Lock())
+        with lock:
+            self._persist_began = seq = getattr(self, '_persist_began', 0) + 1
+        self.s.save()
+        with lock:
+            self._persist_done = max(getattr(self, '_persist_done', 0), seq)
+
+    def _persist_token(self):
+        with self.__dict__.setdefault('_persist_mu', threading.Lock()):
+            return getattr(self, '_persist_began', 0) + 1
+
+    def _persisted_since(self, token):
+        with self.__dict__.setdefault('_persist_mu', threading.Lock()):
+            return getattr(self, '_persist_done', 0) >= token
+
+    def _checkpoint_late_facts(self, m):
+        """The staging section of memo m is over (also after an exception): any save begun from here covers it."""
+        with self.mu:
+            pending = getattr(self, '_late_facts_pending', None)
+            if not pending:
+                return
+            staged = {rec.get('event_id') for rec in self.s.data.get('outbox', [])}
+            token = self._persist_token()
+            for event_id in list(pending):
+                if event_id not in staged:
+                    del pending[event_id]  # acknowledged or dropped elsewhere: nothing left to hold
+                elif pending[event_id]['token'] is None and pending[event_id]['memo_key'] == m['key']:
+                    pending[event_id]['token'] = token
+
+    def _seal_closed_round(self, m, owner, n, command_id):
+        """Under mu, from start_followup, BEFORE the reply round's fields are cleared. The round just spoken ended by
+        this memo's own follow-up n, not by a stale owner: its exact publications keep their staged voiced/replied
+        effects valid until acknowledged. Fences (cancel, withdrawal, a retired record) still win in the drain."""
+        binding = self._owner_binding(owner)
+        for record in m.get('authority_publications', {}).values():
+            if (record.get('state') == 'active' and record.get('cursor', {}).get('kind') in ('chunk', 'reply')
+                    and self._owner_binding(record.get('owner', {})) == binding):
+                record['round_closed'] = {'n': n, 'command_id': command_id, 'owner': binding}
+
+    def _round_closed(self, memo, record):
+        closed = record.get('round_closed')
+        return (isinstance(closed, dict) and record.get('cursor', {}).get('kind') in ('chunk', 'reply')
+                and closed.get('owner') == self._owner_binding(record.get('owner', {}))
+                and not self._cancelled(memo) and not self._owner_fenced(memo, record.get('owner', {})))
 
     def _drop_publication_effects(self, generation):
         """Under mu: dropping one retired nonce never drops a later same-key event."""
         box = self.s.data.get('outbox', [])
+        for rec in box:
+            if (rec.get('publication') or {}).get('generation') == generation:
+                getattr(self, '_late_facts_pending', {}).pop(rec.get('event_id'), None)
         box[:] = [rec for rec in box if (rec.get('publication') or {}).get('generation') != generation]
 
     def _flush_generation_outbox(self):
@@ -1451,8 +1504,26 @@ class Watcher:
                     if not box or time.time() - getattr(self, 'outbox_blocked_at', 0) < OUTBOX_RETRY_S:
                         return
                     rec = copy.deepcopy(box[0])
-                    if rec.get('event_id') in getattr(self, '_late_facts_pending', set()):
+                    held = getattr(self, '_late_facts_pending', {}).get(rec.get('event_id'))
+                    if held is not None and held['token'] is None:
+                        return  # its staging section is still open: the worker checkpoints it when it ends
+                    unsaved = held is not None and not self._persisted_since(held['token'])
+                if unsaved:
+                    # A staged late fact never leaves before the snapshot holding it is on disk. Whoever saves first
+                    # releases it; when nobody has since its section ended (a transient failure), retry the save here.
+                    try:
+                        self._persist()
+                    except Exception as error:
+                        with self.mu:
+                            self.outbox_blocked_at = time.time()
+                        log('outbox_blocked', 'warn', memo_id=rec['memo_id'], stage=rec['action'],
+                            error=f'late fact not yet durable: {error}'[:200])
                         return
+                if held is not None:
+                    with self.mu:
+                        if not self._persisted_since(held['token']):
+                            return
+                        getattr(self, '_late_facts_pending', {}).pop(rec.get('event_id'), None)
                 publication = rec.get('publication')
                 gate = self._publication_gate(publication['generation']) if publication else None
                 try:
@@ -1470,11 +1541,13 @@ class Watcher:
                                 current_owner = (bool(memo and record) and
                                                  (self._narration_owner_current(memo, record['owner'])
                                                   if record.get('cursor', {}).get('kind') == 'narr_key'
-                                                  else self._reply_current(memo, record['owner'])))
+                                                  else (self._reply_current(memo, record['owner'])
+                                                        or self._round_closed(memo, record))))
                                 valid = (row and record and row['owner'] == publication['owner']
                                          and self._owner_binding(record['owner']) == publication['owner']
                                          and record.get('state') == 'active' and row['state'] == 'active'
-                                         and self._authority_cursor_matches(memo, record, dict(row, route=publication['route']))
+                                         and self._authority_cursor_matches(memo, record, dict(row, route=publication['route']),
+                                                                            closed_round=True)
                                          and current_owner and rec['event_id'] in record.get('effect_ids', []))
                                 waiting = (row and row['state'] in ('pending', 'active')
                                            and not row['announced'] and record and record.get('state') != 'retired'
@@ -1483,6 +1556,7 @@ class Watcher:
                                     return  # staged intent is durable but NOT publishable
                                 if not valid:
                                     box.pop(0)
+                                    getattr(self, '_late_facts_pending', {}).pop(rec['event_id'], None)
                                     self.s.save()
                                     continue
                                 if not row['announced'] or not gate.active():
@@ -2093,7 +2167,7 @@ class Watcher:
                     m["last_step_ms"] = int((time.time() - t0) * 1000)
                     m.pop("step_started_ts", None)
                     self.running.discard(m["key"])
-                    self.s.save()
+                    self._persist()
 
     def _settle_error(self, m: dict, e: StageError) -> None:
         if m.get("status") == CANCELLED:
@@ -4179,17 +4253,17 @@ class Watcher:
     def step_mirror(self, m: dict) -> None:
         with self.mu:
             owner = self._reply_owner(m, selected=False)
-        with self._audio_attempt(m, owner):
-            self._step_mirror(m)
-        if getattr(self, 'withdrawal_coordinator', None) is not None:
-            # Snapshot/write without the outer watcher mutex; staged late facts
-            # cannot drain until this save succeeds.
-            with self.mu:
-                persisted = set(getattr(self, '_late_facts_pending', ()))
-            self.s.save()
-            with self.mu:
-                if hasattr(self, '_late_facts_pending'):
-                    self._late_facts_pending.difference_update(persisted)
+        coordinated = getattr(self, 'withdrawal_coordinator', None) is not None
+        try:
+            with self._audio_attempt(m, owner):
+                self._step_mirror(m)
+        finally:
+            if coordinated:
+                self._checkpoint_late_facts(m)  # the staging section is over, even when it raised
+        if coordinated:
+            # Snapshot/write without the outer watcher mutex. A staged late fact cannot drain before a save begun
+            # after this point returns: this one, or (when it fails) the _exec settle, a tick or the drain's retry.
+            self._persist()
             self.flush_outbox()
 
     def _step_mirror(self, m: dict) -> None:
@@ -4300,13 +4374,13 @@ class Watcher:
                 # follow-up of this memo (FOLLOWUP_MAX does not apply: the driver asked for it aloud).
                 self.done_stage(m, "replied", "dispatch", ms=(time.time() - up["uploaded_ts"]) * 1000, reply_key=rkey,
                                 journey_s=round(up["journey_seconds"], 1), delegation=True)
-                self.start_followup(m, kind="delegation")
+                self.start_followup(m, kind="delegation", closing_owner=up.get('voice_owner'))
                 return
             if m.get("background_plan") and FOLLOWUP_MAX > 0:
                 # The quick answer is out: the background half starts now, on the same thread, as its own command.
                 self.done_stage(m, "replied", "dispatch", ms=(time.time() - up["uploaded_ts"]) * 1000, reply_key=rkey,
                                 journey_s=round(up["journey_seconds"], 1), background=True)
-                self.start_followup(m)
+                self.start_followup(m, closing_owner=up.get('voice_owner'))
                 return
             m["status"] = "done"
             compact(m)
@@ -4322,7 +4396,7 @@ class Watcher:
                         "agent_done_ts", "progress_cmd", "progress_seq", "progress_text", "progress_ts", "progress_full",
                         "model_override", "voice_lock", "cue_voice_lock", "profile")
 
-    def start_followup(self, m: dict, kind: str = "background") -> None:
+    def start_followup(self, m: dict, kind: str = "background", closing_owner: dict | None = None) -> None:
         """Under the lock, right after the quick answer's replied fact: mint follow-up N for the memo's BACKGROUND: plan and
         send it through dispatch like any command. Same thread id (the Hermes session holds the whole conversation), a
         fresh command id persisted before the publish, its own prompt pinned by sha256, the FOLLOWUP_LANE (batch: no wall
@@ -4354,6 +4428,10 @@ class Watcher:
         # A pending phone retry of the quick answer (car off, its Earshot drop failed) keeps going: the follow-up does
         # not repeat the quick answer and may come hours later or fail (2026-10-22 review). It carries its own reply key
         # and stamp (start_phone_retry), so this new reply round does not disturb it.
+        if getattr(self, 'withdrawal_coordinator', None) is not None:
+            # The round just spoken keeps its staged facts: they were captured for exactly this owner.
+            self._seal_closed_round(m, closing_owner or (m.get("reply_up") or {}).get("voice_owner")
+                                    or self._reply_owner(m), n, cid)
         for k in self.REPLY_ROUND_KEYS:
             m.pop(k, None)
         self.drop_command(m)
@@ -5083,7 +5161,9 @@ class Watcher:
         publish('earshot_key', key, audio.read_bytes())
         return key
 
-    def _authority_cursor_matches(self, memo, record, row):
+    def _authority_cursor_matches(self, memo, record, row, *, closed_round=False):
+        """closed_round (outbox drain and restart recovery only): a record sealed by this memo's own follow-up
+        (_seal_closed_round) keeps its exact authority cursor although the memo's mutable round fields moved on."""
         if (not memo or not record or record.get('state') != 'active'
                 or record.get('route') != row['route'] or record.get('key') != row['key']
                 or self._owner_binding(record.get('owner', {})) != row['owner']
@@ -5091,6 +5171,8 @@ class Watcher:
             return False
         if memo.get('authority_cursors', {}).get(self._cursor_id(record)) != row['generation']:
             return False
+        if closed_round and self._round_closed(memo, record):
+            return True
         cursor = record.get('cursor', {})
         kind = cursor.get('kind')
         if kind == 'chunk':

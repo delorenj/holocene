@@ -151,6 +151,80 @@ class WatcherProxy(unittest.TestCase):
             w.flush_outbox()
         self.assertFalse(any(item['event_id'] == rec['event_id'] for item in sent))
 
+    def bus(self, sent):
+        def send(item):
+            sent.append(copy.deepcopy(item))
+            return {'id': item['event_id'], 'stream': 'private', 'seq': len(sent)}
+        return send
+
+    def validated(self, rec):
+        hooks = os.environ.get('HOLOC_BLOODBANK_HOOKS')
+        if not hooks:
+            return
+        sys.path.insert(0, hooks)
+        from core.envelope import build_envelope
+        from core.validate import validate_envelope
+        validate_envelope(build_envelope(ce_type='bloodbank.audio.memo.' + rec['action'],
+            source='urn:33god:service:inbox-watcher', producer='inbox-watcher', service='inbox-watcher',
+            actor={'type': 'service', 'agent_id': 'inbox-watcher'}, data=rec['data'], correlation_id=MEMO,
+            causation_id=MEMO, ordering_key='memo:' + MEMO, event_id=rec['event_id'], validate=False))
+
+    def mirror(self, step, sent):
+        with patch.object(iw, 'phone_copy_decision', return_value=('car_spoke', 'car_started')), \
+             patch.object(iw, 'on_call', return_value=False), patch.object(self.fixture.w, '_emit_raw', side_effect=self.bus(sent)):
+            getattr(self.fixture.w, step)(self.memo, *(['mirror'] if step == '_exec' else []))
+
+    def test_followup_replied_keeps_its_generation_through_the_ownership_advance(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        generation = self.authority.publications('car')[0]['generation']
+        self.memo['background_plan'] = 'Do the long thing.'
+        before = self.memo['command_id']
+        sent = []
+        self.mirror('step_mirror', sent)
+        # Real follow-up: the memo's owner/voice identity moved on before the staged fact drained.
+        self.assertEqual((self.memo['status'], self.memo['stage']), ('active', 'dispatch'))
+        self.assertNotEqual(self.memo['command_id'], before)
+        self.assertEqual([r['action'] for r in sent], ['voiced', 'replied'])
+        self.assertFalse(w.s.data['outbox'])
+        rec = sent[-1]
+        self.assertEqual(rec['data']['audio_generations'], {'reply_s3_key': generation})
+        self.assertTrue(rec['data']['background'])
+        for item in sent:
+            self.validated(item)
+        ev = proxy.push_event({'type': 'bloodbank.audio.memo.replied', 'data': rec['data']})
+        self.assertIn('reply_s3_key', self.emit(ev))
+        self.authority.withdraw('car', 'replies', rec['data']['reply_s3_key'], generation)
+        self.assertNotIn('reply_s3_key', self.emit(ev))
+
+    def test_exec_save_failure_then_healthy_retry_releases_the_replied_generation(self):
+        w = self.fixture.w
+        with patch.object(iw, 'split_for_speech', return_value=['hello']):
+            w.step_speak(self.memo)
+        generation = self.authority.publications('car')[0]['generation']
+        self.memo.update(attempts={}, stage='mirror')
+        w.running = {self.memo['key']}
+        real, failed, sent = w.s.save, [], []
+        def save():
+            if not failed and any(r.get('action') == 'replied' for r in w.s.data.get('outbox', [])):
+                failed.append(1)
+                raise OSError('injected single save failure')
+            return real()
+        with patch.object(w.s, 'save', side_effect=save):
+            self.mirror('_exec', sent)
+        self.assertEqual(failed, [1])
+        self.assertNotIn('replied', [r['action'] for r in sent])  # no unpersisted effect escaped
+        w.outbox_blocked_at = 0
+        with patch.object(w, '_emit_raw', side_effect=self.bus(sent)):
+            w.flush_outbox()
+        replied = [r for r in sent if r['action'] == 'replied']
+        self.assertEqual(len(replied), 1)
+        self.assertEqual(replied[0]['data']['audio_generations'], {'reply_s3_key': generation})
+        self.assertFalse(w.s.data['outbox'])
+        self.validated(replied[0])
+        self.assertIn('reply_s3_key', self.emit(proxy.push_event({'type': 'bloodbank.audio.memo.replied', 'data': replied[0]['data']})))
+
     def test_replied_save_and_transport_wait_outside_watcher_mutex(self):
         w = self.fixture.w
         with patch.object(iw, 'split_for_speech', return_value=['hello']):

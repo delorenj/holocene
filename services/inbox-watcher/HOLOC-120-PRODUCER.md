@@ -73,6 +73,28 @@ Ordering is:
    exactly-once promise. No managed fact is sent for unannounced or retired
    generations. Already-admitted sends are joined before durable retirement.
 
+### Late `replied` facts: captured round, durable release (HOLOC-119 review repair)
+
+`step_mirror` stages the exact-generation `replied` under mu, then (after the staging section, outside mu) saves
+and drains. Two rules keep that obligation intact:
+
+* **A follow-up closes the round, it does not stale it.** Quick-answer and delegation follow-ups change the memo's
+  command/voice identity and clear the reply round before the staged facts drain. `start_followup` first seals
+  each *active* `chunk`/`reply` publication whose owner is the captured closing owner with
+  `round_closed={n, command_id, owner}`, under mu, before the round fields are cleared. The outbox drain and
+  restart recovery accept a sealed record in place of the mutable round fields (`_round_closed`,
+  `_authority_cursor_matches(closed_round=True)`), but still require the active authority row, the active record,
+  the exact owner binding, the authority cursor, the staged effect ID, an open gate and an unfenced, uncancelled
+  memo. A stale owner (no seal), a record sealed for another owner, a cancelled memo, or a withdrawn generation is
+  still dropped. No schema, event type or stale-generation rule changed.
+* **Release is tied to a verified durable snapshot, not to one caller's save.** `_late_facts_pending` maps a
+  staged event ID to a token taken after its staging section ended (`step_mirror` checkpoints in a `finally`, so an
+  exception cannot leave it open). The drain releases the head record only after `_persist()` (a counted
+  `State.save`) that *began* after that token has returned. When a save failed and nobody has saved since, the drain
+  retries the save itself (outside mu) and blocks, retrying later, if that also fails. An unpersisted fact never
+  leaves; a record that is durable is never discarded; after a restart only what reached disk exists and the
+  memo's stage re-stages the same deterministic event ID.
+
 Concurrent tick/status requests scrub staged keys before queueing. Each actual
 StatusWriter send also checks its immutable nonce-bound gates; a pending stale
 document cannot resurrect a retired nonce, and a new nonce at the same bare key
@@ -215,6 +237,11 @@ receipts, aliasing, metadata/digest mismatch, replacement, failed removals and
 restart. Run the complete committed-tree gate per `WATCHER-GATE.md`; the outer
 runner must not use `heavy`. The existing live-registry skip is not live routing
 proof. No private check authorizes deployment or deletion.
+
+`test_holoc119_late_replied` runs actual `step_speak` + `step_mirror` and `_exec`: background and delegation
+follow-ups emit the captured `replied` once (also with the bus down, and across a restart), with stale-owner, cancel,
+withdrawn-generation and foreign-seal controls; and one injected `State.save` failure (then healthy retry, drain-side
+retry, persistent failure and crash/restart) never strands or leaks the obligation.
 
 `test_withdrawal_review_repairs` adds positive regressions for the independent
 authority and watcher reviews: quorum mutations during reuse, historical proof,

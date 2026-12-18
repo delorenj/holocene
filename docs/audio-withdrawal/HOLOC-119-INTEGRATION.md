@@ -35,6 +35,23 @@ and Node mounts, `bwrap --unshare-user --unshare-net`, `--clearenv` and private
 HOME/XDG/TMPDIR were used; no host HOME mounted. Separate same-flags UDP namespace
 probe returned `OSError: [Errno 101] Network is unreachable` (expected exit 1).
 
+### Producer review repairs (independent review of `9777ec1`)
+
+Two confirmed High findings are repaired in `services/inbox-watcher/inbox_watcher.py` (design in
+`HOLOC-120-PRODUCER.md`, "Late `replied` facts"), with composed regressions in
+`test_watcher_proxy_integration.py` that fail on `9777ec1` and pass after:
+
+* `test_followup_replied_keeps_its_generation_through_the_ownership_advance`: actual `step_speak` + `step_mirror`
+  with a `BACKGROUND:` plan; the follow-up advances ownership and the acknowledged `replied` still carries
+  `audio_generations={'reply_s3_key': generation}`, validates with the actual Bloodbank validator, reaches the
+  actual proxy event path, and disappears from it once the generation is withdrawn.
+* `test_exec_save_failure_then_healthy_retry_releases_the_replied_generation`: actual `_exec(m,'mirror')` with one
+  injected `State.save` failure; nothing unpersisted is sent, a healthy retry releases it exactly once.
+
+The deeper matrix (delegation, bus-down, restart, stale/cancel/withdrawn/foreign-seal controls, persistent save
+failure, crash) is in `services/inbox-watcher/test_holoc119_late_replied.py`. Physical deletion stays disabled;
+the synthetic receipt and injected Pad store caveats above are unchanged.
+
 ## Actual Earshot compatibility, bounded
 
 Exported the exact base's producer files, and verified the two copied Earshot
