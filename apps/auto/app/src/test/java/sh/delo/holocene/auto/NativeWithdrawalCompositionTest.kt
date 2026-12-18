@@ -1,0 +1,138 @@
+package sh.delo.holocene.auto
+
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+/** The native composition: an absent or untrustworthy scope denies, nothing is created or reset, nothing is enabled. */
+internal class NativeWithdrawalCompositionTest : NativeFixture() {
+    @After fun noProviderLeaks() { NativeWithdrawal.install(null) }
+
+    private class CountingSource(override val routeId: String = "car", override val enrollmentId: String = "device") : AutoWithdrawalSource {
+        val snapshots = AtomicInteger(); val receipts = AtomicInteger()
+        override fun snapshot(): String? { snapshots.incrementAndGet(); return null }
+        override fun receipt(value: NativeWithdrawalReceipt): Boolean { receipts.incrementAndGet(); return false }
+    }
+    private val creds = CredentialResolver { DeviceCredential.orNull("holocene-auto", Fx.TOKEN) }
+
+    @Test fun noProviderMeansNoControllerAndEveryHostDenies() {
+        NativeWithdrawal.install(null)
+        assertNull(NativeWithdrawal.current())
+        NativeWithdrawal.install(NativeWithdrawalProvider { throw IllegalStateException("provider failed") })
+        assertNull("a provider that throws denies", NativeWithdrawal.current())
+        NativeWithdrawal.install(NativeWithdrawalProvider { null })
+        assertNull(NativeWithdrawal.current())
+        val host = Host(NativeWithdrawal.current(), FakeBackend(), Main())
+        val a = Fx.audio("a")
+        host.reply("replies/a.ogg", a, Fx.generation("a".repeat(32), "replies/a.ogg", a))
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), host.denied.toList())
+        assertTrue(host.backend.clips.isEmpty()); assertNull(host.arbiter.current)
+    }
+
+    @Test fun missingEmptyCorruptAndForeignJournalsDenyAndAreNeverCreatedOrReset() {
+        val dir = tmp.newFolder()
+        val missing = File(dir, "missing.journal")
+        val empty = File(dir, "empty.journal").also { it.createNewFile() }
+        val corrupt = File(dir, "corrupt.journal").also {
+            val bytes = AutoWithdrawalJournal.initialBytes("car", "device"); bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte(); it.writeBytes(bytes)
+        }
+        val foreign = File(dir, "foreign.journal").also { it.writeBytes(AutoWithdrawalJournal.initialBytes("other", "device")) }
+        val truncated = File(dir, "truncated.journal").also { it.writeBytes(AutoWithdrawalJournal.initialBytes("car", "device").copyOf(20)) }
+        val before = listOf(corrupt, foreign, truncated).associateWith { it.readBytes().toList() }
+        for (file in listOf(missing, empty, corrupt, foreign, truncated)) {
+            val source = CountingSource()
+            assertNull(file.name, NativeWithdrawal.fromSource(source, AutoWithdrawalFileStore(file)))
+            assertEquals("no contact with the producer without a trustworthy store: ${file.name}", 0, source.snapshots.get())
+            assertEquals(0, source.receipts.get())
+        }
+        assertFalse("a missing journal is never created", missing.exists())
+        assertEquals("an empty journal is never initialized", 0L, empty.length())
+        for ((file, bytes) in before) assertEquals("${file.name} is never repaired or replaced", bytes, file.readBytes().toList())
+        assertNull(NativeWithdrawal.configured("https://127.0.0.1:1/v1/withdrawal", "car", "device", creds, missing))
+        assertNull(NativeWithdrawal.configured("https://127.0.0.1:1/v1/withdrawal", "car", "device", creds, foreign))
+        assertFalse(missing.exists())
+    }
+
+    @Test fun configuredRejectsUnsafeEndpointsAndBadScopes() {
+        val file = journalFile()
+        for (endpoint in listOf("http://example.org/v1/withdrawal", "http://127.0.0.1:1/v1/withdrawal", "https://user@example.org/v1/withdrawal",
+            "https://example.org/other", "https://example.org/v1/withdrawal?x=1", "not a url", "")) {
+            assertNull(endpoint, NativeWithdrawal.configured(endpoint, "car", "device", creds, file))
+        }
+        assertNull(NativeWithdrawal.configured("https://127.0.0.1:1/v1/withdrawal", "car/../x", "device", creds, file))
+        assertNull(NativeWithdrawal.configured("https://127.0.0.1:1/v1/withdrawal", "car", "", creds, file))
+    }
+
+    @Test fun aValidJournalComposesOneSharedControllerThatBootstrapsOnlyWhenAsked() {
+        val producer = producer(); val bridge = bridge(producer)
+        val file = journalFile(); val a = Fx.audio("a")
+        val g = producer.publish("replies", "replies/a.ogg", a)
+        val source = GatedSource(bridge.source())
+        val standalone = Fx.controller(source, AutoWithdrawalFileStore(file))
+        assertEquals("constructing a controller never contacts the producer", 0, source.snapshotsEntered.get())
+        assertNull(standalone.readSnapshot())
+        standalone.bootstrap()
+        assertEquals(1, source.snapshotsEntered.get()); assertNotNull(standalone.readSnapshot())
+
+        val provider = NativeWithdrawal.fromSource(bridge.source(), AutoWithdrawalFileStore(file))
+        assertNotNull(provider)
+        NativeWithdrawal.install(provider)
+        val controller = NativeWithdrawal.current()!!
+        assertSame("every speech host in the process shares one controller", controller, NativeWithdrawal.current())
+        awaitTrue("the explicit bootstrap committed a snapshot") { controller.readSnapshot() != null }
+        val main = Main(); val host = Host(NativeWithdrawal.current(), FakeBackend(), main)
+        host.reply("replies/a.ogg", a, Fx.generation(g, "replies/a.ogg", a))
+        awaitTrue("admitted on real worker threads") { main.pump(); host.backend.clips.size == 1 }
+        assertEquals(1, host.backend.clips.single().started.get())
+
+        // Local https configuration builds a provider for an enrolled scope without touching anything but its own journal.
+        NativeWithdrawal.install(NativeWithdrawal.configured("https://127.0.0.1:1/v1/withdrawal", "car", "device", creds, journalFile()))
+        val offline = NativeWithdrawal.current()!!
+        val offlineHost = Host(offline, FakeBackend(), Main())
+        offlineHost.reply("replies/a.ogg", a, Fx.generation(g, "replies/a.ogg", a))
+        awaitTrue("an unreachable producer denies") { offlineHost.main.pump(); offlineHost.denied.size == 1 }
+        assertTrue(offlineHost.backend.clips.isEmpty())
+    }
+
+    @Test fun corruptionAfterBootstrapDeniesAtOnceAndIsNeverRepaired() {
+        val producer = producer(); val bridge = bridge(producer)
+        val file = journalFile(); val a = Fx.audio("a")
+        val g = producer.publish("replies", "replies/a.ogg", a)
+        val controller = Fx.controller(bridge.source(), AutoWithdrawalFileStore(file))
+        val main = Main(); val host = Host(controller, FakeBackend(), main)
+        controller.bootstrap(); main.pump()
+        assertNotNull(controller.readSnapshot())
+        val bytes = file.readBytes(); bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte(); file.writeBytes(bytes)
+        host.reply("replies/a.ogg", a, Fx.generation(g, "replies/a.ogg", a))
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), host.denied.toList())
+        assertNull(controller.readSnapshot()); assertNull(controller.outstandingTokens())
+        assertTrue(host.backend.clips.isEmpty())
+        assertEquals(bytes.toList(), file.readBytes().toList())
+    }
+
+    @Test fun sourceHasNoClockNoParkedOnlyGateNoPageTrustAndNoProductionEnablement() {
+        val dir = File("src/main/java/sh/delo/holocene/auto")
+        val native = listOf("AutoWithdrawalController.kt", "NativeAudioPath.kt", "NativeWithdrawal.kt", "AutoWithdrawalJournal.kt")
+        for (name in native) {
+            val text = File(dir, name).readText()
+            for (token in listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(", "Looper", "Handler(")) {
+                assertFalse("$name must not schedule anything ($token)", text.contains(token))
+            }
+            for (token in listOf("PadMode", "isDriving", "DRIVING", "parked")) {
+                assertFalse("$name must not carry a parked-only gate ($token)", text.contains(token))
+            }
+        }
+        for (file in dir.listFiles { f -> f.extension == "kt" }!!) {
+            if (file.name == "NativeWithdrawal.kt") continue
+            assertFalse("${file.name} must not install a provider: nothing is enabled in production",
+                file.readText().contains("NativeWithdrawal.install("))
+        }
+        val host = File(dir, "SpeechHost.kt").readText()
+        assertFalse("the host never builds a page-fed admission", host.contains("WithdrawalAdmission("))
+        assertEquals("the only direct player.play is the SUMMARY path", 1, Regex("""player\.play\(""").findAll(host).count())
+        assertTrue(host.contains("NativeAudioPath("))
+        assertFalse("AgentPad must not decide admission from a synchronous page check", File(dir, "AgentPad.kt").readText().contains("permitsAudio("))
+    }
+}

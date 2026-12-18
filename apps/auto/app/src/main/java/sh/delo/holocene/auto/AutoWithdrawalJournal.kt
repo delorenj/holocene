@@ -95,17 +95,29 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
         return Replayed(gate, observed, requests)
     }
 
-    /** The full history is validated and committed before it can authorize any bytes. */
-    fun refresh(): Boolean = synchronized(mutex) {
-        try {
-            val raw = source.snapshot() ?: return false
-            val old = decode(store.load())
-            val history = if (old.history.lastOrNull() == raw) old.history else old.history + raw
-            val next = old.copy(history = history)
-            replay(next)
-            store.save(encode(next))
-            true
-        } catch (_: Exception) { false }
+    /**
+     * The full history is validated and committed before it can authorize any bytes. The network read happens
+     * OUTSIDE the journal monitor: a hung producer must never hold up [reserve] or [released]. Returns the exact
+     * committed snapshot, or null (offline, unknown scope, regression, corrupt or missing store: all deny).
+     */
+    fun refreshed(): String? {
+        val raw = try { source.snapshot() } catch (_: Exception) { null } ?: return null
+        return synchronized(mutex) {
+            try {
+                val old = decode(store.load())
+                val history = if (old.history.lastOrNull() == raw) old.history else old.history + raw
+                val next = old.copy(history = history)
+                replay(next)
+                if (history !== old.history) store.save(encode(next))
+                raw
+            } catch (_: Exception) { null }
+        }
+    }
+    fun refresh(): Boolean = refreshed() != null
+
+    /** Tokens that are still durably outstanding, or null when the store cannot be trusted. */
+    fun outstanding(): Map<String, String>? = synchronized(mutex) {
+        try { val old = decode(store.load()); replay(old); old.outputs } catch (_: Exception) { null }
     }
 
     /** Before any queue, prepare, native handoff or possible playback. */
@@ -129,19 +141,33 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
         } catch (_: Exception) { false }
     }
 
-    /** Retry only recorded, observed-active and now withdrawn identities without an outstanding token. */
-    fun retryReceipts(): Int = synchronized(mutex) {
-        try {
-            var old = decode(store.load()); val state = replay(old)
-            var count = 0
-            for ((id, request) in state.requests) {
-                if (id in old.echoed || request.generation !in state.observed || request.generation in old.outputs.values) continue
-                if (!source.receipt(request)) continue
-                old = old.copy(echoed = old.echoed + id)
-                store.save(encode(old)); count++
+    /**
+     * Retry only recorded, observed-active and now withdrawn identities without an outstanding token. Eligibility
+     * is decided and the echo is recorded under the monitor; the receipt POST itself runs outside it. A token can
+     * never appear for an already withdrawn generation ([reserve] replays the same history and refuses it), so the
+     * eligibility read cannot be invalidated while the request is in flight.
+     */
+    fun retryReceipts(): Int {
+        val eligible = synchronized(mutex) {
+            try {
+                val old = decode(store.load()); val state = replay(old)
+                state.requests.values.filter { it.requestId !in old.echoed && it.generation in state.observed &&
+                    it.generation !in old.outputs.values }
+            } catch (_: Exception) { return 0 }
+        }
+        var count = 0
+        for (request in eligible) {
+            val echoed = try { source.receipt(request) } catch (_: Exception) { false }
+            if (!echoed) continue
+            synchronized(mutex) {
+                try {
+                    val old = decode(store.load()); replay(old)
+                    if (request.requestId in old.echoed || request.generation in old.outputs.values) return@synchronized
+                    store.save(encode(old.copy(echoed = old.echoed + request.requestId))); count++
+                } catch (_: Exception) { }
             }
-            count
-        } catch (_: Exception) { 0 }
+        }
+        return count
     }
 
     private fun encode(l: AutoLedger): ByteArray {

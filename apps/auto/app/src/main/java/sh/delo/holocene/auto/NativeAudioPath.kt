@@ -1,0 +1,232 @@
+package sh.delo.holocene.auto
+
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Every REPLY (whole or chunked) and PROGRESS clip of one speech host goes through here, and only through here:
+ *
+ *  1. entry ([reply], [replyChunk], [progress]): a durable output token is reserved on the controller's worker
+ *     BEFORE the clip may enter the speech queue; with no controller there is no trust root and everything denies;
+ *  2. queue -> player ([begin], [playClip]): a clip plays only on a live lease, and a lease that already ran
+ *     (a progress line cut by a recording and replayed) is re-reserved first;
+ *  3. every exit ([reconcile]): a queued clip that left the queue unplayed has its lease discarded, and a played
+ *     one is closed only by its player's confirmed release.
+ *
+ * All methods run on [post]'s serial context (the main thread). Nothing here waits on network, disk or a player.
+ */
+internal class NativeAudioPath(
+    private val arbiter: SpeechArbiter,
+    private val controller: AutoWithdrawalController?,
+    val player: ReplyPlayer,
+    private val post: (() -> Unit) -> Unit,
+) {
+    /** Native trust only: the controller's committed snapshot. A page snapshot can never be installed here. */
+    val admission = WithdrawalAdmission(controller)
+    val fence = WithdrawalAudioFence(admission, arbiter, post)
+
+    private class Grant(val lease: AudioLease?, val use: (AudioLease?) -> Unit)
+    private val mail = ConcurrentLinkedQueue<Grant>()
+    private val mine = LinkedHashSet<AudioLease>()
+    private var closed = false
+
+    private var resetEpoch = 0L
+    private var stopSeq = 0L
+    private var stopAll = 0L
+    private val stopIds = HashMap<String, Long>()
+
+    private val adopting = AtomicBoolean(false)
+    private val reconciling = AtomicBoolean(false)
+    private val trustChanged: () -> Unit = { if (adopting.compareAndSet(false, true)) post { adopting.set(false); adopt() } }
+    init { controller?.addListener(trustChanged) }
+
+    /** Take over what the controller last committed (or lose trust when it has none). */
+    fun adopt() {
+        val raw = controller?.readSnapshot()
+        if (raw == null) fence.invalidate() else fence.snapshot(raw)
+    }
+
+    fun permits(bytes: ByteArray, generation: AudioGeneration?, channel: String) = fence.permits(bytes, generation, channel)
+
+    /** The page told us something may have changed: a trigger for native work, never a source of trust. */
+    fun withdrawalSignal(raw: String) { if (controller != null) controller.maintain() else fence.snapshot(raw) }
+    fun maintain() { controller?.maintain() }
+
+    // ---- entry: durable intent first, queue second ----
+
+    private fun deliver(lease: AudioLease?, use: (AudioLease?) -> Unit) {
+        mail.add(Grant(lease, use))
+        post { drain() }
+    }
+    private fun drain() {
+        while (true) {
+            val grant = mail.poll() ?: return
+            if (closed) { grant.lease?.discard(); continue }
+            try { grant.use(grant.lease) } catch (_: Throwable) { grant.lease?.discard() }
+        }
+    }
+    private fun claim(lease: AudioLease): Boolean { if (!lease.queued()) return false; mine.add(lease); return true }
+
+    private fun admit(channel: String, clip: SpeechPart.Clip, stopId: String?, denied: ((String) -> Unit)?, offer: (AudioLease) -> Boolean) {
+        val generation = clip.generation
+        val c = controller
+        if (c == null || generation == null) { denied?.invoke(UNAVAILABLE); return }
+        val mark = stopSeq
+        val epoch = resetEpoch
+        c.reserve(generation, clip.bytes, channel) { lease ->
+            deliver(lease) { granted ->
+                when {
+                    granted == null -> denied?.invoke(UNAVAILABLE)
+                    epoch != resetEpoch || (stopId != null && stoppedSince(mark, stopId)) -> granted.discard()
+                    else -> {
+                        adopt()
+                        if (!claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }
+                        else if (!offer(granted)) granted.discard()
+                    }
+                }
+            }
+        }
+    }
+
+    fun reply(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+              beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) {
+        if (generation?.key != id) { denied?.invoke(UNAVAILABLE); return }
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("replies", clip, id, denied) { lease ->
+            beforeOffer?.invoke()
+            clip.lease = lease
+            arbiter.offer(Utterance(id, SpeechKind.REPLY, listOf(clip), memoId = SpeechArbiter.memoOfReply(id),
+                stillValid = { permits(clip.bytes, clip.generation, "replies") }))
+        }
+    }
+
+    fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+                   beforeOffer: (() -> Unit)? = null) {
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("replies", clip, id, null) { lease ->
+            beforeOffer?.invoke()
+            clip.lease = lease
+            arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, clip)
+        }
+    }
+
+    fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String, generation: AudioGeneration?) {
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("progress", clip, null, null) { lease ->
+            clip.lease = lease
+            arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(clip),
+                memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS,
+                stillValid = { permits(clip.bytes, clip.generation, "progress") }))
+        }
+    }
+
+    /** The page (or the driver) stopped [id] (null: every reply): a reservation still in flight must not queue it. */
+    fun noteStop(id: String?) {
+        stopSeq++
+        if (id == null) stopAll = stopSeq else { if (stopIds.size > 512) stopIds.clear(); stopIds[id] = stopSeq }
+    }
+    private fun stoppedSince(mark: Long, id: String) = stopAll > mark || (stopIds[id] ?: 0L) > mark
+
+    // ---- queue -> player ----
+
+    fun channelOf(u: Utterance): String? = when (u.kind) {
+        SpeechKind.REPLY -> "replies"
+        SpeechKind.PROGRESS -> "progress"
+        else -> null
+    }
+
+    /** The arbiter started [u]: [then] runs on the main thread with true only when every clip may play now. */
+    private fun begin(u: Utterance, channel: String, then: (Boolean) -> Unit) {
+        val clips = u.parts.filterIsInstance<SpeechPart.Clip>()
+        if (clips.any { !permits(it.bytes, it.generation, channel) }) { then(false); return }
+        val stale = clips.filter { it.lease?.state() != LeaseState.QUEUED }
+        if (stale.isEmpty()) { then(true); return }
+        relicense(stale, clips, channel, then)
+    }
+
+    /** A lease is single use: a clip that ran once (cut and replayed) needs a fresh durable token. */
+    private fun relicense(stale: List<SpeechPart.Clip>, all: List<SpeechPart.Clip>, channel: String, then: (Boolean) -> Unit) {
+        val c = controller
+        if (c == null || stale.any { it.generation == null }) { then(false); return }
+        var remaining = stale.size
+        var ok = true
+        val epoch = resetEpoch
+        for (clip in stale) {
+            c.reserve(clip.generation!!, clip.bytes, channel) { lease ->
+                deliver(lease) { granted ->
+                    if (granted == null) ok = false
+                    else if (epoch != resetEpoch || !claim(granted)) { granted.discard(); ok = false }
+                    else clip.lease = granted
+                    if (--remaining == 0) { adopt(); then(ok && all.all { permits(it.bytes, it.generation, channel) }) }
+                }
+            }
+        }
+    }
+
+    /** Hand one clip to the player under its lease. A clip without a live lease never plays. */
+    private fun playClip(id: String, clip: SpeechPart.Clip, channel: String, keepFocus: Boolean, fail: (String) -> Unit) {
+        val lease = clip.lease
+        if (lease == null || !lease.live) { fail(UNAVAILABLE); return }
+        player.playLeased(id, clip.bytes, clip.ext, keepFocus, false, null,
+            { permits(clip.bytes, clip.generation, channel) }, lease)
+    }
+
+    /**
+     * The arbiter started the REPLY/PROGRESS utterance [u]. The clip plays only on a live lease (re-reserved first
+     * when it already ran), and only while [valid]; otherwise [u] is cancelled after the arbiter has unwound.
+     * [onClip] receives the player's phases (started | ended | error), keyed by the player id.
+     */
+    fun start(u: Utterance, channel: String, valid: () -> Boolean, onClip: (String, String, String) -> Unit) {
+        begin(u, channel) { ok ->
+            if (!valid()) return@begin
+            val clip = u.parts.filterIsInstance<SpeechPart.Clip>().firstOrNull()
+            if (!ok || clip == null) post { if (arbiter.current === u) arbiter.cancel(u.id, UNAVAILABLE) }
+            else playClip(u.id, clip, channel, false) { why -> onClip(u.id, "error", why) }
+        }
+    }
+
+    /** Chunk [index] of the chunked reply [u]; its lease was reserved when the chunk was offered. */
+    fun startChunk(u: Utterance, index: Int, clip: SpeechPart.Clip, onClip: (String, String, String) -> Unit) {
+        if (!permits(clip.bytes, clip.generation, "replies") || clip.lease?.live != true) {
+            post { if (arbiter.current === u) arbiter.cancel(u.id, UNAVAILABLE) }
+            return
+        }
+        val id = "${u.id}#$index"
+        // The reply keeps its audio focus from one chunk to the next: the radio stays ducked, no dip between sentences.
+        playClip(id, clip, "replies", index > 1) { why -> onClip(id, "error", why) }
+    }
+
+    // ---- every exit ----
+
+    /** Any arbiter decision may have removed a queued clip: look, after the arbiter has unwound. */
+    fun noteDecision() {
+        if (controller != null && reconciling.compareAndSet(false, true)) post { reconciling.set(false); reconcile() }
+    }
+
+    /** A queued lease whose clip is no longer anywhere in the queue never reached a player: it is closed. */
+    fun reconcile() {
+        if (mine.isEmpty()) return
+        val live = HashSet<AudioLease>()
+        arbiter.audioClips().forEach { clip -> clip.lease?.let { live.add(it) } }
+        for (lease in mine.toList()) {
+            if (lease.state() != LeaseState.QUEUED) mine.remove(lease)
+            else if (lease !in live) { mine.remove(lease); lease.discard() }
+        }
+    }
+
+    private fun discardMail() { while (true) { (mail.poll() ?: return).lease?.discard() } }
+
+    /** The queue was reset (page torn down): nothing may stay reserved on behalf of it. */
+    fun afterReset() { resetEpoch++; discardMail(); reconcile() }
+
+    /** The host is gone. Handles that cannot be confirmed released stay on their leases for the controller. */
+    fun destroy() {
+        closed = true
+        controller?.removeListener(trustChanged)
+        discardMail(); reconcile()
+        player.destroy()
+        reconcile()
+    }
+
+    companion object { const val UNAVAILABLE = "withdrawal_authority_unavailable" }
+}

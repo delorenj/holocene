@@ -1,0 +1,239 @@
+package sh.delo.holocene.auto
+
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Where a durable output intent is in its life. Only [CLOSED] lets a receipt for its generation through. */
+internal enum class LeaseState {
+    /** The durable token exists; nothing has been queued yet. */
+    RESERVED,
+    /** The clip sits in the speech queue. No native object exists. */
+    QUEUED,
+    /** A player owns the bytes: a native handle exists, is being prepared or may still appear. */
+    HANDED,
+    /** Confirmed gone: either never handed off, or the real handle's release was confirmed. */
+    CLOSED,
+}
+
+/**
+ * One durable output intent for one exact generation. Only [AutoWithdrawalController] mints them. A lease
+ * closes exactly once, and the journal token is released only after that: by [discard] (nothing ever reached a
+ * player) or by [confirmReleased] (the player holds positive confirmation that its handle is gone).
+ */
+internal class AudioLease internal constructor(
+    private val owner: AutoWithdrawalController, val token: String, val generationId: String,
+) {
+    private var state = LeaseState.RESERVED
+    private var release: (() -> Boolean)? = null
+    private var retained = false
+    private var retrying = false
+
+    @Synchronized fun state(): LeaseState = state
+    val live: Boolean @Synchronized get() = state != LeaseState.CLOSED
+
+    /** The host put the clip in the speech queue. False when the lease is no longer usable. */
+    @Synchronized fun queued(): Boolean {
+        if (state != LeaseState.RESERVED) return false
+        state = LeaseState.QUEUED; return true
+    }
+
+    /** The player is about to prepare the bytes. A closed (or already handed) lease can never play. */
+    @Synchronized fun handedOff(): Boolean {
+        if (state != LeaseState.RESERVED && state != LeaseState.QUEUED) return false
+        state = LeaseState.HANDED; return true
+    }
+
+    /** The real handle exists; this is how it is released, also by the controller after the player is gone. */
+    @Synchronized fun attach(release: () -> Boolean) {
+        if (state == LeaseState.HANDED && this.release == null) this.release = release
+    }
+
+    /** Nothing was ever handed to a player (a refused, superseded or dropped clip). */
+    fun discard(): Boolean {
+        synchronized(this) {
+            if (state == LeaseState.CLOSED || state == LeaseState.HANDED) return false
+            state = LeaseState.CLOSED
+        }
+        owner.leaseClosed(this)
+        return true
+    }
+
+    /**
+     * The player's POSITIVE confirmation that the output this lease covers is gone (handle released, or no
+     * handle ever existed). An exception, a timeout or an orphaned handle is never confirmation. Idempotent.
+     */
+    fun confirmReleased(): Boolean {
+        synchronized(this) {
+            if (state == LeaseState.CLOSED) return true
+            if (state != LeaseState.HANDED) return false
+            state = LeaseState.CLOSED
+        }
+        owner.leaseClosed(this)
+        return true
+    }
+
+    /** A release failed or its player is gone: the controller keeps retrying it, never the lease's owner alone. */
+    fun retain() { synchronized(this) { if (state == LeaseState.HANDED) retained = true } }
+
+    internal fun needsRetry(): Boolean = synchronized(this) { state == LeaseState.HANDED && retained && release != null && !retrying }
+
+    /** Controller-side retry of an attached, unconfirmed release. True only when it was confirmed. */
+    internal fun retryRelease(): Boolean {
+        var attempt: (() -> Boolean)? = null
+        synchronized(this) {
+            if (state == LeaseState.CLOSED) return true
+            if (state != LeaseState.HANDED || retrying) return false
+            attempt = release ?: return false
+            retrying = true
+        }
+        return try {
+            if (try { attempt!!() } catch (_: Throwable) { false }) confirmReleased() else false
+        } finally { synchronized(this) { retrying = false } }
+    }
+}
+
+/**
+ * The native audio authority for ONE enrolled scope (route + enrollment + journal). It is the only trust root
+ * for [WithdrawalAdmission] on the native path: the page may signal that something changed, never what is true.
+ *
+ * Threading: [reserve], [maintain] and every journal/network call run on [io], never on the caller. The
+ * player-release retries run on [blocking]. Nothing here waits on either, so a blocked network, disk or player
+ * can delay a receipt but never the UI, stop or destroy. There is no timer: work happens on events
+ * (an admission, [maintain], a confirmed release) and on explicit retry.
+ */
+internal class AutoWithdrawalController(
+    private val journal: AutoWithdrawalJournal,
+    override val routeId: String,
+    override val enrollmentId: String,
+    private val io: Executor,
+    private val blocking: Executor,
+) : WithdrawalAuthority {
+    private val leases = ConcurrentHashMap<String, AudioLease>()
+    private val unflushed = ConcurrentHashMap.newKeySet<AudioLease>()
+    private val listeners = CopyOnWriteArraySet<() -> Unit>()
+    private val maintenance = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    @Volatile private var trusted: String? = null
+
+    /** Nonblocking: the latest snapshot that was fetched AND durably committed, or null (deny). */
+    override fun readSnapshot(): String? = trusted
+
+    /** Called on the io worker after every refresh outcome, trusted or not. Listeners must hop threads themselves. */
+    fun addListener(listener: () -> Unit) { listeners.add(listener) }
+    fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
+
+    /**
+     * Fetch, validate and commit a fresh snapshot, then record a durable output token for [generation], and
+     * hand the lease to [deliver] (null = denied). Runs entirely on the io worker; [deliver] runs there too.
+     * The token is durable before the caller may queue, prepare or hand off a single byte.
+     */
+    fun reserve(generation: AudioGeneration, bytes: ByteArray, channel: String, deliver: (AudioLease?) -> Unit) {
+        val job = Runnable {
+            val lease = try { reserveNow(generation, bytes, channel) } catch (_: Throwable) { null }
+            try { deliver(lease) } catch (_: Throwable) { lease?.discard() }
+        }
+        if (closed.get()) { deliver(null); return }
+        try { io.execute(job) } catch (_: RejectedExecutionException) { deliver(null) }
+    }
+
+    private fun reserveNow(generation: AudioGeneration, bytes: ByteArray, channel: String): AudioLease? {
+        if (closed.get()) return null
+        val raw = journal.refreshed()
+        setTrust(raw)
+        if (raw == null) return null
+        val token = UUID.randomUUID().toString().replace("-", "")
+        if (!journal.reserve(token, generation, bytes, channel)) return null
+        return AudioLease(this, token, generation.generationId).also { leases[token] = it }
+    }
+
+    /**
+     * Explicit first contact with the source, called by native composition and never by the constructor. It reads
+     * and validates the existing journal; it can only append history. A missing, corrupt, foreign or regressed
+     * store simply leaves trust null (deny): nothing is ever reset, recreated or discarded here.
+     */
+    fun bootstrap() = maintain()
+
+    /** Event / explicit retry: refresh trust, finish journal releases, drain eligible receipts, retry stuck handles. */
+    fun maintain() {
+        if (closed.get() || !maintenance.compareAndSet(false, true)) return
+        try {
+            io.execute {
+                maintenance.set(false)
+                try { maintainNow() } catch (_: Throwable) { }
+            }
+        } catch (_: RejectedExecutionException) { maintenance.set(false) }
+    }
+
+    private fun maintainNow() {
+        if (closed.get()) return
+        setTrust(journal.refreshed())
+        flush()
+        retryHandles()
+    }
+
+    /** Journal releases first, then receipts: a receipt needs a zero-outstanding-token journal. */
+    private fun flush() {
+        for (lease in unflushed.toList()) {
+            if (leases[lease.token] !== lease) { unflushed.remove(lease); continue }
+            if (journal.released(lease.token, lease.generationId)) { unflushed.remove(lease); leases.remove(lease.token, lease) }
+        }
+        journal.retryReceipts()
+    }
+
+    private fun retryHandles() {
+        for (lease in leases.values) {
+            if (!lease.needsRetry()) continue
+            try { blocking.execute { lease.retryRelease() } } catch (_: RejectedExecutionException) { }
+        }
+    }
+
+    private fun setTrust(raw: String?) {
+        trusted = raw
+        for (listener in listeners) try { listener() } catch (_: Throwable) { }
+    }
+
+    internal fun leaseClosed(lease: AudioLease) {
+        // A lease this controller did not mint, or a second copy for the same token, can release nothing.
+        if (leases[lease.token] !== lease) return
+        unflushed.add(lease)
+        try {
+            io.execute { try { flush() } catch (_: Throwable) { } }
+        } catch (_: RejectedExecutionException) { }
+    }
+
+    /** Leases still waiting in the speech queue: the host reconciles them against the queue's live clips. */
+    fun queuedLeases(): List<AudioLease> = leases.values.filter { it.state() == LeaseState.QUEUED }
+
+    /** Every lease that is not yet confirmed closed in the journal (diagnostics and tests). */
+    fun outstandingLeases(): List<AudioLease> = leases.values.toList()
+
+    /** Tokens still durably outstanding for this scope (includes ones minted by an earlier process). */
+    fun outstandingTokens(): Map<String, String>? = journal.outstanding()
+
+    fun close() { closed.set(true) }
+
+    companion object {
+        fun create(source: AutoWithdrawalSource, store: AutoWithdrawalStore): AutoWithdrawalController {
+            val (io, pool) = NativeWorkers.shared()
+            return AutoWithdrawalController(AutoWithdrawalJournal(source, store), source.routeId, source.enrollmentId, io, pool)
+        }
+    }
+}
+
+/** Daemon workers for native audio authority: one serial lane for journal+network, a pool for handle releases. */
+internal object NativeWorkers {
+    private val io: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { Thread(it, "auto-withdrawal-io").apply { isDaemon = true } }
+    }
+    private val pool: ExecutorService by lazy {
+        Executors.newCachedThreadPool { Thread(it, "auto-audio-release").apply { isDaemon = true } }
+    }
+    fun shared(): Pair<Executor, Executor> = io to pool
+    fun releasePool(): Executor = pool
+}

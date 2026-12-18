@@ -794,13 +794,11 @@ class AgentPadHost(
                 if (web == null) return@runOnUiThread
                 if (bytes == null || bytes.isEmpty()) js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','bad_audio')")
                 else {
-                    val binding = WithdrawalAdmission.metadata(generation)
-                    if (!speech.permitsAudio(bytes, binding, "replies") || binding?.key != id) {
-                        js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','withdrawal_authority_unavailable')")
-                        return@runOnUiThread
-                    }
-                    speech.stopSummary(); digestBridge.interrupt()
-                    speech.reply(id, bytes, ext, binding)
+                    // Admission is native and asynchronous (fresh snapshot + durable token before the clip is queued):
+                    // the summary is interrupted only once the reply is really admitted, and a denial is reported then.
+                    speech.reply(id, bytes, ext, WithdrawalAdmission.metadata(generation),
+                        beforeOffer = { speech.stopSummary(); digestBridge.interrupt() },
+                        denied = { js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'error','withdrawal_authority_unavailable')") })
                 }
             }
         }
@@ -814,11 +812,8 @@ class AgentPadHost(
             val bytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (e: IllegalArgumentException) { null }
             if (bytes == null || bytes.isEmpty()) return
             activity.runOnUiThread {
-                val binding = WithdrawalAdmission.metadata(generation)
-                if (web != null && speech.permitsAudio(bytes, binding, "replies")) {
-                    speech.stopSummary(); digestBridge.interrupt()
-                    speech.replyChunk(id, index, total, bytes, ReplyFocus.ext(ext), binding)
-                }
+                if (web != null) speech.replyChunk(id, index, total, bytes, ReplyFocus.ext(ext), WithdrawalAdmission.metadata(generation),
+                    beforeOffer = { speech.stopSummary(); digestBridge.interrupt() })
             }
         }
 
