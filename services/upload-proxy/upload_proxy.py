@@ -101,6 +101,7 @@ refuses nothing.
 import re
 
 import json
+import copy
 import os
 import queue
 import socket
@@ -1545,6 +1546,11 @@ def push_event(env) -> dict | None:
         v = data.get(k)
         if isinstance(v, str) and v.startswith(prefix) and ".." not in v.split("/") and len(v) <= 300:
             out[k] = v
+    generations = data.get("audio_generations")
+    if isinstance(generations, dict):
+        out["audio_generations"] = {k: generations[k] for k in PUSH_KEY_PREFIX
+                                    if k in out and isinstance(generations.get(k), str)
+                                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", generations[k])}
     for k in ("chunk", "chunks", "narration", "seq"):
         v = data.get(k)
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
@@ -1586,6 +1592,7 @@ class PushHub:
         self.published = 0
 
     def publish(self, ev: dict) -> str:
+        ev = copy.deepcopy(ev)  # immutable generation binding survives caller mutation
         with self._lock:
             self._n += 1
             ev_id = f"{self.boot}-{self._n}"
@@ -1635,6 +1642,28 @@ class PushHub:
 
 
 PUSH = PushHub()
+
+# No production authority is enrolled here. A trusted source integration may
+# inject an Admission in-process; there is deliberately no configuration route.
+AUDIO_ADMISSION = None
+
+
+def admitted_push_event(event, admission=None):
+    """Remove audio identities unless every one is freshly generation-admitted."""
+    if not isinstance(event, dict):
+        return event
+    keys = [(field, event[field]) for field in PUSH_KEY_PREFIX if field in event]
+    if not keys:
+        return event
+    generations = event.get("audio_generations")
+    checker = admission if admission is not None else AUDIO_ADMISSION
+    try:
+        allowed = isinstance(generations, dict) and all(field in generations for field, _ in keys) and checker is not None and checker.permits([(key, generations[field]) for field, key in keys])
+    except Exception:
+        allowed = False
+    if allowed:
+        return event
+    return {k: v for k, v in event.items() if k not in PUSH_KEY_PREFIX and k != "audio_generations"}
 
 
 def sse_frame(event: str, data: dict, ev_id: str | None = None) -> bytes:
@@ -2115,8 +2144,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log("presence", memo_id=memo, key=key, device=body.get("device"), host=body.get("host"), live=body.get("live"),
                 car_live=body.get("car_live"), source=body.get("source"), remote=self.client_address[0])
 
+    def _emit_event(self, event, ev_id):
+        """Both backlog and live queue use a fresh final generation decision."""
+        event = copy.deepcopy(event)
+        stripped = {k: v for k, v in event.items() if k not in PUSH_KEY_PREFIX and k != "audio_generations"}
+        fields = [(field, event[field]) for field in PUSH_KEY_PREFIX if field in event]
+        generations = event.get("audio_generations")
+        if fields and isinstance(generations, dict) and AUDIO_ADMISSION is not None and all(field in generations for field, _ in fields):
+            # Build bytes before the final read: no deferred serialization after authorization.
+            frame = sse_frame("memo", event, ev_id)
+            if AUDIO_ADMISSION.deliver([(key, generations[field]) for field, key in fields], lambda: self.wfile.write(frame)):
+                return
+        self.wfile.write(sse_frame("memo", stripped, ev_id))
+
     def _events(self):
         """GET /upload/events: the car's push channel (Server-Sent Events). See PushHub."""
+        # Socket writes must not hold the enrollment handoff indefinitely.
+        if hasattr(self, "connection"):
+            self.connection.settimeout(2.0)
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         last = self.headers.get("Last-Event-ID") or (q.get("last") or [None])[0]
         ua = (self.headers.get("User-Agent") or "")[:120]
@@ -2145,7 +2190,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # it afresh here.
             self.wfile.write(sse_frame("call", OperatorCall.event(OPERATOR_CALL.check())))
             for ev_id, ev in backlog:
-                self.wfile.write(sse_frame("memo", ev, ev_id))
+                self._emit_event(ev, ev_id)
                 sent += 1
             log("push", status=200, phase="open", replayed=len(backlog), streams=PUSH.clients(), nats=PUSH.nats_up,
                 device=device, host=host, remote=self.client_address[0], ua=ua)
@@ -2155,7 +2200,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if isinstance(ev, PushSignal):
                         self.wfile.write(sse_frame(ev.name, ev.data))
                     else:
-                        self.wfile.write(sse_frame("memo", ev, ev_id))
+                        self._emit_event(ev, ev_id)
                         sent += 1
                 except queue.Empty:
                     self.wfile.write(sse_frame("beat", {"nats": PUSH.nats_up, "t": now_iso()}))
