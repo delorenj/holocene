@@ -10,7 +10,8 @@ const server = createServer(async (req, res) => {
   try {
     const path = resolve(dist, '.' + new URL(req.url, 'http://fixture').pathname.replace(/^\/$/, '/index.html'))
     if (!path.startsWith(dist + '/')) return res.writeHead(403).end()
-    res.writeHead(200, { 'content-type': extname(path) === '.js' ? 'text/javascript' : 'text/html' }).end(await readFile(path))
+    const body = await readFile(path) // read first: a missing file must not answer after the 200 head was sent
+    res.writeHead(200, { 'content-type': extname(path) === '.js' ? 'text/javascript' : 'text/html' }).end(body)
   } catch { res.writeHead(404).end() }
 })
 await new Promise(done => server.listen(0, '127.0.0.1', done))

@@ -44,7 +44,7 @@ test('actual page closures keep transcript-only acknowledgements silent without 
       speechMemoFinal: (...args: unknown[]) => calls.push(['final', ...args]),
     }
     const ctx = {
-      window: { HoloceneNative: origin === 'car-feedback-off' ? bridge : undefined }, Date, Blob,
+      window: { HoloceneNative: origin === 'car-feedback-off' ? bridge : undefined }, Date, Blob, browserWithdrawalOutput: null, // no web authority configured: the native bridge is reachable
       readStatus: async () => normStatus({ memo_id: memo, stage: 'working', heard: 'Private transcript.',
         heard_delivery: 'text_only', spoken_seq: withProgress ? 1 : null }, memo),
       noteConv() {}, fastTurns: { current: {} }, isFinal,

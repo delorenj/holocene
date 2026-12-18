@@ -73,11 +73,16 @@ function noDuplicateNames(text: string): void {
   value(); ws(); if (i !== text.length) throw new Error('trailing data')
 }
 
-export function decodeWithdrawalSnapshot(raw: Uint8Array, route: string, enrollment: string): WithdrawalSnapshot {
-  if (!ident(route) || !ident(enrollment) || !raw.length || raw.length > 1024 * 1024) throw new Error('scope or size')
+/** Strict UTF-8 JSON with duplicate-name rejection: the only parser for authority wire and echo bytes. */
+export function parseStrictJson(raw: Uint8Array): unknown {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
   noDuplicateNames(text)
-  const x: unknown = JSON.parse(text)
+  return JSON.parse(text)
+}
+
+export function decodeWithdrawalSnapshot(raw: Uint8Array, route: string, enrollment: string): WithdrawalSnapshot {
+  if (!ident(route) || !ident(enrollment) || !raw.length || raw.length > 1024 * 1024) throw new Error('scope or size')
+  const x: unknown = parseStrictJson(raw)
   if (!fields(x, ['version', 'route_id', 'enrollment_id', 'revision', 'active', 'withdrawals']) ||
       x.version !== 'earshot-withdrawal.v1' || x.route_id !== route || x.enrollment_id !== enrollment ||
       !Number.isSafeInteger(x.revision) || (x.revision as number) < 0 || !Array.isArray(x.active) ||
@@ -104,6 +109,13 @@ export type WithdrawalGrant = Readonly<WithdrawalActive & { epoch: number; route
 export type WithdrawalLedger = {
   revision: number; wire: string; active: Record<string, WithdrawalActive>; known: Record<string, WithdrawalActive | WithdrawalRequest>;
   retired: string[]; requests: Record<string, WithdrawalRequest>; observed: string[]
+}
+const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string')
+/** A stored ledger is trusted only when every field has its exact shape; anything else is corruption, never reset. */
+export function validLedger(v: unknown): v is WithdrawalLedger {
+  return plain(v) && Number.isSafeInteger(v.revision) && (v.revision as number) >= -1 && typeof v.wire === 'string' &&
+    plain(v.active) && plain(v.known) && plain(v.requests) && strings(v.retired) && strings(v.observed)
 }
 export interface WithdrawalStore {
   // A successful save must mean the entire record has committed durably.
@@ -174,11 +186,21 @@ export class WithdrawalAuthority {
     const work = async () => {
       current()
       if (this.storagePending) throw Error('withdrawal storage operation still pending')
-      if (!this.ledger) {
-        this.storagePending = true
-        const loaded = await this.store.load().finally(() => { this.storagePending = false })
-        current()
-        this.ledger = loaded || { revision: -1, wire: '', active: {}, known: {}, retired: [], requests: {}, observed: [] }
+      // The committed record is the authority on every refresh, not only the first: another tab may have advanced it,
+      // and a record that vanished, regressed or lost its shape is corruption. Corruption denies; it is never reset.
+      this.storagePending = true
+      const loaded = await this.store.load().finally(() => { this.storagePending = false })
+      current()
+      if (loaded !== null && !validLedger(loaded)) throw Error('withdrawal ledger invalid')
+      if (this.ledger && this.ledger.revision >= 0 && (!loaded || loaded.revision < this.ledger.revision ||
+          loaded.revision === this.ledger.revision && loaded.wire !== this.ledger.wire)) throw Error('withdrawal ledger regressed')
+      const held = this.ledger
+      this.ledger = loaded || this.ledger || { revision: -1, wire: '', active: {}, known: {}, retired: [], requests: {}, observed: [] }
+      // Another tab may already have committed a retirement of a generation this tab still holds a grant for. Adopting that
+      // record is the proof of removal: fence exactly those generations now, or their output would keep sounding.
+      if (held && loaded) {
+        const gone = Object.keys(held.active).filter(generation => !own(loaded.active, generation))
+        if (gone.length) { current(); this.notify(gone) }
       }
       const bytes = await this.transport.snapshot()
       current()
