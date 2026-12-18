@@ -192,3 +192,27 @@ test('the committed ledger is read on every refresh: a newer record is adopted, 
   await authority.refresh()
   assert.ok(authority.grant('replies/other.ogg'), 'the intact record is trusted again')
 })
+
+test('a retirement another tab committed first still fences this tab: adopting the record fences the removed generations', async () => {
+  const base = snapshot()
+  const wire = (revision: number, active: unknown[], withdrawals: unknown[] = []) => enc({ ...base, revision, active, withdrawals })
+  let saved: WithdrawalLedger | null = null
+  const store = { load: async () => (saved ? structuredClone(saved) : null), save: async (value: WithdrawalLedger) => { saved = structuredClone(value) } }
+  let served: Uint8Array = wire(1, [base.active[0]])
+  const mk = () => new WithdrawalAuthority('car', 'epoch1', { snapshot: async () => served, receipt: async () => new Uint8Array() }, store)
+  const a = mk(), b = mk()
+  const fenced: Array<string[] | null> = []
+  a.subscribe(removed => fenced.push(removed))
+  await a.refresh(); await b.refresh()
+  const grant = a.grant('replies/test.ogg')!
+  assert.ok(grant && a.valid(grant))
+  // The producer withdraws g1; tab B commits that retirement first. Tab A has not seen it and still plays g1.
+  served = wire(2, [], [{ request_id: 'r1', channel: 'replies', key: 'replies/test.ogg', generation: 'g1' }])
+  await b.refresh()
+  assert.deepEqual(fenced, [], 'tab A has not refreshed yet')
+  await a.refresh()
+  assert.deepEqual(fenced, [['g1']], 'adopting the committed retirement fences exactly the removed generation, once')
+  assert.equal(a.valid(grant), false); assert.equal(a.grant('replies/test.ogg'), null)
+  await a.refresh()
+  assert.deepEqual(fenced, [['g1']], 'and never again')
+})

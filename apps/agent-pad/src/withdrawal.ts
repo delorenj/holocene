@@ -194,7 +194,14 @@ export class WithdrawalAuthority {
       if (loaded !== null && !validLedger(loaded)) throw Error('withdrawal ledger invalid')
       if (this.ledger && this.ledger.revision >= 0 && (!loaded || loaded.revision < this.ledger.revision ||
           loaded.revision === this.ledger.revision && loaded.wire !== this.ledger.wire)) throw Error('withdrawal ledger regressed')
+      const held = this.ledger
       this.ledger = loaded || this.ledger || { revision: -1, wire: '', active: {}, known: {}, retired: [], requests: {}, observed: [] }
+      // Another tab may already have committed a retirement of a generation this tab still holds a grant for. Adopting that
+      // record is the proof of removal: fence exactly those generations now, or their output would keep sounding.
+      if (held && loaded) {
+        const gone = Object.keys(held.active).filter(generation => !own(loaded.active, generation))
+        if (gone.length) { current(); this.notify(gone) }
+      }
       const bytes = await this.transport.snapshot()
       current()
         const next = decodeWithdrawalSnapshot(bytes, this.route, this.enrollment)

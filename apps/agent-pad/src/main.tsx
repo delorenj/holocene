@@ -28,6 +28,7 @@ import { type CredentialEpoch } from './withdrawal-credential'
 import { WithdrawalReceiptController, type DrainReport } from './withdrawal-receipts'
 
 let browserWithdrawalOutput: BrowserWithdrawalOutput | null = null
+let browserWithdrawalConfiguring = false
 /**
  * Opt-in, trusted application composition only; never sourced from URL, upload or native page data. Absent, the page
  * has no authority and every generation is denied. A web page speaks only for its own browser output: it refuses a
@@ -35,16 +36,20 @@ let browserWithdrawalOutput: BrowserWithdrawalOutput | null = null
  * its receipt controller sends nothing while any native bridge exists. Native Auto is a separate enrolled consumer.
  *
  * `credential` is the epoch lease source: revoking it aborts every request in flight and fences the authority, so no
- * snapshot, grant or receipt echo that was still travelling is accepted afterwards.
+ * snapshot, grant or receipt echo that was still travelling is accepted afterwards. A page is configured once: after a
+ * revocation or rotation it stays denied until it is reloaded with a new trusted configuration (new epoch, enrollment).
  */
 export async function configureBrowserWithdrawal(config: {
   route: string; enrollment: string; endpoint: string; origin: string; credential: CredentialEpoch; indexedDB: IDBFactory
   fetcher?: typeof fetch; database?: string
 }): Promise<{ drain(): Promise<DrainReport> }> {
   if ((window as any).HoloceneNative) throw Error('native requires a separate enrolled authority')
-  if (browserWithdrawalOutput) throw Error('withdrawal already configured')
+  if (browserWithdrawalOutput || browserWithdrawalConfiguring) throw Error('withdrawal already configured')
   if (config.credential.isRevoked()) throw Error('withdrawal credential revoked')
-  const store = await IndexedDbWithdrawalStore.open(config.indexedDB, config.route, config.enrollment, config.database)
+  browserWithdrawalConfiguring = true // claimed before the first await: two concurrent calls cannot both pass
+  let store: IndexedDbWithdrawalStore
+  try { store = await IndexedDbWithdrawalStore.open(config.indexedDB, config.route, config.enrollment, config.database) }
+  catch (error) { browserWithdrawalConfiguring = false; throw error }
   const transport = new AuthenticatedWithdrawalTransport(withdrawalBearerRequest(config.endpoint, config.origin, config.credential, config.fetcher))
   const authority = new WithdrawalAuthority(config.route, config.enrollment, transport, store)
   const receipts = new WithdrawalReceiptController({

@@ -5,7 +5,8 @@
  * flight can be accepted afterwards. The bearer lives only inside a lease; nothing here persists it.
  *
  * A rotation is a new enrollment epoch on the producer (`replace_enrollment`), so it is a new
- * `CredentialEpoch` handed to a fresh trusted configuration. The old epoch is only ever revoked.
+ * `CredentialEpoch` handed to a fresh trusted configuration. The old epoch is only ever revoked, and the page
+ * that held it stays denied until it is reloaded with the new configuration (a page is configured once).
  */
 export interface CredentialLease {
   readonly bearer: string

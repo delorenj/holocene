@@ -1,30 +1,96 @@
-# HOLOC-119 web source checkpoint — incomplete, not for landing
+# HOLOC-119 web Agent Pad: receipts, credential epoch and output lifecycle (review candidate)
 
-This branch adds isolated source primitives, not a complete consumer. Default Pad admission is unchanged and denies without an installed authority. No authority is installed by this change. `IndexedDbWithdrawalStore` binds records to explicit route and enrollment and resolves saves after strict-durability transaction completion; it rejects older or conflicting snapshot revisions. `AuthenticatedWithdrawalTransport` accepts an explicitly injected authenticated request; the optional bearer request helper requires an explicit HTTPS origin and secret provider and never reads upload credentials. It is not connected to the page's existing native auth seam, and callers must supply a separately authorized web enrollment. Nothing here provisions or enables one.
+Scope: `apps/agent-pad/**` only. Native Auto, the reply player and the producer are separate HOLOC-119 slices. This
+branch is source only: nothing is enrolled, installed, deployed or enabled. Not landed on main; it waits for
+independent review.
 
-## Browser wrapper checkpoint (still incomplete)
+## What exists
 
-`main.tsx` now routes browser full replies and progress through `BrowserWithdrawalOutput`; acquisition precedes `src` assignment/play, and withdrawal, finish, call and interrupt paths request pause/detach/load. Late acquisition cannot start and a failed teardown retains its token. Browser chunks are not supported by this page: chunk playback is native-only. Configuration is an explicit exported source function with no automatic runtime enablement and rejects a native host. No web receipt drain or authenticated epoch/rotation guard exists; there is no actual producer-snapshot/playback test. **Do not land or enable:** this is a partial candidate, and browser wrapper teardown, late play and queue continuation require independent review and real page proof.
+`configureBrowserWithdrawal` (`src/main.tsx`) is the one opt-in composition. Absent, the Pad has no authority and
+every generation is denied (unchanged default). Nothing in the production bundle calls it; a trusted installer must pass
+an explicit route, enrollment, `https` endpoint and origin, a `CredentialEpoch` and an `IDBFactory`. It refuses a page
+that has a native bridge (`HoloceneNative`), a second configuration, and a revoked credential.
 
-Unit tests cover late acquisition and failed stop, not Chromium output teardown. The complete unit suite passed 175 tests, scratch-copy TypeScript/build passed, and the default-deny actual page fixture passed with browser and fake-native. No positive configured page check was run.
+* **Credential epoch lease** (`src/withdrawal-credential.ts`). `CredentialEpoch` is the only credential source the
+  bearer request accepts (`withdrawalBearerRequest` throws on a bare callback). `lease()` returns `{bearer, signal,
+  current(), release(), abort()}`. `revoke()` is permanent and aborts every in-flight request; `cancelInFlight()` does the
+  same without revoking. The authenticated transport checks `lease.current()` after the response head, after every body
+  chunk and after the whole body, applies one-shot head and body deadlines that abort the lease, and always releases it.
+  Its request type returns the lease with the response, so a transport without one is a type error and a runtime refusal.
+  A revoked epoch fences the authority, so a snapshot, grant or receipt echo that was still travelling is never accepted.
+  A page is configured once: after a revoke it stays denied (fail closed) until it is reloaded with a new trusted
+  configuration. Rotation is a new epoch plus a new enrollment, handed to that fresh configuration; the old epoch is only
+  revoked. Both deadlines are raced against the signal too, so a fetcher that ignores `Abort` cannot wedge the drain.
+* **Durable receipt controller** (`src/withdrawal-receipts.ts`) on the IndexedDB store (`src/withdrawal-io.ts`).
+  `reserveReceipt` is one transaction: the generation must be observed active, retired and bound to the withdrawal
+  request, with no output token for it in any tab. The reservation is the durable pending identity and the exact bytes are
+  rebuilt from it on every retry. `ackReceipt` records an echo only if it equals the reserved receipt (semantic JSON
+  comparison, exactly the 8 string members); an acked receipt is never reserved or sent again. The drain is coalesced and
+  retries on the existing paths only: every successful authority refresh (the Pad's own 15 s refresh and explicit
+  refreshes) and every confirmed output release. No new timer exists. A vanished, malformed or wrong-scope ledger denies:
+  nothing is sent, reset or acknowledged. Every refresh also reloads the committed ledger and refuses a regressed or
+  vanished record. Review fixes, each with a test that fails without it: a retirement another tab committed first is
+  adopted AND fences the generations it removed (this tab stops its audio); a ledger lost from the store while receipt or
+  token rows remain denies on the next cold start instead of silently starting a fresh ledger; a same-revision save from a
+  stale base can no longer overwrite another tab's observations (`save()` refuses anything that does not cover the
+  committed observed, retired, known and request sets).
+* **Native boundary.** A web receipt speaks only for this page's browser output. The drain denies while any native bridge
+  exists, `configureBrowserWithdrawal` refuses a native host, and once configured `nativeReply`, `nativeChunks` and
+  `nativeSpeech` return null and the ready handler no longer pushes snapshots to native, so a web grant is never delegated.
+* **Output lifecycle** (`src/withdrawal-browser.ts`). A token is acquired before `src` is assigned or `play()` starts.
+  Stop pauses, removes `src`, calls `load()`, revokes the object URL and reads the element back: paused, no `src`
+  attribute, `readyState` 0 and `networkState` EMPTY/NO_SOURCE. Only the last read-back decides; a refused read-back
+  keeps the token and the next stop retries. Late acquire and late play are fenced by `cancelled`/validity/ownership
+  re-checks. The `<audio>` `ended`/`error` catch-alls stop an output that nothing owns, so a failed teardown is retried
+  rather than stranded. `currentSrc` is not read: Chromium keeps the old URL after `load()` (probed in Chromium 1259).
 
-## Additional source checkpoint
+## Checks run (scratch copy of the installed deps, never the live tree)
 
-The store now has separate per-token output records committed in strict read-write transactions shared with snapshot retirement. An exact-grant acquisition checks the committed active ledger, and receipt reservation checks observed-active retirement and absence of all matching tokens in the same transaction. The reservation is local only: no receipt is sent. Reopening preserves unresolved tokens; the fixture releases a synthetic orphan only to prove exact-token operation, not as a real crash-recovery policy. This is an unfinished API, unused by the page; callers must prove actual stop before release. In particular, token ownership and cross-tab revocation/settlement must be independently reviewed before wiring it into playback. Response bodies are streamed with a 1 MiB cap.
+* `tsc --noEmit -p .` clean; `node --test src/*.test.ts`: 206 pass, 0 fail (175 before this work).
+* `tests/withdrawal-web.browser.mjs`, real Chromium with real `<audio>` and real WAV bytes, the REAL HOLOC-120 producer
+  (`services/inbox-watcher` Authority + Coordinator + Adapter + RegistryAuthorizer + `withdrawal_http`) started by
+  `tests/producer-harness.mjs`/`producer_fixture.py` with synthetic credentials. Only the two cross-origin hosts are
+  answered by Playwright from the producer. 24 scenarios pass: positive path (producer publish, snapshot refresh, push
+  `offered` event, list, ingest, queue, play with a token, producer withdraw, refresh, confirmed stop, token released,
+  exact receipt POST, Adapter echo accepted, producer `/state` records it, never resent); unseen; offline; 9 bad echoes
+  plus a semantically equal echo; restart; restart holding a live token; failed stop (pause and load ignored); failed
+  detach (load ignored); stale preparation; same key g1 then g2; credential revoked mid-snapshot and mid-receipt; rotation
+  (old secret 401, token released, nothing accepted afterwards); revoke while playing (the fence stops the audio within
+  3 s with no request and no refresh); native present at configure, appearing later, and a new reply offered after it
+  appears (no `playReply`, no snapshot to native); IDB deleted ledger, wrong scope and malformed ledger; IDB deleted ledger
+  then restart; another tab retired it first; cross-tab token; absent config. The failed-stop and failed-detach scenarios
+  wait 4 s for the ack, so the release-triggered drain is proven, not the 15 s periodic refresh.
+* Mutations confirmed to be caught: echo comparison removed (both layers), observed check removed (both layers), token
+  check removed, detach read-back dropped, release before confirmation, the `onRevoke` fence wiring, the release-triggered
+  drain hint, the play join before release, either half of the `confirmDetached` read-back, the native non-delegation
+  guard, the adopted-retirement fence, the lost-ledger denial and the stale-save coverage check.
+* An adversarial review (four independent reviewers: receipts, credential, output, tests) ran over `75116d2`; every
+  finding that reproduced is fixed above, the rest were test-strength nits (now tests).
+* `tests/withdrawal-io.browser.mjs` (IDB scope, stale/conflicting writes, lease API, token journal, receipt reservation,
+  strict ack, never downgraded, monotone ledger, a lost ledger with history denies), `tests/producer-harness.smoke.mjs
+  <abs services/inbox-watcher>` (16 checks, no browser).
+* `tests/withdrawal-positive.browser.mjs` (21 modes) and `tests/withdrawal.browser.mjs` (default deny) pass. Both failed
+  at the base commit for pre-existing reasons (the fixture never configured a browser output; a static test server wrote
+  a 404 after a 200 head), fixed in the fixture and server. The other `tests/*.browser.mjs` (cold-audio, wingman,
+  driving, holoc95-native, review-repairs) fail identically at the base commit and with this change; activity, focus and
+  tile-stability pass in both.
 
-A private headless Chromium fixture using two IndexedDB connections exercised concurrent tokens, retirement, wrong-token generation, stale admission, orphan persistence and reservation after both releases. It uses synthetic snapshots, not the producer, a real page playback, or native teardown. Unit suite: 173 passed. Scratch-copy TypeScript and fixture build passed. This does not satisfy the requested end-to-end acceptance; the blockers below still apply.
+Run recipe (scratch only): copy `apps/agent-pad` to a scratch dir with the installed `node_modules`, then
+`vite build -c tests/vite.withdrawal-web.config.mjs --outDir <dist>` and
+`PLAYWRIGHT_MODULE=<playwright-core/index.mjs> CHROMIUM_PATH=<chrome> PAD_TEST_DIST=<dist> PAD_SERVICES=<abs services/inbox-watcher> node tests/withdrawal-web.browser.mjs [name filter]`.
 
-## Blocking work before acceptance
+## Limits and decisions to know about
 
-* The token primitive is not connected to a write-ahead output lifecycle; snapshot history alone is not proof of output quiescence. Complete atomic intent/settlement semantics, including cross-tab serialization and old database validation, before using this store for receipts. A same-revision save is not a general-purpose compare-and-swap for future output intent fields.
-* No receipt is emitted or retried. Implement exact request binding, observed-active checks, durable pending receipt, authenticated echo verification, retries and crash recovery only after actual output settlement. Unknown/offline/legacy stay unresolved. A browser page crash cannot be treated as proof of teardown without a justified browser/process lifecycle guarantee.
-* Integrate browser audio lifecycle, active element and pending play/decode/download, queue/cache/list/push/replay with an explicit release barrier; timeout and stale completions must not produce receipts. Test failed stop, late work, multiple tabs and crash/restart. The synchronous `subscribe` callback is a fence notification, not a teardown acknowledgment.
-* Native Auto is a separate enrolled consumer. Never issue a native receipt from this web store, page snapshot or `revokeGenerations` callback. If page-to-native handoff creates delegated web-owned intent, retain it until a trusted native bridge confirms exact-generation teardown, or redesign the handoff so the separate native consumer assumes ownership durably before offer. A synchronous JS return or untrusted page callback is not that acknowledgment. The native worker and parent must agree on the bridge and ownership transfer; no such bridge is implemented here.
-* Compose the page's existing authentication seam with independent explicit web route/enrollment/credential binding. The source helper is not a completed installation or proof of authorized HTTP integration.
-* Run producer-generated snapshots through the actual page/list/push/queue/play browser paths and prove offline/reorder/same-key/restart/release failures. This checkpoint exercises neither actual producer integration nor playback receipts; existing `withdrawal-positive` remains synthetic.
-
-## Checks and limitations
-
-* `pnpm test` in worktree: 173 passed, 0 failed. Worktree `pnpm exec tsc --noEmit` failed because this new worktree lacks React/node_modules. A copied source tree under profile scratch with private dependency copy passed `pnpm exec tsc --noEmit`; pnpm used its cached packages and changed only that scratch copy.
-* Scratch-only Vite normal build and existing default-deny headless browser checks passed for browser and fake-native. A separate scratch-only fixture build and headless Chromium test passed IndexedDB committed reopen, separate enrollment records, stale and conflicting snapshot writes, and synthetic authenticated request/refusal. The fixture is not the actual Pad page and is not producer or quiescence proof.
-* No runtime enablement, credentials, enrollment, live audio, main landing or board writes. This checkpoint is an incomplete building block, not an independent-review-ready solution.
+* An output token left by a crashed tab blocks that generation's receipt forever. Conservative: a crash is not proof the
+  sound stopped, and there is no Web Locks reclaim. A person clears it by hand; the producer keeps blocking same-key reuse
+  until then.
+* A failed teardown leaves audio possibly sounding and no receipt goes out; the retry happens on the next stop (the
+  element's `ended`/`error`, the next fence, interrupt or finish), not on a timer.
+* The page is configured once. After a revoke it stays denied until reloaded with a new trusted configuration; there is
+  no in-page rotation path.
+* The trusted composition runs after the Pad mounted, and installing the authority fences the quiet autoplay unlock the Pad
+  starts at mount, so a person taps "Enable reply sound" once. The browser tests do the same real click.
+* Browser chunks are not played by this page; chunk playback is native-only.
+* Same-key reuse depends on the producer gate (inventory complete plus a receipt for every earlier withdrawal).
+* Not proven: a real Chromium on a car head unit, real network, real S3, deployed `agent-pad.delo.sh`. No install,
+  enrollment, credential, deploy, restart, live audio, physical deletion or board write was done.

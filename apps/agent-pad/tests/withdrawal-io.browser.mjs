@@ -133,5 +133,39 @@ try {
   assert.deepEqual(receiptProof.refusals, [true, true, true, true, true, true], 'only the exact echo acknowledges'); assert.equal(receiptProof.unreserved, true)
   assert.deepEqual(receiptProof.acked, ['acked']); assert.equal(receiptProof.downgraded, true, 'an acked receipt is never reserved again'); assert.deepEqual(receiptProof.afterAck, ['acked']); assert.deepEqual(receiptProof.otherReceipts, [])
   console.log('PASS receipt reservation: observed+retired only, byte-identical identity, strict ack, never downgraded, scope isolated')
+  const integrity = await page.evaluate(async () => {
+    const { IndexedDbWithdrawalStore: Store } = window
+    const led = (revision, wire, observed) => ({ revision, wire, active: {}, known: {}, retired: [], requests: {}, observed })
+    // A committed ledger only grows: a write from an older base conflicts even at the same revision and wire.
+    const a = await Store.open(indexedDB, 'car', 'mono'), b = await Store.open(indexedDB, 'car', 'mono')
+    await a.save(led(3, 'w3', ['g1', 'g2']))
+    let staleSame = false, staleNewer = false
+    try { await b.save(led(3, 'w3', ['g1'])) } catch { staleSame = true }
+    try { await b.save(led(4, 'w4', ['g1'])) } catch { staleNewer = true }
+    await b.save(led(4, 'w4', ['g1', 'g2', 'g3']))
+    const kept = (await a.load()).observed
+    a.close(); b.close()
+    // No ledger is a fresh enrollment only while nothing else was recorded for it.
+    const fresh = await Store.open(indexedDB, 'car', 'fresh')
+    const freshLoad = await fresh.load()
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('holocene-withdrawal-v1', 1)
+      open.onsuccess = () => {
+        const tx = open.result.transaction('ledgers', 'readwrite')
+        tx.objectStore('ledgers').put({ route: 'car', enrollment: 'fresh', receipt: { request_id: 'r1' }, state: 'pending' }, JSON.stringify(['receipt', 'car', 'fresh', 'r1']))
+        tx.oncomplete = () => { open.result.close(); resolve() }; tx.onerror = () => reject(tx.error)
+      }
+    })
+    let lostRejected = false
+    try { await fresh.load() } catch { lostRejected = true }
+    const neighbour = await Store.open(indexedDB, 'car', 'neighbour')
+    const neighbourLoad = await neighbour.load()
+    fresh.close(); neighbour.close()
+    return { staleSame, staleNewer, kept, freshLoad, lostRejected, neighbourLoad }
+  })
+  assert.equal(integrity.staleSame, true, 'a same-revision write from a stale base is refused'); assert.equal(integrity.staleNewer, true, 'and so is a newer one that drops an observation')
+  assert.deepEqual(integrity.kept.sort(), ['g1', 'g2', 'g3'])
+  assert.equal(integrity.freshLoad, null); assert.equal(integrity.lostRejected, true, 'a receipt without its ledger is corruption, not a fresh start'); assert.equal(integrity.neighbourLoad, null)
+  console.log('PASS ledger stays monotone across stale writers; a lost ledger with history denies, a fresh enrollment starts empty')
   await context.close()
 } finally { await browser.close(); await new Promise(done => server.close(done)) }

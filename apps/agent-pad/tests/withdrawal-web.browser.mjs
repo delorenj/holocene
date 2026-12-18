@@ -180,6 +180,7 @@ async function playOnPage(h, key = newKey()) {
   await until(async () => { const a = await h.audio(); return a && !a.paused && !a.ended && a.currentTime > 0 }, 'real audio is actually advancing')
   return published
 }
+const installNative = h => h.page.evaluate(() => { window.HoloceneNative = { hostState: () => '{}', getPref: () => '', setPref: () => true, padEvent: () => {}, playReply: (...a) => window.__native.push(['playReply', a]), stopReply: () => {}, setWithdrawalSnapshot: () => window.__native.push(['setWithdrawalSnapshot']), invalidateWithdrawalAuthority: () => {}, revokeGenerations: () => {} } })
 const withdrawAndSettle = async (h, published) => {
   const w = await h.producer.withdraw({ key: published.key, generation: published.generation })
   return { request_id: w.request_id, channel: published.key.split('/')[0], key: published.key, generation: published.generation }
@@ -332,7 +333,7 @@ await scenario('failed stop: token retained and no receipt until a retried stop 
   assert.equal(stillPlaying.paused, false)
   await h.page.evaluate(() => { window.__failStop = false }) // the pipeline recovers; the clip then ends on its own and the Pad stops again
   await h.page.evaluate(() => { document.querySelector('audio').dispatchEvent(new Event('ended')) }) // the Pad's catch-all stop
-  await until(async () => (await h.peek()).receipts[0]?.state === 'acked', 'retried stop confirmed, token released, receipt acked', 15000)
+  await until(async () => (await h.peek()).receipts[0]?.state === 'acked', 'retried stop confirmed, token released, receipt acked by the release-triggered drain', 4000)
   assert.deepEqual((await h.peek()).tokens, [])
 })
 
@@ -348,7 +349,7 @@ await scenario('failed detach: pause works but the element keeps its media -> to
   assert.equal((await h.peek()).tokens.length, 1, 'token retained: the element was not positively unloaded')
   assert.equal(h.receiptPosts().length, 0); assert.deepEqual((await h.peek()).receipts, [])
   await h.page.evaluate(() => { window.__failStop = false; document.querySelector('audio').dispatchEvent(new Event('ended')) }) // the Pad's catch-all stop retries
-  await until(async () => (await h.peek()).receipts[0]?.state === 'acked', 'retried stop confirmed the unload, token released, receipt acked', 15000)
+  await until(async () => (await h.peek()).receipts[0]?.state === 'acked', 'retried stop confirmed the unload, token released, receipt acked by the release-triggered drain', 4000)
   assert.deepEqual((await h.peek()).tokens, [])
 })
 
@@ -432,18 +433,41 @@ await scenario('credential revoked mid-receipt: the late echo is discarded, the 
   assert.equal(h.receiptPosts().length, 1, 'no retry from a revoked epoch')
 })
 
+await scenario('credential revoked while playing: the epoch fence stops the audio at once, without waiting for a refresh', async h => {
+  const published = await playOnPage(h)
+  const sent = h.net.authority.length
+  await h.page.evaluate(() => window.fixtureCredential.revoke())
+  await until(async () => { const a = await h.audio(); return a?.paused === true && a.src === null }, 'revocation alone paused and detached the output (the 15 s refresh cannot explain this)', 3000)
+  await until(async () => (await h.peek()).tokens.length === 0, 'token released after the confirmed teardown', 3000)
+  assert.equal(await h.page.evaluate(k => window.fixtureAllows(k), published.key), false)
+  assert.equal(h.net.authority.length, sent, 'a revoked epoch made no request while stopping')
+})
+
 await scenario('rotation: the old secret is refused by the producer and fences the old page; nothing is accepted', async h => {
   const published = await playOnPage(h)
+  const before = (await h.peek()).ledger.revision, accepted = h.net.authority.filter(e => e.outcome === 200).length
   await h.producer.replaceEnrollment({ revoke_old: true })
   await h.refresh().catch(() => {})
   await until(async () => (await h.audio())?.paused === true || (await h.audio())?.src === null, 'old epoch fenced and output stopped')
+  await until(async () => (await h.peek()).tokens.length === 0, 'the fenced output released its token after a confirmed teardown')
   assert.equal(await h.page.evaluate(k => window.fixtureAllows(k), published.key), false)
   assert.ok(h.net.authority.some(e => e.kind === 'snapshot' && e.outcome === 401), 'the producer refused the rotated-out secret')
+  assert.equal(h.net.authority.filter(e => e.outcome === 200).length, accepted, 'no request of the rotated-out epoch was accepted after rotation')
+  assert.equal((await h.peek()).ledger.revision, before, 'the ledger did not advance on anything the old secret fetched')
+  assert.equal(h.receiptPosts().length, 0); assert.deepEqual((await h.peek()).receipts, [], 'no receipt identity from a fenced epoch')
+})
+
+await scenario('native appears after configure: a reply offered afterwards is neither delegated nor snapshotted to the native host', async h => {
+  await installNative(h)
+  await playOnPage(h) // published and pushed AFTER the native bridge appeared: the web page plays it under its own token
+  const native = await h.page.evaluate(() => window.__native)
+  assert.deepEqual(native, [], 'no playReply, no web snapshot or grant ever reaches a native host')
+  assert.equal((await h.peek()).tokens.length, 1)
 })
 
 await scenario('native appears after configure: web never delegates, and sends no receipt for native', async h => {
   const published = await playOnPage(h)
-  await h.page.evaluate(() => { window.HoloceneNative = { hostState: () => '{}', getPref: () => '', setPref: () => true, padEvent: () => {}, playReply: (...a) => window.__native.push(['playReply', a]), stopReply: () => {}, setWithdrawalSnapshot: () => window.__native.push(['setWithdrawalSnapshot']), invalidateWithdrawalAuthority: () => {}, revokeGenerations: () => {} } })
+  await installNative(h)
   await withdrawAndSettle(h, published)
   await h.refresh()
   await until(async () => (await h.peek()).tokens.length === 0, 'web output stopped and released')
@@ -495,6 +519,57 @@ for (const variant of ['deleted ledger', 'wrong scope', 'malformed ledger']) {
     assert.deepEqual((await h.state()).receipts, [])
   })
 }
+
+await scenario('other tab retired it first: this tab adopts the committed retirement, stops its audio, and the receipt goes out', async h => {
+  const published = await playOnPage(h)
+  const w = await withdrawAndSettle(h, published)
+  const other = await h.context.newPage()
+  await other.goto(`${base}/tests/withdrawal-io-fixture.html`); await other.waitForFunction(() => window.fixtureReady)
+  await other.evaluate(async ({ route, enrollment, secret }) => {
+    const store = await window.IndexedDbWithdrawalStore.open(indexedDB, route, enrollment, 'wd-web-test')
+    const epoch = new window.CredentialEpoch('tab2', async () => secret)
+    const transport = new window.AuthenticatedWithdrawalTransport(window.withdrawalBearerRequest('https://authority.test/v1/withdrawal', 'https://authority.test', epoch))
+    await new window.WithdrawalAuthority(route, enrollment, transport, store).refresh() // tab 2 commits the retirement first
+    store.close()
+  }, { route: h.producer.route, enrollment: h.producer.enrollment, secret: h.secret })
+  assert.equal((await h.audio()).paused, false, 'tab 1 has not heard about it yet and is still sounding')
+  assert.equal((await h.peek()).ledger.retired.includes(published.generation), true, 'the retirement is committed')
+  await h.refresh()
+  await until(async () => (await h.peek()).receipts[0]?.state === 'acked', 'tab 1 fenced, stopped, released and sent', 15000)
+  const audio = await h.audio()
+  assert.equal(audio.paused, true); assert.equal(audio.readyState, 0)
+  assert.deepEqual((await h.peek()).tokens, [])
+  assert.equal(h.receiptPosts().length, 1)
+  assert.equal(h.receiptPosts()[0].body.toString('utf8'), JSON.stringify(receiptBody(h.producer, w)))
+})
+
+await scenario('IDB corruption (deleted ledger, then restart): the page stays denied, nothing is reset, nothing is sent', async h => {
+  const published = await playOnPage(h)
+  h.net.receipt = 'offline'
+  await withdrawAndSettle(h, published)
+  await h.refresh()
+  await until(async () => (await h.peek()).receipts.length === 1 && h.receiptPosts().length >= 1, 'pending reserved')
+  const posts = h.receiptPosts().length
+  h.net.receipt = 'pass'
+  await h.page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('wd-web-test', 1)
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('ledgers', 'readwrite'), cur = tx.objectStore('ledgers').openCursor()
+      cur.onsuccess = () => { const c = cur.result; if (!c) return; if (c.value?.ledger) c.delete(); c.continue() }
+      tx.oncomplete = () => { db.close(); resolve() }; tx.onerror = () => reject(tx.error)
+    }
+  }))
+  await h.page.reload()
+  await h.ready(h.page)
+  const report = await h.page.evaluate(() => window.fixtureDrain().then(r => r, e => ({ error: String(e) })))
+  await sleep(600)
+  assert.ok(report.error || typeof report.denied === 'string', 'drain denies')
+  assert.equal(h.receiptPosts().length, posts, 'nothing sent from a store that lost its ledger')
+  assert.equal(await h.page.evaluate(k => window.fixtureAllows(k), published.key), false, 'no generation is admitted')
+  const after = await h.peek()
+  assert.equal(after.ledger, null, 'the ledger was not recreated from the snapshot'); assert.deepEqual(after.receipts.map(r => r.state), ['pending'])
+  assert.deepEqual((await h.state()).receipts, [])
+})
 
 await scenario('cross-tab: another tab holding an output token blocks the receipt until it releases', async h => {
   h.net.object = gate()

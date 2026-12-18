@@ -105,6 +105,19 @@ test('a hung exchange is aborted through its own lease at the deadline, without 
   const short = { snapshot: 20, receipt: 20 }
   const request = withdrawalBearerRequest(endpoint, origin, epoch, (_url, init) => { signal = init?.signal || undefined; return new Promise<Response>(() => {}) }, short)
   await assert.rejects(new AuthenticatedWithdrawalTransport(request, short).receipt(enc('{}')), /deadline/)
-  await turn()
+  for (let i = 0; i < 100 && !signal?.aborted; i++) await new Promise(r => setTimeout(r, 10)) // the lease's own timer, not a fixed number of turns
   assert.equal(signal?.aborted, true); assert.equal(other.current(), true)
+})
+
+test('a body stalled behind a fetcher that ignores the signal still ends at the body deadline', async () => {
+  const epoch = new CredentialEpoch('epoch1', async () => 'synthetic-secret')
+  const short = { snapshot: 40, receipt: 40 }
+  let aborted = false
+  const request = withdrawalBearerRequest(endpoint, origin, epoch, async (_url, init) => {
+    init?.signal?.addEventListener('abort', () => { aborted = true })
+    return new Response(new ReadableStream({ start() { /* head answered, body never arrives, signal ignored */ } }), { status: 200 })
+  }, short)
+  await assert.rejects(new AuthenticatedWithdrawalTransport(request, short).snapshot(), /deadline/)
+  assert.equal(aborted, true, 'the lease was aborted')
+  assert.equal((await epoch.lease()).current(), true, 'and the epoch itself is untouched')
 })

@@ -63,7 +63,10 @@ export class AuthenticatedWithdrawalTransport implements WithdrawalTransport {
       throw Error('withdrawal credential lease required')
     }
     clearTimeout(timer)
-    const bodyTimer = setTimeout(() => { try { lease.abort() } catch { /* already finished */ } }, deadline)
+    // The body deadline aborts the lease AND rejects the read race, so a fetcher that ignores the signal cannot wedge a drain.
+    let bodyTimer: ReturnType<typeof setTimeout> | undefined
+    const bodyDeadline = new Promise<never>((_, reject) => { bodyTimer = setTimeout(() => { try { lease.abort() } catch { /* already finished */ } reject(Error('withdrawal body deadline')) }, deadline) })
+    bodyDeadline.catch(() => {})
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
     try {
       // The lease must still be current when the head, every body chunk and the whole body have been seen.
@@ -77,7 +80,7 @@ export class AuthenticatedWithdrawalTransport implements WithdrawalTransport {
       const chunks: Uint8Array[] = []
       let size = 0
       for (;;) {
-        const { done, value } = await reader.read()
+        const { done, value } = await Promise.race([reader.read(), bodyDeadline])
         live()
         if (done) break
         size += value.byteLength
@@ -122,6 +125,14 @@ export type ReceiptRecord = { receipt: ReceiptBody; state: 'pending' | 'acked' }
 
 const scopeName = /^[A-Za-z0-9_-]{1,128}$/
 type Envelope = { route: string; enrollment: string; ledger: WithdrawalLedger }
+
+const hasOwn = (record: object, key: string) => Object.prototype.hasOwnProperty.call(record, key)
+/** True when `next` keeps everything `old` recorded: a committed ledger is monotone. */
+function covers(old: WithdrawalLedger, next: WithdrawalLedger): boolean {
+  if (!validLedger(old) || !validLedger(next)) return false
+  return old.observed.every(g => next.observed.includes(g)) && old.retired.every(g => next.retired.includes(g)) &&
+    Object.keys(old.known).every(k => hasOwn(next.known, k)) && Object.keys(old.requests).every(k => hasOwn(next.requests, k))
+}
 
 /** One scope-bound record per enrollment; save resolves only after IDB commit. */
 export class IndexedDbWithdrawalStore implements WithdrawalStore {
@@ -269,11 +280,17 @@ export class IndexedDbWithdrawalStore implements WithdrawalStore {
   load(): Promise<WithdrawalLedger | null> {
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction('ledgers', 'readonly')
-      const get = tx.objectStore('ledgers').get(this.key)
+      const store = tx.objectStore('ledgers')
+      const get = store.get(this.key), all = store.getAll()
       let value: WithdrawalLedger | null = null
-      get.onsuccess = () => {
+      all.onsuccess = () => {
         const envelope = get.result as Envelope | undefined
         if (envelope && (envelope.route !== this.route || envelope.enrollment !== this.enrollment || !envelope.ledger)) {
+          tx.abort(); return
+        }
+        // No ledger is only a fresh enrollment while nothing else was ever recorded for it. A receipt or an output token
+        // without its ledger means the record was lost: that is corruption and must deny, never silently start over.
+        if (!envelope && all.result.some(v => v?.route === this.route && v?.enrollment === this.enrollment && (v.receipt || typeof v.token === 'string'))) {
           tx.abort(); return
         }
         value = envelope?.ledger ?? null
@@ -291,10 +308,13 @@ export class IndexedDbWithdrawalStore implements WithdrawalStore {
       const get = store.get(this.key)
       get.onsuccess = () => {
         const old = get.result as Envelope | undefined
-        // Protect against another tab's stale snapshot overwriting a newer one.
+        // Protect against another tab's stale snapshot overwriting a newer one. A committed ledger only ever grows
+        // (observed, retired, known, requests): a write built from an older base, even at the same revision and wire,
+        // would drop another tab's observations, so it conflicts and fails closed. The next refresh reloads and adopts.
         if (old && (old.route !== this.route || old.enrollment !== this.enrollment || !old.ledger ||
           old.ledger.revision > ledger.revision ||
-          (old.ledger.revision === ledger.revision && old.ledger.wire !== ledger.wire))) {
+          (old.ledger.revision === ledger.revision && old.ledger.wire !== ledger.wire) ||
+          !covers(old.ledger, ledger))) {
           tx.abort(); return
         }
         store.put({ route: this.route, enrollment: this.enrollment, ledger } satisfies Envelope, this.key)
