@@ -1,7 +1,8 @@
-"""Injected mc LIST/copy transport. Not wired to live publication or deletion.
+"""Injected mc LIST/copy/remove transport. Not wired to live publication or deletion.
 
 The injected callback has memo_common.mc's CompletedProcess interface. A route
 is an explicit bucket mapping, never a device credential or a dynamic lookup.
+`remove` is only ever called by Coordinator.remove after the authority quorum.
 """
 import datetime
 import json
@@ -11,6 +12,7 @@ import re
 import tempfile
 
 _MAX = 50 * 1024 * 1024
+_REMOVE_TIMEOUT = 20  # per mc call; one removal is at most LIST + rm + LIST
 _ID = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_-]{0,127}\Z')
 _BUCKET = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z')
 _PART = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z')
@@ -87,8 +89,8 @@ class McTransport:
             raise ValueError('unknown route')
         return f'{self._alias}/{self._routes[route]}/{_valid_key(key)}'
 
-    def _run(self, *args):
-        result = self._mc(*args, timeout=60)
+    def _run(self, *args, timeout=60):
+        result = self._mc(*args, timeout=timeout)
         if type(result.returncode) is not int or result.returncode != 0:
             raise RuntimeError('mc command failed')
         return result
@@ -107,13 +109,13 @@ class McTransport:
                 stream.write(raw)
             self._run('cp', '--quiet', '--attr', 'Content-Type=' + content_type, str(path), target)
 
-    def list(self, route, key):
+    def list(self, route, key, *, timeout=60):
         target = self._target(route, key)
         # List the enclosing prefix, not stat: s3direct serves exactly this as
         # ListObjects and mc reports either prefix-relative or bucket-relative keys.
         prefix, basename = key.rsplit('/', 1)
         url = target[:-(len(basename))]
-        result = self._run('ls', '--recursive', '--json', url)
+        result = self._run('ls', '--recursive', '--json', url, timeout=timeout)
         if not isinstance(result.stdout, str) or len(result.stdout) > 8 * 1024 * 1024:
             raise ValueError('invalid or oversized LIST output')
         match = None
@@ -149,3 +151,21 @@ class McTransport:
             if len(raw) > _MAX:
                 raise ValueError('download exceeds bound')
             return raw
+
+    def remove(self, route, key):
+        """Idempotently remove exactly one object (never a prefix, never recursive).
+
+        Absence is decided by the same validated LIST used for publication, not
+        by parsing `mc rm` errors: an object that is already gone is success
+        (returns False), a removed object is confirmed absent afterwards (returns
+        True). Anything still listed, or any LIST/rm transport error, raises so
+        the obligation stays queued for a bounded retry. Every call is bounded.
+        """
+        target = self._target(route, key)
+        if not self.list(route, key, timeout=_REMOVE_TIMEOUT):
+            return False
+        result = self._mc('rm', '--quiet', target, timeout=_REMOVE_TIMEOUT)
+        if self.list(route, key, timeout=_REMOVE_TIMEOUT):
+            code = result.returncode if type(result.returncode) is int else 'invalid'
+            raise RuntimeError(f'object still listed after mc rm (rc={code})')
+        return True

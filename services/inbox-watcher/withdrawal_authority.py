@@ -1,7 +1,9 @@
 """Source-only, durable withdrawal ledger; not wired to any live publisher or server.
 
 Callers must serialize actual object publication with this ledger and prove LIST
-metadata before recording it. No operation here deletes objects or grants deletion.
+metadata before recording it. No operation here deletes objects. Physical removal
+(HOLOC-109) is only *permitted* for an obligation that `removal_eligible` accepts,
+under the Coordinator's per-key lock; see HOLOC-109-removal-worker.md.
 """
 import contextlib
 import datetime as dt
@@ -9,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 
@@ -430,6 +433,151 @@ class Authority:
             if not row or c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
                 raise ValueError('stale removal generation')
             if c.execute("UPDATE removal_obligations SET state='failed',attempts=attempts+1,retry_at=?,error=? WHERE generation=?", (retry_at, error, generation)).rowcount != 1:
+                raise ValueError('unknown obligation')
+            c.execute('COMMIT')
+
+    # ---- HOLOC-109: removal eligibility and confirmed removal -----------------
+    #
+    # An obligation is physically removable only when every consumer that could
+    # still advertise the generation has proved it stopped. Every rule below is
+    # fail-closed: unknown inventory, a missing receipt from ANY enrollment epoch,
+    # an unresolved/ambiguous publication anywhere on the route, or a newer
+    # publication intent for the same key means "not yet", never "assume quiet".
+    # There is no TTL or age shortcut.
+
+    @staticmethod
+    def _removal_fence(c, route):
+        """Route-level reason nothing on `route` may be removed now, or None.
+
+        Mirrors snapshot()'s UnresolvedPublication/revision/channel fences and
+        begin_publication()'s same-key quorum preconditions (complete, nonempty
+        inventory with a current enrollment).
+        """
+        row = c.execute('SELECT kind,revision,inventory_complete,namespace FROM routes WHERE id=?', (route,)).fetchone()
+        if row is None:
+            raise ValueError('unknown route')
+        kind, revision, complete, namespace = row
+        if c.execute("""SELECT 1 FROM publication_intents WHERE route=? AND (state IN ('pending','failed','cancelled')
+                OR (state='active' AND announced=0)) LIMIT 1""", (route,)).fetchone():
+            return 'unresolved publication'
+        if c.execute('SELECT 1 FROM unresolved u JOIN publication_intents i ON i.generation=u.generation WHERE i.route=? LIMIT 1',
+                     (route,)).fetchone():
+            return 'unresolved generation'
+        if not complete:
+            return 'inventory unknown'
+        if not namespace:
+            return 'namespace unbound'
+        if revision > _MAX_WIRE_REVISION:
+            return 'wire revision exhausted'
+        if kind == 'earshot' and c.execute("SELECT 1 FROM generations WHERE route=? AND channel='replies' LIMIT 1", (route,)).fetchone():
+            return 'invalid earshot channel'
+        if (not c.execute('SELECT 1 FROM enrollments WHERE route=? LIMIT 1', (route,)).fetchone()
+                or not c.execute('SELECT 1 FROM enrollments WHERE route=? AND current=1 LIMIT 1', (route,)).fetchone()):
+            return 'no enrolled consumer'
+        return None
+
+    @staticmethod
+    def _obligation_eligible(c, route, generation, now):
+        row = c.execute('''SELECT g.key,g.active,w.request,i.rowid,i.state,o.state,o.retry_at
+            FROM removal_obligations o JOIN generations g ON g.generation=o.generation
+            JOIN publication_intents i ON i.generation=g.generation
+            LEFT JOIN withdrawals w ON w.generation=g.generation
+            WHERE g.route=? AND g.generation=?''', (route, generation)).fetchone()
+        if row is None:
+            return False
+        key, active, request, rowid, intent_state, state, retry_at = row
+        if active or not request or intent_state != 'withdrawn':
+            return False
+        if state == 'failed':
+            if retry_at is None or retry_at > now:
+                return False  # backoff honoured; a failed row without retry_at is never retried blindly
+        elif state != 'pending':
+            return False
+        if c.execute('SELECT 1 FROM unresolved WHERE generation=?', (generation,)).fetchone():
+            return False
+        # Same rowid guard as record_removal_failure: a newer round's intent for
+        # this key (even aborted/failed) means the object may be its bytes.
+        if c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, key, rowid)).fetchone():
+            return False
+        # Every enrollment row, current AND historical epochs (as begin_publication).
+        if c.execute('''SELECT 1 FROM enrollments e WHERE e.route=? AND NOT EXISTS (SELECT 1 FROM receipts r
+                WHERE r.route=e.route AND r.enrollment=e.enrollment AND r.request=?) LIMIT 1''', (route, request)).fetchone():
+            return False
+        return True
+
+    @staticmethod
+    def _now(now):
+        if now is None:
+            return int(time.time())
+        if type(now) is not int or now < 0:
+            raise ValueError('integer epoch seconds required')
+        return now
+
+    def removal_fence(self, route):
+        """Diagnostic: why nothing on the route is removable now (None when the route is open)."""
+        _identity(route)
+        with self._connect() as c:
+            c.execute('BEGIN')
+            reason = self._removal_fence(c, route)
+            c.execute('COMMIT')
+        return reason
+
+    def eligible_removals(self, route, *, now=None):
+        """Obligations whose generation may be physically removed now, oldest first.
+
+        Read-only. The caller must re-check `removal_eligible` under the
+        Coordinator key lock immediately before touching the object.
+        """
+        _identity(route)
+        now = self._now(now)
+        with self._connect() as c:
+            c.execute('BEGIN')
+            if self._removal_fence(c, route):
+                c.execute('COMMIT')
+                return []
+            rows = c.execute('''SELECT g.generation,g.channel,g.key,o.state,o.attempts,o.retry_at,o.error,i.memo_key,i.owner
+                FROM removal_obligations o JOIN generations g ON g.generation=o.generation
+                JOIN publication_intents i ON i.generation=g.generation
+                WHERE g.route=? ORDER BY g.rowid''', (route,)).fetchall()
+            due = [row for row in rows if self._obligation_eligible(c, route, row[0], now)]
+            c.execute('COMMIT')
+        return [dict(generation=g, channel=ch, key=k, state=s, attempts=n, retry_at=r, error=e, memo_key=m,
+                     owner=json.loads(o) if o is not None else None)
+                for g, ch, k, s, n, r, e, m, o in due]
+
+    def removal_eligible(self, route, generation, *, key, namespace, now=None):
+        """Exact re-check for one obligation. `key` and `namespace` must match the
+        generation's object and the route's bound canonical namespace, so a
+        changed transport mapping can never redirect a removal to another bucket."""
+        _identity(route); _identity(generation)
+        now = self._now(now)
+        with self._connect() as c:
+            c.execute('BEGIN')
+            row = c.execute('''SELECT g.key,r.namespace FROM generations g JOIN routes r ON r.id=g.route
+                WHERE g.route=? AND g.generation=?''', (route, generation)).fetchone()
+            ok = bool(row and row[0] == key and row[1] is not None and row[1] == namespace
+                      and not self._removal_fence(c, route) and self._obligation_eligible(c, route, generation, now))
+            c.execute('COMMIT')
+        return ok
+
+    def record_removal_success(self, route, generation):
+        """Confirmed physical absence of exactly this retired generation's object.
+
+        The obligation row is the queue entry and leaves ONLY here. The success
+        fact is the obligation's absence for a retired generation: generations
+        (active=0), withdrawals, receipts and the 'withdrawn' intent remain as
+        history (every retirement path inserts an obligation, so "retired and
+        no obligation" means "removal confirmed"). Refused atomically when any
+        newer intent exists for the key: such a removal cannot be attributed.
+        """
+        _identity(route); _identity(generation)
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('''SELECT g.key,i.rowid FROM generations g JOIN publication_intents i
+                ON i.generation=g.generation WHERE g.route=? AND g.generation=? AND g.active=0''', (route, generation)).fetchone()
+            if not row or c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
+                raise ValueError('stale removal generation')
+            if c.execute('DELETE FROM removal_obligations WHERE generation=?', (generation,)).rowcount != 1:
                 raise ValueError('unknown obligation')
             c.execute('COMMIT')
 

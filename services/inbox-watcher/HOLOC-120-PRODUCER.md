@@ -1,7 +1,8 @@
 # HOLOC-120 producer contract (source-only, opt-in)
 
 Nothing in this change installs an authority, enrolls a consumer, attests a real
-inventory, or enables physical removal. `Watcher(state)` retains the default
+inventory, or enables physical removal (HOLOC-109's quorum-gated remover runs
+only when an authority is injected). `Watcher(state)` retains the default
 legacy path. Inject `withdrawal_coordinator`, `withdrawal_route` (the car route),
 and `withdrawal_routes={physical_bucket: enrolled_route}` only in a private
 source integration. Earshot requires its own explicit bucket/route mapping;
@@ -222,8 +223,14 @@ retry timestamp and error across restart; stale results after replacement are
 rejected atomically as soon as any newer publication intent exists, including
 before PUT and pending/failed/cancelled outcomes after bytes land. Old obligations
 are retained unchanged, not cleared or retargeted to the newer generation.
-No success/remover API, key-prefix deletion or physical delete is
-implemented/enabled. Withdrawal does not mean bytes were deleted. HOLOC-121
+HOLOC-109 adds the only remover behind this ledger (`removal_eligible`,
+`eligible_removals`, `record_removal_success`, `Coordinator.remove`,
+`McTransport.remove`): one exact key per retired generation, only after every
+enrollment epoch receipted it on a complete, unfenced inventory, under the
+publication key lock and outside `Watcher.mu`; see `HOLOC-109-removal-worker.md`.
+There is still no key-prefix deletion, and nothing is enabled until an authority
+is injected (production runs containment). Withdrawal does not mean bytes were
+deleted. HOLOC-121
 owns web/Auto barriers, HOLOC-122 proxy/reply-player, HOLOC-118 the private gate;
 HOLOC-109 remains subject to parent HOLOC-119's separate deletion authority.
 
