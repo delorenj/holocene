@@ -1,7 +1,6 @@
-import { MiniApp } from "../hq/hq-client";
+import { MiniApp } from "./mini-client";
 
-// Holocene Mini in a normal browser. Not carved out of Traefik's Google auth (only /hq is), so this route and the
-// /api/modules/* calls it makes are gated exactly like the rest of holocene.delo.sh.
+// This page and its /api/modules/* calls are behind Google sign-in.
 export default function MiniPage() {
-  return <MiniApp mode="browser" />;
+  return <MiniApp />;
 }

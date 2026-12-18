@@ -1,8 +1,8 @@
-// AC4: no /hq code may define its own browser-facing contract dialect.
+// AC4: the retained Mini surface may not introduce a new browser-facing contract dialect.
 //
-// Scans every source file under apps/web/app/hq (and /mini), plus any apps/api/src file
-// whose path or content is about hq/delohq, plus every apps/api route a /hq or /mini
-// browser file can reach through a proxy or fetch (its registration, and the local
+// Scans every source file under apps/web/app/mini, plus any apps/api/src file
+// whose path or content is about hq/delohq, plus every apps/api route the Mini
+// browser can reach through a fetch (its registration, and the local
 // modules its handler calls), and flags:
 //   schema_version               a schema_version key or identifier (constructors
 //                                stamp it; consumers never write it)
@@ -30,8 +30,6 @@ import { validateProjectionEnvelope } from "./index.js";
 // dist-test/<file>.js -> packages/delohq-contracts -> holocene root
 const here = dirname(fileURLToPath(import.meta.url));
 const holoceneRoot = resolve(here, "..", "..", "..");
-const HQ_WEB_DIR = join(holoceneRoot, "apps", "web", "app", "hq");
-// Holocene Mini's browser route mounts the same client; anything added there is the same browser surface.
 const MINI_WEB_DIR = join(holoceneRoot, "apps", "web", "app", "mini");
 const API_SRC_DIR = join(holoceneRoot, "apps", "api", "src");
 
@@ -55,10 +53,7 @@ export type DialectReason = (typeof DIALECT_REASONS)[number];
 // envelopes; Story 1.3 moves hq-client onto the Company projection. Remove an
 // entry (or a reason) as soon as it stops violating.
 const LEGACY_DIALECT_ALLOWLIST: Readonly<Record<string, readonly DialectReason[]>> = {
-  "apps/web/app/hq/api/action/route.ts": ["legacy-ok-dialect"],
-  "apps/web/app/hq/api/org-tree/route.ts": ["legacy-ok-dialect"],
-  "apps/web/app/hq/api/snapshot/route.ts": ["legacy-ok-dialect"],
-  "apps/web/app/hq/hq-client.tsx": ["legacy-ok-dialect", "non-registry-payload-import"],
+  "apps/web/app/mini/mini-client.tsx": ["legacy-ok-dialect", "non-registry-payload-import"],
   // Reached through the /hq action proxy (/api/modules/hermes-fleet/...): controlAgentUnit's
   // { ok, error|status } control body (DW-34). Its envelope migration is DeloHQ Story 1.2's work.
   "apps/api/src/fleet.ts": ["legacy-ok-dialect"]
@@ -69,10 +64,7 @@ const LEGACY_DIALECT_ALLOWLIST: Readonly<Record<string, readonly DialectReason[]
 // listed file unseen (fleet.ts serves several reached routes), so the literals are
 // pinned too: a new one fails, and one that goes must come off its count.
 const LEGACY_OK_LITERALS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  "apps/web/app/hq/api/action/route.ts": { "{ ok, error, message }": 6, "{ ok, error, reason }": 1 },
-  "apps/web/app/hq/api/org-tree/route.ts": { "{ ok, error, message }": 2, "{ ok, error, reason }": 1 },
-  "apps/web/app/hq/api/snapshot/route.ts": { "{ ok, error, message }": 2, "{ ok, error, reason }": 1 },
-  "apps/web/app/hq/hq-client.tsx": { "{ ok, status, data }": 5 },
+  "apps/web/app/mini/mini-client.tsx": { "{ ok, status, data }": 5 },
   "apps/api/src/fleet.ts": { "{ ok, error }": 3, "{ ok, agent_id, service, action, unit, error }": 1, "{ ok, agent_id, service, action, unit, status }": 1 }
 };
 
@@ -570,7 +562,7 @@ function proxiedApiUnits(browserFiles: readonly GuardedFile[]): GuardedUnit[] {
 }
 
 function guardedFiles(): GuardedUnit[] {
-  const web = [...walk(HQ_WEB_DIR), ...walk(MINI_WEB_DIR)].map((path) => ({ path, rel: toRel(path), browserSurface: true }));
+  const web = walk(MINI_WEB_DIR).map((path) => ({ path, rel: toRel(path), browserSurface: true }));
   const api = walk(API_SRC_DIR)
     .filter((file) => isGuardedApiFile(relative(API_SRC_DIR, file).split(sep).join("/"), readFileSync(file, "utf8")))
     .map((path) => ({ path, rel: toRel(path), browserSurface: false }));
@@ -680,12 +672,9 @@ test("isGuardedApiFile selects DeloHQ api code only", () => {
 
 // ---- the tree ----------------------------------------------------------------
 
-test("the guard actually sees the /hq tree and only the /hq tree", () => {
+test("the guard scans the retained /mini browser tree", () => {
   const files = guardedFiles().map((f) => f.rel);
-  assert.ok(files.includes("apps/web/app/hq/hq-client.tsx"), `hq-client.tsx not scanned: ${files.join(", ")}`);
-  for (const route of ["action", "org-tree", "snapshot"]) {
-    assert.ok(files.includes(`apps/web/app/hq/api/${route}/route.ts`), `${route} route not scanned`);
-  }
+  assert.ok(files.includes("apps/web/app/mini/mini-client.tsx"), `mini-client.tsx not scanned: ${files.join(", ")}`);
   assert.ok(!files.some((f) => f.endsWith("hook-hub.test.ts")), "hook-hub is not DeloHQ and must not be scanned");
 });
 
@@ -779,13 +768,12 @@ test("a legacy literal beyond a file's pinned count fails, and one that goes mus
   assert.match(legacyPinFailures("f.ts", [], pinned).join(), /went from 1 to 0/);
 });
 
-test("the guard follows the /hq proxies into the API routes and modules they reach (DW-34)", () => {
+test("the guard follows Mini calls into the API routes and modules they reach (DW-34)", () => {
   const files = guardedFiles().map((f) => f.rel);
   // The action proxy pins apps/api's hermes-fleet namespace: every route under it, and fleet.ts behind them.
   for (const unit of [
     "apps/api/src/server.ts POST /api/modules/hermes-fleet/agents/:agentId/services/:service/:action",
     "apps/api/src/server.ts GET /api/modules/hermes-fleet/agents/:agentId/log",
-    "apps/api/src/server.ts GET /api/modules/hermes-fleet/snapshot",
     "apps/api/src/server.ts GET /api/modules/org/tree",
     "apps/api/src/fleet.ts",
     "apps/api/src/org.ts"
@@ -812,7 +800,7 @@ test("every allowlist entry names a scanned file and known reasons", () => {
   }
 });
 
-test("no /hq file defines a local dialect beyond the shrink-only allowlist", () => {
+test("no guarded file defines a local dialect beyond the shrink-only allowlist", () => {
   const failures: string[] = [];
   for (const file of guardedFiles()) {
     const violations = findDialectViolations(file.content, {
@@ -842,31 +830,6 @@ test("no /hq file defines a local dialect beyond the shrink-only allowlist", () 
 
 // ---- legacy payloads are rejected by the validator ---------------------------
 
-// Builds a fixture from a literal's keys: bare-identifier strings and booleans
-// keep their value, anything else becomes a placeholder string.
-function fixtureFrom(keys: Map<string, string>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, raw] of keys) {
-    const str = /^"([\w$]*)"$/.exec(raw);
-    if (str) out[key] = str[1] || "<string>";
-    else if (raw === "true" || raw === "false") out[key] = raw === "true";
-    else out[key] = "<expr>";
-  }
-  return out;
-}
-
-// Reads every `Response.json({ ... })` body out of a route file.
-function routeFixtures(file: string): Array<Record<string, unknown>> {
-  const { shape } = lex(readFileSync(file, "utf8"));
-  const starts = [...shape.matchAll(/Response\.json\(\s*\{/g)].map((m) => (m.index ?? 0) + m[0].length - 1);
-  const literals = braceLiterals(shape);
-  return starts.map((start) => {
-    const literal = literals.find((l) => l.start === start);
-    assert.ok(literal, `${file}: could not parse Response.json literal at ${start}`);
-    return fixtureFrom(literal.keys);
-  });
-}
-
 function assertRejectedAsLegacy(name: string, fixture: unknown): void {
   const result = validateProjectionEnvelope(fixture);
   assert.equal(result.ok, false, `${name} validated as an envelope`);
@@ -876,30 +839,7 @@ function assertRejectedAsLegacy(name: string, fixture: unknown): void {
   }
 }
 
-// Only routes still allowlisted for the legacy dialect are read. Once a route
-// is migrated and its entry removed, it simply drops out of this test.
-const LEGACY_ROUTES = Object.entries(LEGACY_DIALECT_ALLOWLIST)
-  .filter(([file, reasons]) => /^apps\/web\/app\/hq\/api\/.+\/route\.ts$/.test(file) && reasons.includes("legacy-ok-dialect"))
-  .map(([file]) => file);
-
-test("legacy payloads read from the allowlisted /hq routes are rejected", () => {
-  for (const rel of LEGACY_ROUTES) {
-    const legacy = routeFixtures(join(holoceneRoot, rel)).filter((f) => Object.prototype.hasOwnProperty.call(f, "ok"));
-    assert.ok(
-      legacy.length > 0,
-      `${rel}: no legacy Response.json({ ok, ... }) body left — if the route is migrated, remove its LEGACY_DIALECT_ALLOWLIST entry`
-    );
-    for (const fixture of legacy) {
-      const name = `${rel} ${JSON.stringify(fixture)}`;
-      assertRejectedAsLegacy(name, fixture);
-      const result = validateProjectionEnvelope(fixture);
-      if (!result.ok) assert.ok(result.issues.some((i) => /unknown field "ok"/.test(i)), name);
-    }
-  }
-});
-
-// Hand-copied: the raw org-tree body the org-tree route relays verbatim
-// (it is not a Response.json literal, so it cannot be read from the route).
+// The retained /mini client consumes this raw org-tree body.
 const RELAYED_FIXTURES: Record<string, unknown> = {
   raw_org_tree: {
     generatedAt: "2026-09-27T12:00:00Z",

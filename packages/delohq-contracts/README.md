@@ -1,9 +1,9 @@
 # @holocene/delohq-contracts
 
-The only registry of browser-facing DeloHQ contracts (AD-11). Every `/hq/api/*`
-projection, the adapters behind it, the `/hq` views, and their tests import
-envelope types, canonical refs, freshness, error states, and evidence metadata
-from here. The package has no runtime dependencies and does no IO.
+The registry of browser-facing DeloHQ contracts (AD-11). The retained `/mini`
+surface has legacy payloads that the dialect guard tracks until migration.
+Envelope types, canonical refs, freshness, error states, and evidence metadata
+are defined here. The package has no runtime dependencies and does no IO.
 
 ```ts
 import { classifyFreshness, okProjection, errorProjection, validateProjectionEnvelope } from "@holocene/delohq-contracts";
@@ -52,8 +52,8 @@ major. Adding a surface means adding a registry entry.
 
 ## Dialect guard
 
-`src/dialect-guard.test.ts` scans `apps/web/app/hq/**` and any `apps/api/src`
-file about hq/delohq. It fails on a local `schema_version`, a local
+`src/dialect-guard.test.ts` scans `apps/web/app/mini/**`, reachable API routes,
+and any `apps/api/src` file about hq/delohq. It fails on a local `schema_version`, a local
 `*Envelope`/`*Projection` type, `generatedAt` + `observedAt`, un-imported
 `generated_at` + `observed_at`, the legacy `{ ok, error | status }` dialect, and
 browser payload types imported from `@holocene/org-model` or
@@ -67,5 +67,5 @@ test fails until its entry is removed.
 ```bash
 pnpm --filter @holocene/delohq-contracts build
 pnpm --filter @holocene/delohq-contracts typecheck
-pnpm --filter @holocene/delohq-contracts test   # includes the /hq dialect guard
+pnpm --filter @holocene/delohq-contracts test   # includes the /mini dialect guard
 ```
