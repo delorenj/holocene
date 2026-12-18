@@ -379,7 +379,25 @@ TICK_S = float(os.environ.get("MEMO_TICK_S", "1"))
 SLOW_PROBE_S = float(os.environ.get("MEMO_SLOW_PROBE_S", "5"))
 LIST_TIMEOUT_S = 10      # a hung MinIO must not hold the loop for a minute
 OUTBOX_RETRY_S = 5       # a blocked outbox is retried this often, not every tick
+# HOLOC-109 physical removal (authority mode only). A failed removal is retried after REMOVAL_RETRY_MIN_S, doubling
+# per attempt up to REMOVAL_RETRY_MAX_S; one drain pass starts no new removal after its budget (each removal is itself
+# bounded by the transport's per-call timeouts). Containment (no authority) logs its retained count at most this often.
+REMOVAL_RETRY_MIN_S = 30
+REMOVAL_RETRY_MAX_S = 15 * 60
+REMOVAL_PASS_BUDGET_S = 10.0
+REMOVAL_SHUTDOWN_BUDGET_S = 5.0
+REMOVAL_CONTAINMENT_LOG_S = 15 * 60
 WAKE = threading.Event()
+
+
+def removal_now() -> int:
+    """Epoch seconds for removal retry bookkeeping (one seam, so tests can move the clock)."""
+    return int(time.time())
+
+
+def removal_backoff(attempts: int) -> int:
+    """Seconds until the next try after the `attempts`-th failure: 30 s, 60 s, ... capped at 15 min."""
+    return min(REMOVAL_RETRY_MAX_S, REMOVAL_RETRY_MIN_S * 2 ** max(0, min(attempts, 32) - 1))
 
 # The wake channel as the primary inbound path, the S3 listing as its backstop (the same rule as the pad's push channel,
 # apps/agent-pad/src/push.ts pushLive: a channel that proves itself with beats makes polling a slow fallback). The upload
@@ -1215,6 +1233,12 @@ class Watcher:
                             record['state'] = 'retired'
                 self.s.save()
             self._flush_authority_cancellations()
+            # Startup recovery (HOLOC-109): obligations persisted before a crash or restart (enqueued, rm not run or
+            # not recorded) are drained now, bounded, outside mu; the tick drains whatever is left or not yet due.
+            try:
+                self._remove_withdrawn_audio(budget_s=REMOVAL_PASS_BUDGET_S, reason='startup')
+            except Exception as e:  # noqa: BLE001 - removal never blocks startup; the ledger keeps every obligation
+                log('startup_removal_failed', 'error', error=f'{type(e).__name__}: {e}'[:200])
 
     def _authority_routes(self):
         return set(getattr(self, 'withdrawal_routes', {}).values()) | {self.withdrawal_route}
@@ -1345,7 +1369,9 @@ class Watcher:
         for p in self.pools.values():
             p.shutdown(wait=wait, cancel_futures=not wait)
         try:
-            self._drain_withdrawn_audio()  # containment retains obligations through shutdown
+            # Bounded, best effort: never blocks shutdown beyond one in-flight (timeout-bounded) removal. Whatever is
+            # left stays durable in the authority ledger and state.json for the next start.
+            self._drain_withdrawn_audio(budget_s=REMOVAL_SHUTDOWN_BUDGET_S)
         except Exception as e:  # noqa: BLE001
             log("shutdown_drain_failed", "error", error=f"{type(e).__name__}: {e}"[:200])
         # the drain may have moved last_fact_id or put a failed publish in the outbox: persist it, or a restart loses it
@@ -3975,13 +4001,152 @@ class Watcher:
             self._queue_audio_withdrawal(m, keys, owner=owner)
         return keys
 
-    def _drain_withdrawn_audio(self) -> None:
-        """Containment: never interpret a status upload as a consumer withdrawal receipt.
+    def _drain_withdrawn_audio(self, *, budget_s: float = REMOVAL_PASS_BUDGET_S) -> None:
+        """Outside mu: settle queued withdrawals, then remove what the authority quorum allows (HOLOC-109).
 
-        Pending work remains in state.json, with no retry loop or object I/O. This does not
-        revoke existing listings, push events, cached audio, or playback.
+        A status upload is never a consumer withdrawal receipt, and an absent object is never proof that a consumer
+        stopped advertising it. Two branches:
+        * No authority (production today, containment): zero object I/O. Intents stay in state.json
+          (audio_withdrawals / withdrawn_audio / orphan_audio_withdrawals); this only logs the retained count now and
+          then. Existing listings, pushes, cached audio and playback are not revoked.
+        * Authority: queued owner cancellations are flushed first (they turn a withdrawn round into exact retired
+          generations with removal obligations), then _remove_withdrawn_audio removes each eligible generation.
         """
         self._flush_authority_cancellations()
+        if getattr(self, 'withdrawal_coordinator', None) is None:
+            self._log_removal_containment()
+            return
+        self._remove_withdrawn_audio(budget_s=budget_s)
+
+    def _log_removal_containment(self) -> None:
+        """Containment branch: no lock, no I/O beyond one log line at most every REMOVAL_CONTAINMENT_LOG_S."""
+        memos = len(getattr(self, '_withdrawn_audio', None) or {})
+        if not memos:
+            return
+        now = time.monotonic()
+        last = getattr(self, '_containment_logged_at', None)
+        if last is not None and now - last < REMOVAL_CONTAINMENT_LOG_S:
+            return
+        self._containment_logged_at = now
+        log('audio_removal_contained', memos=memos,
+            note='no withdrawal authority configured: withdrawn audio is retained in state.json, never removed')
+
+    def _remove_withdrawn_audio(self, *, budget_s: float, reason: str = 'drain') -> None:
+        """Outside mu: physically remove each generation the authority deems removable, one at a time.
+
+        The authority ledger, not state.json, is the removal queue: an obligation exists for every retired generation
+        and is eligible only after a complete quorum (withdrawal_authority.eligible_removals). Per obligation,
+        Coordinator.remove re-checks eligibility under the publication key lock, removes the exact object (already
+        absent counts as removed) and records success inside that lock; only then does a short mu section drop the
+        memo's matching key intent (_forget_removed_intent). A failure is recorded durably with exponential backoff and
+        the intent stays queued: a failed removal is never forgotten. Unknown-owner orphans never reach here.
+
+        SQLite, mc and transport I/O all happen here, outside Watcher.mu; a call made while holding mu is refused.
+        """
+        coordinator = getattr(self, 'withdrawal_coordinator', None)
+        if coordinator is None:
+            return
+        if getattr(self.mu, '_is_owned', lambda: False)():
+            log('audio_removal_under_mu_refused', 'warn', reason=reason,
+                note='removal never runs under Watcher.mu; the next unlocked drain removes it')
+            return
+        drain_mu = self.__dict__.setdefault('_drain_mu', threading.Lock())
+        if not drain_mu.acquire(blocking=False):
+            return  # another drain owns this pass; it (or the next tick) removes whatever is due
+        try:
+            deadline = time.monotonic() + budget_s
+            authority = coordinator.authority
+            for route in sorted(r for r in self._authority_routes() if r):
+                try:
+                    due = authority.eligible_removals(route, now=removal_now())
+                    if not due:
+                        self._log_removal_waiting(authority, route)
+                except Exception as e:  # noqa: BLE001 - the ledger stays authoritative; the next pass re-reads it
+                    log('audio_removal_scan_failed', 'warn', route=route, reason=reason,
+                        error=f'{type(e).__name__}: {e}'[:200])
+                    continue
+                for row in due:
+                    if time.monotonic() >= deadline:
+                        log('audio_removal_deferred', route=route, reason=reason,
+                            note='pass budget spent; the next drain continues')
+                        return
+                    self._remove_one(coordinator, route, row)
+        finally:
+            drain_mu.release()
+
+    def _log_removal_waiting(self, authority, route) -> None:
+        """Rate-limited operator visibility: obligations exist but the quorum/fences keep them (none is lost)."""
+        seen = self.__dict__.setdefault('_removal_waiting_logged', {})
+        now = time.monotonic()
+        if route in seen and now - seen[route] < REMOVAL_CONTAINMENT_LOG_S:
+            return
+        seen[route] = now
+        waiting = authority.removal_inventory(route)
+        if waiting:
+            log('audio_removal_waiting', route=route, obligations=len(waiting), fence=authority.removal_fence(route),
+                failed=sum(1 for row in waiting if row['state'] == 'failed'))
+
+    def _remove_one(self, coordinator, route: str, row: dict) -> None:
+        generation, key = row['generation'], row['key']
+        try:
+            removed = coordinator.remove(route, generation, key, now=removal_now())
+        except Exception as e:  # noqa: BLE001 - a failed removal is recorded and retried, never forgotten
+            attempts = int(row.get('attempts') or 0) + 1
+            error = f'{type(e).__name__}: {e}'[:200]
+            delay = removal_backoff(attempts)
+            try:
+                coordinator.authority.record_removal_failure(route, generation, error=error,
+                                                             retry_at=removal_now() + delay)
+            except Exception as e2:  # noqa: BLE001 - e.g. a newer round's intent now guards the key
+                log('audio_removal_failure_unrecorded', 'warn', route=route, generation=generation, key=key,
+                    error=f'{type(e2).__name__}: {e2}'[:200])
+            log('audio_removal_failed', 'warn', route=route, generation=generation, key=key, attempts=attempts,
+                retry_in_s=delay, error=error)
+            return
+        if not removed:
+            return  # no longer eligible, or a publisher holds the key: nothing recorded, re-checked next pass
+        log('audio_removed', route=route, generation=generation, key=key, memo_key=row.get('memo_key'))
+        self._forget_removed_intent(route, row)
+
+    def _bucket_for_route(self, route):
+        buckets = [bucket for bucket, r in (getattr(self, 'withdrawal_routes', None) or {}).items() if r == route]
+        if not buckets and route == getattr(self, 'withdrawal_route', None):
+            buckets = [mc_.BUCKET]
+        return buckets[0] if len(buckets) == 1 else None
+
+    def _forget_removed_intent(self, route: str, row: dict) -> None:
+        """Short mu section, state.json bookkeeping only: drop the key intent this confirmed removal satisfied.
+
+        Matches the watcher's physical name for the object (bare key in the car bucket, alias/bucket/key elsewhere)
+        AND the intent's recorded round against the removed generation's owner stamp, so an intent a newer round
+        re-added for the same key is kept. A legacy intent without a round is never cleared by a key match alone."""
+        bucket = self._bucket_for_route(route)
+        stamp = (row.get('owner') or {}).get('stamp')
+        if bucket is None or not stamp or not row.get('memo_key'):
+            return
+        names = {f"{mc_.S3_ALIAS}/{bucket}/{row['key']}"}
+        if bucket == mc_.BUCKET:
+            names.add(row['key'])
+        with self.mu:
+            m = self.s.memos.get(row['memo_key'])
+            intents = (m or {}).get('audio_withdrawals') or {}
+            done = {name for name in names if isinstance(intents.get(name), dict) and intents[name].get('round') == stamp}
+            if not done:
+                return
+            for name in done:
+                intents.pop(name)
+            if intents:
+                m['withdrawn_audio'] = sorted(intents)
+            else:
+                m.pop('audio_withdrawals', None)
+                m.pop('withdrawn_audio', None)
+            left = self._withdrawn_audio.get(m['key'], set()) - done
+            if left:
+                self._withdrawn_audio[m['key']] = left
+            else:
+                self._withdrawn_audio.pop(m['key'], None)
+                self._withdrawal_barriers.pop(m['key'], None)
+            self.s.save()
 
     def _withdraw_announced(self, m: dict, prefix: str | None, refresh: bool = True, *, owner=None) -> set:
         # Compatibility for attempt ownership: same durable path, same round restriction.
@@ -4023,7 +4188,11 @@ class Watcher:
         return audio, engine, rendered
 
     def _discard_audio(self, keys) -> dict[str, bool]:
-        """Retain direct cleanup requests without issuing physical deletion."""
+        """Retain direct cleanup requests without issuing physical deletion (always all-False).
+
+        These keys have an unknown owner, so they have an unknown generation: no authority row binds them to a
+        publication, a withdrawal request or consumer receipts, so they can never pass the HOLOC-109 quorum gate.
+        They stay in orphan_audio_withdrawals (containment) in every mode; never delete one by key."""
         keys = {key for key in keys if isinstance(key, str) and key}
         if keys:
             with self.mu:

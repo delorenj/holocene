@@ -65,7 +65,8 @@ class TransportTests(unittest.TestCase):
         self.t.put('phone', 'phone/a.txt', b'words')
         self.assertEqual(self.fake.calls[-1][0][3], 'Content-Type=text/plain')
         self.assertEqual(self.fake.calls[-1][0][-1], 'demo/phone-bucket/phone/a.txt')
-        self.assertFalse(hasattr(self.t, 'remove'))
+        # HOLOC-109 adds remove(); publication itself must still never remove anything.
+        self.assertFalse(any(args[0] == 'rm' for args, _ in self.fake.calls))
 
     def test_list_real_prefix_relative_provenance_and_absence(self):
         self.fake.stdout = '\n'.join(map(json.dumps, [record('other.ogg'), record()])) + '\n'
@@ -159,6 +160,79 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.t.get('car', 'replies/file.ogg')
         self.assertEqual(list(self.root.iterdir()), [])
+
+
+class ScriptedMc(FakeMc):
+    """LIST answers in order (present/absent), and a scripted rm return code."""
+    def __init__(self, listings, rm_rc=0, rm_error=None):
+        super().__init__()
+        self.listings = list(listings)
+        self.rm_rc = rm_rc
+        self.rm_error = rm_error
+
+    def __call__(self, *args, timeout):
+        self.calls.append((args, timeout))
+        if args[0] == 'ls':
+            present = self.listings.pop(0)
+            out = (json.dumps(record()) + '\n') if present else json.dumps(record('other.ogg')) + '\n'
+            return subprocess.CompletedProcess(args, 0, out, '')
+        if args[0] == 'rm':
+            if self.rm_error is not None:
+                raise self.rm_error
+            return subprocess.CompletedProcess(args, self.rm_rc, '', 'mc: <ERROR> Object does not exist.')
+        raise AssertionError(f'unexpected mc call {args}')
+
+
+class RemoveTests(unittest.TestCase):
+    """HOLOC-109: idempotent, exact, bounded single-object removal."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def transport(self, fake):
+        return McTransport({'car': 'car-bucket'}, fake, 'demo', self.root, canonical_endpoint='https://private.invalid')
+
+    def test_present_object_removed_with_exact_argv_and_confirmed_absent(self):
+        fake = ScriptedMc([True, False])
+        self.assertTrue(self.transport(fake).remove('car', 'replies/file.ogg'))
+        self.assertEqual([c[0] for c in fake.calls], [
+            ('ls', '--recursive', '--json', 'demo/car-bucket/replies/'),
+            ('rm', '--quiet', 'demo/car-bucket/replies/file.ogg'),
+            ('ls', '--recursive', '--json', 'demo/car-bucket/replies/')])
+        self.assertTrue(all(timeout == 20 for _, timeout in fake.calls))
+        self.assertFalse(any('--recursive' in args or '--force' in args for args, _ in fake.calls if args[0] == 'rm'))
+
+    def test_already_absent_object_is_success_without_rm(self):
+        fake = ScriptedMc([False])
+        self.assertFalse(self.transport(fake).remove('car', 'replies/file.ogg'))
+        self.assertEqual([c[0][0] for c in fake.calls], ['ls'])
+
+    def test_rm_error_for_vanished_object_is_success(self):
+        # Another remover (or a retry after a crash) won the race: mc reports an error, LIST proves absence.
+        fake = ScriptedMc([True, False], rm_rc=1)
+        self.assertTrue(self.transport(fake).remove('car', 'replies/file.ogg'))
+
+    def test_still_listed_or_transport_failure_raises_for_retry(self):
+        for fake in (ScriptedMc([True, True]), ScriptedMc([True, True], rm_rc=1),
+                     ScriptedMc([True], rm_error=subprocess.TimeoutExpired('mc', 20))):
+            with self.subTest(calls=fake.listings, rc=fake.rm_rc), self.assertRaises(Exception):
+                self.transport(fake).remove('car', 'replies/file.ogg')
+        failing = FakeMc()
+        failing.rc = 1
+        with self.assertRaises(RuntimeError):
+            self.transport(failing).remove('car', 'replies/file.ogg')
+        self.assertFalse(any(args[0] == 'rm' for args, _ in failing.calls))
+
+    def test_prefix_or_invalid_key_never_reaches_callback(self):
+        fake = ScriptedMc([])
+        for route, key in [('car', 'replies/'), ('car', 'replies'), ('car', '../x.ogg'), ('absent', 'replies/x.ogg'),
+                           ('car', 'replies//x.ogg')]:
+            with self.subTest(route=route, key=key), self.assertRaises(ValueError):
+                self.transport(fake).remove(route, key)
+        self.assertEqual(fake.calls, [])
 
 
 if __name__ == '__main__':
