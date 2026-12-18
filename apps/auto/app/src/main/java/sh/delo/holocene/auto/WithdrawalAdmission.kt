@@ -145,7 +145,7 @@ private fun Map<String, Any>.array(key: String) = getValue(key) as List<*>
 private data class JsonNumber(val value: String)
 
 /** Small strict JSON reader: rejects duplicate members, non-integer numbers and trailing input. */
-private class StrictJson(private val s: String) {
+internal class StrictJson(private val s: String) {
     private var i = 0
     private fun ws() { while (i < s.length && s[i] in " \n\r\t") i++ }
     private fun take(c: Char): Boolean { ws(); if (i < s.length && s[i] == c) { i++; return true }; return false }

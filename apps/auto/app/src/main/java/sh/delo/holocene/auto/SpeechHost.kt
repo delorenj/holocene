@@ -16,12 +16,18 @@ import org.json.JSONObject
  * [DriveFeedback] (local TTS), clips (replies, progress narration) to [ReplyPlayer]. Both are driven only from
  * [play]/[halt], so the arbiter's "one at a time, never while recording" holds for every sound the app makes.
  */
-class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission = WithdrawalAdmission()) : SpeechArbiter.Output {
+class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWithdrawalController?) : SpeechArbiter.Output {
+    /**
+     * The native withdrawal trust root is installed by native composition only ([NativeWithdrawal]); with none, this
+     * host has no way to trust any REPLY or PROGRESS clip and denies all of them. A page snapshot never grants trust.
+     */
+    constructor(context: Context) : this(context, NativeWithdrawal.current())
+
     private val main = Handler(Looper.getMainLooper())
     val feedback = DriveFeedback(context)
-    private val player = ReplyPlayer(context)
+    private val player = ReplyPlayer.forAndroid(context) { main.post(it) }
     val arbiter = SpeechArbiter({ SystemClock.elapsedRealtime() }, this)
-    private val withdrawalFence = WithdrawalAudioFence(withdrawal, arbiter) { main.post(it) }
+    private val audio = NativeAudioPath(arbiter, nativeWithdrawal, player) { main.post(it) }
     private var step = 0
     /** Seconds of the chunked reply played so far (its chunks' durations), reported with its end. */
     private var streamSeconds = 0.0
@@ -66,6 +72,8 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
         }
         // The focus a call took came back (or was taken for good after all): a heard echo it cut is said again now.
         feedback.onFocusBack = { gained -> arbiter.focusReturned(gained) }
+        // A new host after a replaced one: retry any handle release and receipt the old host could not finish.
+        audio.maintain()
     }
 
     private fun onClip(id: String, phase: String, detail: String) {
@@ -91,13 +99,11 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
     }
 
     override fun play(u: Utterance) {
-        if ((u.kind == SpeechKind.REPLY || u.kind == SpeechKind.PROGRESS) &&
-            u.parts.filterIsInstance<SpeechPart.Clip>().any { !permitsAudio(it.bytes, it.generation, if (u.kind == SpeechKind.REPLY) "replies" else "progress") }) {
-            main.post { if (arbiter.current === u) arbiter.cancel(u.id, "withdrawal_authority_unavailable") }
-            return
-        }
         val token = ++step
-        runParts(u, token, 0)
+        val channel = audio.channelOf(u)
+        if (channel == null) { runParts(u, token, 0); return }
+        // REPLY and PROGRESS audio plays only on a live durable lease; a clip that already ran once gets a new one.
+        audio.start(u, channel, { token == step && arbiter.current?.id == u.id }) { id, phase, detail -> onClip(id, phase, detail) }
     }
 
     private fun runParts(u: Utterance, token: Int, i: Int) {
@@ -139,21 +145,18 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
             }
             is SpeechPart.Tone -> feedback.tone(p.tone, own, next)
             // A clip is always the last part: the player's phase callback ends the utterance.
-            is SpeechPart.Clip -> player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,
-                expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null,
-                admit = { (u.kind != SpeechKind.REPLY && u.kind != SpeechKind.PROGRESS) || permitsAudio(p.bytes, p.generation, if (u.kind == SpeechKind.REPLY) "replies" else "progress") })
+            is SpeechPart.Clip ->
+                // REPLY and PROGRESS clips never get here (NativeAudioPath.start owns them); this is the summary only.
+                if (audio.channelOf(u) != null) onClip(u.id, "error", NativeAudioPath.UNAVAILABLE)
+                else player.play(u.id, p.bytes, p.ext, stopOnFocusLoss = u.kind == SpeechKind.SUMMARY,
+                    expiresAt = if (u.kind == SpeechKind.SUMMARY) u.expiresAt else null)
         }
     }
 
     override fun playChunk(u: Utterance, index: Int, clip: SpeechPart.Clip) {
-        if (!permitsAudio(clip.bytes, clip.generation, "replies")) {
-            main.post { if (arbiter.current === u) arbiter.cancel(u.id, "withdrawal_authority_unavailable") }
-            return
-        }
         step++
         if (index == 1) { streamStarted = false; streamSeconds = 0.0 }
-        // The reply keeps its audio focus from one chunk to the next: the radio stays ducked, no dip between sentences.
-        player.play("${u.id}#$index", clip.bytes, clip.ext, keepFocus = index > 1, admit = { permitsAudio(clip.bytes, clip.generation, "replies") })
+        audio.startChunk(u, index, clip) { id, phase, detail -> onClip(id, phase, detail) }
     }
 
     override fun streamDone(u: Utterance, reason: String) {
@@ -190,6 +193,7 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
         d.memoId?.let { o.put("memo_id", it) }
         onArbiterDecision?.invoke(d)
         onDecision?.invoke(o.toString())
+        audio.noteDecision()
     }
 
     // ---- what the rest of the app asks for ----
@@ -254,26 +258,29 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
         arbiter.queued.filter { it.kind == SpeechKind.SUMMARY }.forEach { arbiter.cancel(it.id) }
     }
 
-    fun permitsAudio(bytes: ByteArray, generation: AudioGeneration?, channel: String) = withdrawalFence.permits(bytes, generation, channel)
+    fun permitsAudio(bytes: ByteArray, generation: AudioGeneration?, channel: String) = audio.permits(bytes, generation, channel)
 
-    fun withdrawalSnapshot(raw: String) = withdrawalFence.snapshot(raw)
-    fun invalidateWithdrawalAuthority() = withdrawalFence.invalidate()
-    fun revokeGenerations(raw: String) = withdrawalFence.revoke(raw)
+    /** The page says something changed: that triggers native work, it never installs trust (see [NativeAudioPath]). */
+    fun withdrawalSnapshot(raw: String) = audio.withdrawalSignal(raw)
+    fun invalidateWithdrawalAuthority() = audio.fence.invalidate()
+    fun revokeGenerations(raw: String) = audio.fence.revoke(raw)
 
-    fun reply(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
-        if (!permitsAudio(bytes, generation, "replies") || generation?.key != id) return
-        val clip = SpeechPart.Clip(bytes, ext, generation)
-        arbiter.offer(Utterance(id, SpeechKind.REPLY, listOf(clip), memoId = SpeechArbiter.memoOfReply(id),
-            stillValid = { permitsAudio(clip.bytes, clip.generation, "replies") }))
-    }
+    /**
+     * Durable output intent first, queue second: the clip is queued only after the controller has committed a fresh
+     * snapshot and a token for this exact generation. [beforeOffer] runs just before it is queued and [denied] says
+     * why it never will be (both on the main thread); with no native trust root every call is denied.
+     */
+    fun reply(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration? = null,
+              beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) =
+        audio.reply(id, bytes, ext, generation, beforeOffer, denied)
 
     /** Chunk [index] of [total] of the reply [id] (the page sends them in order as they arrive). */
-    fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
-        if (!permitsAudio(bytes, generation, "replies")) return
-        arbiter.offerChunk(id, SpeechArbiter.memoOfReply(id), index, total, SpeechPart.Clip(bytes, ext, generation))
-    }
+    fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null,
+                   beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) =
+        audio.replyChunk(id, index, total, bytes, ext, generation, beforeOffer, denied)
 
     fun stopReply(id: String?) {
+        audio.noteStop(id)
         val c = arbiter.current
         if (id == null) {
             if (c != null && c.kind == SpeechKind.REPLY) arbiter.cancel(c.id)
@@ -281,13 +288,8 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
         } else arbiter.cancel(id)
     }
 
-    fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) {
-        if (!permitsAudio(bytes, generation, "progress")) return
-        val clip = SpeechPart.Clip(bytes, ext, generation)
-        arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(clip),
-            memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS,
-            stillValid = { permitsAudio(clip.bytes, clip.generation, "progress") }))
-    }
+    fun progress(memoId: String, seq: Int, bytes: ByteArray, ext: String, generation: AudioGeneration? = null) =
+        audio.progress(memoId, seq, bytes, ext, generation)
 
     fun echo(memoId: String, text: String) {
         arbiter.offer(Utterance("echo:$memoId", SpeechKind.ECHO, listOf(SpeechPart.Say(text)), memoId = memoId,
@@ -347,10 +349,14 @@ class SpeechHost(context: Context, private val withdrawal: WithdrawalAdmission =
         arbiter.reset()
         recordingFocus.release()
         main.removeCallbacksAndMessages(null)
+        // After the wipe, never before: it also deleted this path's coalesced posts (reconcile, adopt, a grant's drain),
+        // so everything they would have done is redone, and every latch they would have cleared is cleared, here.
+        audio.afterReset()
     }
 
     fun shutdown() {
         reset()
+        audio.destroy()
         feedback.shutdown()
     }
 

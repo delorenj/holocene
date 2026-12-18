@@ -58,6 +58,8 @@ sealed class SpeechPart {
     data class Tone(val tone: DriveSpeech.Tone) : SpeechPart()
     class Clip(bytes: ByteArray, val ext: String, val generation: AudioGeneration? = null) : SpeechPart() {
         val bytes: ByteArray = bytes.copyOf()
+        /** The durable output intent that covers [bytes] (REPLY/PROGRESS only). Set by [NativeAudioPath] before queueing. */
+        @Volatile internal var lease: AudioLease? = null
     }
 }
 
