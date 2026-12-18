@@ -1,7 +1,11 @@
 # HOLOC-119 native withdrawal checkpoint — incomplete, not deployable
 
-This branch contains an **uninstalled source-only transport**, not an Auto
-receipt implementation. `NativeWithdrawalTransport` uses an explicitly provided
+This branch contains an **uninstalled source-only transport and journal**, not an Auto
+receipt controller or a complete receipt implementation. The journal persists scope-bound
+snapshot history, exact output tokens and receipt retry outcomes in a checksummed atomic
+file; its low-level release call assumes that a future controller has independently
+confirmed actual output release. It is not wired to a player or trusted for deployment.
+`NativeWithdrawalTransport` uses an explicitly provided
 native scope and existing credential resolver, denies cleartext outside an
 explicit loopback test factory, disallows redirects, bounds response size/time,
 and requires the producer's exact semantic receipt echo. It never derives its
