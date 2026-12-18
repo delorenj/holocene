@@ -1,2 +1,3 @@
 import { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, withdrawalBearerRequest } from '../src/withdrawal-io'
-Object.assign(window, { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, withdrawalBearerRequest, fixtureReady: true })
+import { WithdrawalAuthority } from '../src/withdrawal'
+Object.assign(window, { IndexedDbWithdrawalStore, AuthenticatedWithdrawalTransport, withdrawalBearerRequest, WithdrawalAuthority, fixtureReady: true })
