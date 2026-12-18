@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EmployeeStatus, OrgNode, OrgTree } from "@holocene/org-model";
 
 type Tone = "working" | "idle" | "attention" | "failed" | "unknown";
@@ -13,38 +13,12 @@ type Controls = { postAction: PostAction; getAction: GetAction; refresh: () => v
 type LoadState =
   | { kind: "loading" }
   | { kind: "ok"; tree: OrgTree; at: number }
-  | { kind: "not-configured" }
-  | { kind: "no-telegram" }
-  | { kind: "unauthorized"; reason?: string }
   | { kind: "signed-out" }
   | { kind: "error"; message: string };
 
-// Holocene Mini runs two ways over one UI:
-//   telegram  /hq    inside Telegram; every call carries the signed initData and is checked server-side
-//                    (/hq/api/*: HMAC, freshness, operator allowlist). /hq is outside Google auth on purpose.
-//   browser   /mini  in a normal browser, behind holocene.delo.sh's Google auth; calls the same Holocene API
-//                    routes the hub uses (/api/modules/*), so no Telegram secret is involved.
-export type MiniMode = "telegram" | "browser";
+// The browser surface and its API calls are behind Google sign-in.
 const BRAND = "Holocene Mini";
-
-declare global {
-  interface Window {
-    Telegram?: { WebApp?: TelegramWebApp };
-  }
-}
-
-type TelegramWebApp = {
-  initData?: string;
-  ready?: () => void;
-  expand?: () => void;
-  setHeaderColor?: (color: string) => void;
-  setBackgroundColor?: (color: string) => void;
-  openTelegramLink?: (url: string) => void;
-  HapticFeedback?: { impactOccurred?: (style: string) => void };
-};
-
 const POLL_MS = 5000;
-const SDK_SRC = "https://telegram.org/js/telegram-web-app.js";
 
 function toneOf(status: EmployeeStatus): Tone {
   switch (status) {
@@ -61,27 +35,6 @@ function toneOf(status: EmployeeStatus): Tone {
     default:
       return "unknown";
   }
-}
-
-function loadTelegramSdk(): Promise<TelegramWebApp | null> {
-  if (typeof window === "undefined") return Promise.resolve(null);
-  if (window.Telegram?.WebApp) return Promise.resolve(window.Telegram.WebApp);
-
-  return new Promise((resolve) => {
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${SDK_SRC}"]`);
-    const done = () => resolve(window.Telegram?.WebApp ?? null);
-    if (existing) {
-      existing.addEventListener("load", done, { once: true });
-      existing.addEventListener("error", () => resolve(null), { once: true });
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = SDK_SRC;
-    script.async = true;
-    script.addEventListener("load", done, { once: true });
-    script.addEventListener("error", () => resolve(null), { once: true });
-    document.head.appendChild(script);
-  });
 }
 
 function ageLabel(node: OrgNode): string {
@@ -103,9 +56,7 @@ function moodGlyph(attention: number, total: number): string {
 function openDm(botUsername?: string) {
   if (!botUsername) return;
   const url = `https://t.me/${botUsername}`;
-  const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : undefined;
-  if (tg?.openTelegramLink) tg.openTelegramLink(url);
-  else if (typeof window !== "undefined") window.open(url, "_blank", "noopener");
+  if (typeof window !== "undefined") window.open(url, "_blank", "noopener");
 }
 
 // Flatten every agent node with its department for lookups / attention band.
@@ -117,10 +68,6 @@ function collectAgents(tree: OrgTree): { node: OrgNode; deptName: string }[] {
   return out;
 }
 
-export default function HqClient() {
-  return <MiniApp mode="telegram" />;
-}
-
 /**
  * Browser mode: is this response Google auth turning us away? Traefik's forward-auth answers a page navigation
  * with a 307 to accounts.google.com but a fetch with 401/403, so both shapes count.
@@ -130,10 +77,8 @@ function signedOut(res: Response) {
     (res.redirected && !res.url.startsWith(window.location.origin));
 }
 
-export function MiniApp({ mode }: { mode: MiniMode }) {
-  const browser = mode === "browser";
+export function MiniApp() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const initDataRef = useRef<string>("");
   const fetchOnceRef = useRef<null | (() => void)>(null);
 
   useEffect(() => {
@@ -143,25 +88,10 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
     // One org-tree fetch, no rescheduling — safe to call on demand (refresh).
     const fetchOnce = async () => {
       try {
-        const res = browser
-          ? await fetch("/api/modules/org/tree", { cache: "no-store", redirect: "manual" })
-          : await fetch("/hq/api/org-tree", {
-              headers: initDataRef.current ? { authorization: `tma ${initDataRef.current}` } : {},
-              cache: "no-store"
-            });
+        const res = await fetch("/api/modules/org/tree", { cache: "no-store", redirect: "manual" });
         if (cancelled) return;
-        if (browser && signedOut(res)) {
+        if (signedOut(res)) {
           setState({ kind: "signed-out" });
-        } else if (res.status === 503 && !browser) {
-          setState({ kind: "not-configured" });
-        } else if (res.status === 401) {
-          let reason: string | undefined;
-          try {
-            reason = ((await res.json()) as { reason?: string })?.reason;
-          } catch {
-            /* non-JSON body */
-          }
-          setState(initDataRef.current ? { kind: "unauthorized", reason } : { kind: "no-telegram" });
         } else if (!res.ok) {
           setState({ kind: "error", message: `Fleet API returned ${res.status}` });
         } else {
@@ -181,53 +111,24 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
       if (!cancelled) timer = setTimeout(loop, POLL_MS);
     };
 
-    (async () => {
-      if (browser) {
-        loop();
-        return;
-      }
-      const tg = await loadTelegramSdk();
-      if (cancelled) return;
-      if (tg) {
-        try {
-          tg.ready?.();
-          tg.expand?.();
-          tg.setHeaderColor?.("#0b1020");
-          tg.setBackgroundColor?.("#0b1020");
-        } catch {
-          /* older webview — non-fatal */
-        }
-        initDataRef.current = tg.initData ?? "";
-      }
-      loop();
-    })();
+    void loop();
 
     return () => {
       cancelled = true;
       fetchOnceRef.current = null;
       if (timer) clearTimeout(timer);
     };
-  }, [browser]);
+  }, []);
 
   const postAction = useCallback<PostAction>(async (path, body) => {
-    const res = browser
-      ? await fetch(path, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body ?? {}),
-          cache: "no-store",
-          redirect: "manual"
-        })
-      : await fetch("/hq/api/action", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(initDataRef.current ? { authorization: `tma ${initDataRef.current}` } : {})
-          },
-          body: JSON.stringify({ path, body: body ?? {} }),
-          cache: "no-store"
-        });
-    if (browser && signedOut(res)) return { ok: false, status: 401, data: { error: "Google sign-in expired; reload the page" } };
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+      cache: "no-store",
+      redirect: "manual"
+    });
+    if (signedOut(res)) return { ok: false, status: 401, data: { error: "Google sign-in expired; reload the page" } };
     let data: any = null;
     try {
       data = await res.json();
@@ -235,16 +136,11 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
       /* non-JSON */
     }
     return { ok: res.ok, status: res.status, data };
-  }, [browser]);
+  }, []);
 
   const getAction = useCallback<GetAction>(async (path) => {
-    const res = browser
-      ? await fetch(path, { cache: "no-store", redirect: "manual" })
-      : await fetch(`/hq/api/action?path=${encodeURIComponent(path)}`, {
-          headers: initDataRef.current ? { authorization: `tma ${initDataRef.current}` } : {},
-          cache: "no-store"
-        });
-    if (browser && signedOut(res)) return { ok: false, status: 401, data: { error: "Google sign-in expired; reload the page" } };
+    const res = await fetch(path, { cache: "no-store", redirect: "manual" });
+    if (signedOut(res)) return { ok: false, status: 401, data: { error: "Google sign-in expired; reload the page" } };
     let data: any = null;
     try {
       data = await res.json();
@@ -252,7 +148,7 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
       /* non-JSON */
     }
     return { ok: res.ok, status: res.status, data };
-  }, [browser]);
+  }, []);
 
   const refresh = useCallback(() => fetchOnceRef.current?.(), []);
   const controls: Controls = useMemo(() => ({ postAction, getAction, refresh }), [postAction, getAction, refresh]);
@@ -261,55 +157,6 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
     return (
       <main className="hq-shell">
         <div className="hq-banner">Loading the floor…</div>
-      </main>
-    );
-  }
-
-  if (state.kind === "not-configured") {
-    return (
-      <main className="hq-shell">
-        <div className="hq-banner hq-banner-attention">
-          <strong>{BRAND} isn’t wired up yet.</strong>
-          <br />
-          Set <code>TELEGRAM_HQ_BOT_TOKEN</code> (the <strong>@DeLoHQBot</strong> token) on the Holocene web service,
-          then reopen.{" "}
-          <a href="/mini">Open the browser version</a>.
-        </div>
-      </main>
-    );
-  }
-
-  if (state.kind === "no-telegram") {
-    return (
-      <main className="hq-shell">
-        <div className="hq-banner">
-          <strong>Open this from Telegram, or use the browser version.</strong>
-          <br />
-          This address is {BRAND} inside Telegram: launch it from the <strong>@DeLoHQBot</strong> menu button so
-          Telegram can prove who you are. In a browser, open <a href="/mini">holocene.delo.sh/mini</a> (Google
-          sign-in) for the same view.
-        </div>
-      </main>
-    );
-  }
-
-  if (state.kind === "unauthorized") {
-    const reasonCopy: Record<string, string> = {
-      "user not allowed": `This Telegram account isn’t on the ${BRAND} operator allowlist.`,
-      "bad signature": `The Mini App launch data didn’t verify. Fully close and reopen from @DeLoHQBot’s “${BRAND}” menu button; if it persists, the server bot token may be misconfigured.`,
-      "expired initData": `This session is stale (>24h). Fully close and reopen ${BRAND} from @DeLoHQBot.`,
-      "missing user": "Telegram didn’t include your account in the launch data. Reopen from the @DeLoHQBot menu button.",
-      "missing initData": "No Telegram launch data was sent. Open this from the @DeLoHQBot menu button, or use holocene.delo.sh/mini in a browser."
-    };
-    const detail = state.reason ? reasonCopy[state.reason] ?? `Verification failed: ${state.reason}.` : `This Telegram account isn’t on the ${BRAND} operator allowlist.`;
-    return (
-      <main className="hq-shell">
-        <div className="hq-banner hq-banner-attention">
-          <strong>Not authorized.</strong>
-          <br />
-          {detail}
-          {state.reason ? <span className="hq-auth-reason"> (reason: {state.reason})</span> : null}
-        </div>
       </main>
     );
   }
@@ -338,7 +185,7 @@ export function MiniApp({ mode }: { mode: MiniMode }) {
     );
   }
 
-  return <Constellation tree={state.tree} at={state.at} controls={controls} mode={mode} />;
+  return <Constellation tree={state.tree} at={state.at} controls={controls} />;
 }
 
 function Sparkline({ data }: { data?: number[] }) {
@@ -383,7 +230,7 @@ function AgentNode({ node, deptName, onOpen }: { node: OrgNode; deptName: string
   );
 }
 
-function Constellation({ tree, at, controls, mode }: { tree: OrgTree; at: number; controls: Controls; mode: MiniMode }) {
+function Constellation({ tree, at, controls }: { tree: OrgTree; at: number; controls: Controls }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const departments = useMemo(() => [...(tree.root.children ?? [])].sort((a, b) => a.order - b.order), [tree.root.children]);
@@ -504,12 +351,7 @@ function Constellation({ tree, at, controls, mode }: { tree: OrgTree; at: number
 
       <p className="hq-foot">
         {totals.agents} agents · {departments.length} departments · updated {updated} · refreshes every 5s
-        {mode === "browser" ? (
-          <>
-            {" · "}
-            <a href="/">Holocene</a>
-          </>
-        ) : null}
+        {" · "}<a href="/">Holocene</a>
       </p>
 
       {selected ? <Office entry={selected} onClose={() => setSelectedId(null)} controls={controls} /> : null}

@@ -1,4 +1,4 @@
-/* Holocene Mini (was DeloHQ) — the living org chart (P3 constellation), at /hq in Telegram and /mini in a browser. Reuses the Holocene
+/* Holocene Mini — the living org chart (P3 constellation), at /mini in a browser. Reuses the Holocene
    palette (globals.css :root vars) so it reads as one system. Saturated color is
    spent only on state; depth is 1px borders + background lightness, never shadow. */
 

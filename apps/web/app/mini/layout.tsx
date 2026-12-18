@@ -1,4 +1,4 @@
-import "../hq/hq.css";
+import "./mini.css";
 import type { ReactNode } from "react";
 
 export const metadata = {
