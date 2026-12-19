@@ -45,7 +45,7 @@ publishes as failed(stage record, error_code silent_capture, retryable false) wi
 
 Earshot (bucket channel that plays on the phone, repo delorenj/earshot): the phone POSTs one beacon per phase
 to /upload/heard {channel, key, phase detected|started|finished|failed|missed, at, last_modified, device,
-app_version, error?, clock_skew_ms?, audio?, channels?, incall?, call?, playback?}. The proxy validates the shape, logs one JSON line (event
+app_version, error?, clock_skew_ms?, audio?, channels?, incall?, call?, playback?, location?}. The proxy validates the shape, logs one JSON line (event
 "heard", status 200 | 400) and publishes bloodbank.audio.earshot.<detected|started|ended|failed|skipped>
 (finished -> ended, missed -> skipped; data.phase keeps the device's own word), fail-open.
 `earshot trace` reads those log lines.
@@ -64,6 +64,15 @@ the active player's output category; a receipt's `playback` {route, media_level?
 media_level?}, last_zero?{route, media_level?}} is the immutable first start plus the latest observation and the
 last zero. media_level is an integer index or null when unreadable. Categories and levels only: no device name,
 address or id survives, an invalid sub-object is dropped alone, and old clients without them are unchanged.
+Where the phone is (EARS-124, same telemetry-only rule): a HEARTBEAT may carry `location` {lat, lon, acc?, at}, the
+phone's last fix (at most 120 s old at send time): lat/lon WGS84 degrees (JSON numbers, not bool, finite, within
++-90 / +-180, kept to 6 decimals), acc the horizontal accuracy in metres (0 < acc <= 100000; an acc outside that is
+dropped ALONE and the fix is kept, because a fix without its accuracy is still a fix), at the RFC 3339 time of the
+FIX itself (not of the send; it must be within one day of the beacon's own `at`). Only the default Earshot edition
+sends it, and only on heartbeats: a `location` on any other phase is dropped. A malformed location is DROPPED and the
+heartbeat is still accepted (200), never refused; an unknown field inside it is dropped. It is logged and persisted
+to the beacon JSONL for the host's active-seat resolver (earshot host/seat.py reads a sample's time from
+location.at) and is never part of a Bloodbank fact.
 phase "heartbeat" (about one a minute while the listener is alive) is liveness only: validated, logged and
 persisted, but it publishes NO Bloodbank fact. `earshot status` reads the persisted heartbeats so a dead
 listener is distinguishable from no drops.
@@ -102,6 +111,7 @@ import re
 
 import json
 import copy
+import math
 import os
 import queue
 import socket
@@ -1130,7 +1140,7 @@ EARSHOT_BUCKET = "earshot"
 EARSHOT_PHASES = {"detected": "detected", "started": "started", "finished": "ended", "failed": "failed", "missed": "skipped"}
 HEARTBEAT_PHASE = "heartbeat"   # liveness only: logged + persisted, never published as a fact
 EARSHOT_CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-EARSHOT_TELEMETRY_ONLY = ("audio", "channels", "incall", "call", "playback")   # logged and persisted, never part of a Bloodbank fact
+EARSHOT_TELEMETRY_ONLY = ("audio", "channels", "incall", "call", "playback", "location")   # logged and persisted, never part of a Bloodbank fact
 RFC3339_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")
 MAX_SKEW_MS = 86_400_000        # a phone more than a day off its clock has bigger problems
 # Compose bind-mounts this into the container; empty = stdout logging only (dev).
@@ -1276,6 +1286,48 @@ def _clean_call(v):
     return v if isinstance(v, str) and EARSHOT_CALL_RE.fullmatch(v) else None
 
 
+LOCATION_MAX_ACC_M = 100_000        # horizontal accuracy in metres; a fix worse than 100 km is not a fix
+LOCATION_MAX_AT_SKEW_S = 86_400     # the fix's own time may differ from the beacon's by at most a day
+LOCATION_DECIMALS = 6               # ~0.1 m; the phone already sends 5, this only caps a client that does not
+
+
+def _real(v):
+    """v as a finite float, or None for a bool, a non-number, NaN, an infinity or an int too big for a float."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _clean_location(v, beacon_at):
+    """The phone's last fix as a clean {lat, lon, acc?, at} (EARS-124), or None when absent or malformed (lenient,
+    like _clean_audio: the caller drops it and still accepts the beacon).
+
+    lat and lon are required real numbers within +-90 / +-180 (bool, NaN and infinity are not numbers here) and are
+    capped to LOCATION_DECIMALS. `at` is the time of the FIX itself: required, RFC 3339, and within
+    LOCATION_MAX_AT_SKEW_S of `beacon_at` (the beacon's own, already validated, `at`). acc is optional and is
+    dropped ALONE when it is not a finite number in (0, LOCATION_MAX_ACC_M]: the fix is still worth keeping, and the
+    seat resolver treats a missing accuracy as the 50 m floor. Unknown fields are dropped."""
+    if not isinstance(v, dict):
+        return None
+    lat, lon = _real(v.get("lat")), _real(v.get("lon"))
+    if lat is None or lon is None or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return None
+    fix_at = v.get("at")
+    fix_epoch, beacon_epoch = (_epoch(fix_at) if _rfc3339(fix_at) else None), _epoch(beacon_at)
+    if fix_epoch is None or beacon_epoch is None or abs(fix_epoch - beacon_epoch) > LOCATION_MAX_AT_SKEW_S:
+        return None
+    clean = {"lat": round(lat, LOCATION_DECIMALS), "lon": round(lon, LOCATION_DECIMALS)}
+    acc = _real(v.get("acc"))
+    if acc is not None and 0 < acc <= LOCATION_MAX_ACC_M:
+        clean["acc"] = acc
+    clean["at"] = fix_at
+    return clean
+
+
 def validate_heard(beacon):
     """(clean beacon, None) for a well-formed earshot beacon, else (None, reason).
 
@@ -1284,7 +1336,9 @@ def validate_heard(beacon):
     (validated when present). Optional on every beacon: error, clock_skew_ms (phone clock minus
     server clock, ms), audio (the phone's audio setup), channels (the channels it follows), and for an alarm
     item that met a phone call incall (speaker | route_only | failed) and call (the kind of call), and on a
-    receipt playback (route category and media level at start); those five are dropped, not refused, when malformed. Anything else is dropped.
+    receipt playback (route category and media level at start), and on a heartbeat location {lat, lon, acc?, at}
+    (the phone's last fix, EARS-124; heartbeats only); those six are dropped, not refused, when malformed.
+    Anything else is dropped.
     """
     if not isinstance(beacon, dict):
         return None, "body is not a JSON object"
@@ -1344,6 +1398,9 @@ def validate_heard(beacon):
     playback = None if heartbeat else _clean_playback(beacon.get("playback"))   # a receipt's, never a heartbeat's
     if playback is not None:
         clean["playback"] = playback
+    location = _clean_location(beacon.get("location"), beacon["at"]) if heartbeat else None   # a heartbeat's, never a playback beacon's
+    if location is not None:
+        clean["location"] = location
     return clean, None
 
 
@@ -1360,8 +1417,9 @@ def build_heard_envelope(beacon: dict, user_agent: str) -> dict:
         "schemaref": f"{ce_type}.v1", "dataschema": f"apicurio://holyfields/{ce_type}/versions/1", "kind": "event",
         "actor": {"type": "service", "agent_id": f"bloodbank.service.{SERVICE}", "cli": None, "provider": None, "model": None},
         "ordering_key": f"earshot:{event_id}",
-        # audio, channels, incall, call and playback are device telemetry for `earshot status|trace`; the fact's data stays what
-        # its schema says.
+        # audio, channels, incall, call, playback and location are device telemetry for `earshot status|trace` and the
+        # seat resolver; the fact's data stays what its schema says. Everything in EARSHOT_TELEMETRY_ONLY is stripped
+        # here, so a location (a heartbeat's field, and heartbeats are never published) can never reach a fact.
         "data": {**{k: v for k, v in beacon.items() if k not in EARSHOT_TELEMETRY_ONLY},
                  "event_id": event_id, "occurred_at": now_iso(), "client_user_agent": user_agent[:200]},
     }
@@ -1968,9 +2026,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _heard(self):
         """Earshot device beacon: POST /upload/heard {channel,key?,phase,at,last_modified?,device,
-        app_version,error?,clock_skew_ms?,audio?,channels?,incall?,call?,playback?}. Every accepted beacon is logged AND persisted to the
+        app_version,error?,clock_skew_ms?,audio?,channels?,incall?,call?,playback?,location?}. Every accepted beacon is logged AND persisted to the
         mounted JSONL (history survives container recreation). Heartbeats stop there: one a minute
-        per device must not flood the bus, so no Bloodbank fact for them."""
+        per device must not flood the bus, so no Bloodbank fact for them. A heartbeat's `location` (EARS-124) is
+        telemetry like the other optional blocks: kept when well formed, dropped when not, never refusing the beacon."""
         ua = self.headers.get("User-Agent", "")
         try:
             n = int(self.headers.get("Content-Length", 0))

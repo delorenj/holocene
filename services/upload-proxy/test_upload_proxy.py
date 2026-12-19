@@ -552,6 +552,161 @@ class EarshotAudioTelemetry(unittest.TestCase):
         self.assertEqual(env["data"]["key"], EKEY)
 
 
+# EARS-124: the phone's heartbeat carries the last fix. HEARTBEAT["at"] is 12:00:09.000Z; the fix is 17 s older.
+LOC = {"lat": 40.12345, "lon": -75.12345, "acc": 35.0, "at": "2026-10-19T11:59:52.345Z"}
+
+
+class EarshotLocation(unittest.TestCase):
+    """A heartbeat's optional `location` {lat, lon, acc?, at}: kept when well formed, dropped when not (the heartbeat is
+    still accepted, never refused), dropped on every non-heartbeat phase, and never part of a Bloodbank fact."""
+
+    def hb(self, location, **more):
+        return up.validate_heard({**HEARTBEAT, "location": location, **more})
+
+    def test_a_well_formed_location_is_kept_exactly(self):
+        clean, why = self.hb(LOC)
+        self.assertIsNone(why)
+        self.assertEqual(clean["location"], LOC)
+        self.assertEqual(list(clean["location"]), ["lat", "lon", "acc", "at"])
+        self.assertEqual(clean["phase"], "heartbeat")
+
+    def test_acc_is_optional(self):
+        clean, why = self.hb({k: v for k, v in LOC.items() if k != "acc"})
+        self.assertIsNone(why)
+        self.assertEqual(clean["location"], {"lat": 40.12345, "lon": -75.12345, "at": LOC["at"]})
+
+    def test_a_heartbeat_without_location_is_unchanged(self):
+        clean, why = up.validate_heard(HEARTBEAT)
+        self.assertIsNone(why)
+        self.assertNotIn("location", clean)
+
+    def test_the_edges_of_the_globe_and_whole_numbers_are_valid(self):
+        for lat, lon in ((90, 180), (-90, -180), (0, 0), (90.0, -180.0), (-0.0, 0.0), (45, -122)):
+            clean, why = self.hb({**LOC, "lat": lat, "lon": lon})
+            self.assertIsNone(why)
+            self.assertEqual((clean["location"]["lat"], clean["location"]["lon"]), (lat, lon))
+            self.assertIsInstance(clean["location"]["lat"], float)
+            self.assertIsInstance(clean["location"]["lon"], float)
+
+    def test_lat_and_lon_are_capped_to_six_decimals(self):
+        clean, _ = self.hb({**LOC, "lat": 40.123456789, "lon": -75.1234564})
+        self.assertEqual(clean["location"]["lat"], 40.123457)
+        self.assertEqual(clean["location"]["lon"], -75.123456)
+
+    def test_unknown_fields_inside_the_location_are_dropped(self):
+        clean, _ = self.hb({**LOC, "alt": 120.5, "provider": "gps", "speed": 31.2})
+        self.assertEqual(clean["location"], LOC)
+
+    def test_a_malformed_location_is_dropped_and_the_heartbeat_still_accepted(self):
+        bad = {
+            "non-dict": ["here", 5, 40.1, True, [], [LOC], {}],
+            "missing lat/lon": [{k: v for k, v in LOC.items() if k != "lat"}, {k: v for k, v in LOC.items() if k != "lon"}],
+            "null lat/lon": [{**LOC, "lat": None}, {**LOC, "lon": None}],
+            "string lat/lon": [{**LOC, "lat": "40.1"}, {**LOC, "lon": "-75.1"}],
+            "bool lat/lon": [{**LOC, "lat": True}, {**LOC, "lat": False}, {**LOC, "lon": True}, {**LOC, "lon": False}],
+            "NaN": [{**LOC, "lat": float("nan")}, {**LOC, "lon": float("nan")}],
+            "infinity": [{**LOC, "lat": float("inf")}, {**LOC, "lon": float("-inf")}, {**LOC, "lat": 10 ** 400}],
+            "out of range": [{**LOC, "lat": 90.0001}, {**LOC, "lat": -91}, {**LOC, "lon": 180.0001}, {**LOC, "lon": -181}],
+            "list lat": [{**LOC, "lat": [40.1]}, {**LOC, "lon": {"v": 1}}],
+            "missing or null at": [{k: v for k, v in LOC.items() if k != "at"}, {**LOC, "at": None}],
+            "at not RFC 3339": [{**LOC, "at": bad_at} for bad_at in (
+                "yesterday", "2026-10-19 11:59:52", "2026-10-19T11:59:52", "2026-10-19", 1760875192, 1760875192.5, True, "",
+                "2026-13-19T11:59:52Z", "2026-10-19T25:59:52Z")],
+        }
+        for why_bad, locations in bad.items():
+            for location in locations:
+                clean, why = self.hb(location)
+                self.assertIsNone(why, (why_bad, location))
+                self.assertNotIn("location", clean, (why_bad, location))
+                self.assertEqual(clean["phase"], "heartbeat", (why_bad, location))
+                self.assertEqual(clean["device"], "S26", (why_bad, location))
+
+    def test_at_must_be_within_a_day_of_the_beacons_own_at(self):
+        # HEARTBEAT at is 2026-10-19T12:00:09.000Z
+        for ok in ("2026-10-18T12:00:09.000Z", "2026-10-20T12:00:09Z", "2026-10-19T12:00:09.000Z", "2026-10-19T14:00:09+02:00"):
+            clean, why = self.hb({**LOC, "at": ok})
+            self.assertIsNone(why)
+            self.assertEqual(clean["location"]["at"], ok, ok)
+        for far in ("2026-10-18T12:00:08.999Z", "2026-10-20T12:00:10Z", "2026-10-10T12:00:09Z", "2025-10-19T12:00:09Z"):
+            clean, why = self.hb({**LOC, "at": far})
+            self.assertIsNone(why)
+            self.assertNotIn("location", clean, far)
+        # the offset counts: 14:00:09+02:00 is 12:00:09Z, 14:00:09-02:00 is 16:00:09Z (both inside the day), but the
+        # same instants a day and a second off are not
+        clean, _ = self.hb({**LOC, "at": "2026-10-19T14:00:09-02:00"})
+        self.assertIn("location", clean)
+        clean, _ = self.hb({**LOC, "at": "2026-10-20T14:00:11+02:00"})
+        self.assertNotIn("location", clean)
+
+    def test_a_bad_acc_is_dropped_alone_and_the_fix_is_kept(self):
+        for bad in (0, 0.0, -1, -0.5, 100_000.0001, 1e9, True, False, "35", None, [35], {"m": 35}, float("nan"), float("inf"),
+                    float("-inf"), 10 ** 400):
+            clean, why = self.hb({**LOC, "acc": bad})
+            self.assertIsNone(why, bad)
+            self.assertEqual(clean["location"], {k: v for k, v in LOC.items() if k != "acc"}, bad)
+
+    def test_acc_bounds(self):
+        for good in (0.01, 1, 35.0, 99999.9, 100_000, 100_000.0):
+            clean, _ = self.hb({**LOC, "acc": good})
+            self.assertEqual(clean["location"]["acc"], good, good)
+            self.assertIsInstance(clean["location"]["acc"], float)
+
+    def test_a_location_on_a_playback_phase_is_dropped_and_the_beacon_still_accepted(self):
+        for phase in up.EARSHOT_PHASES:
+            fix = {**LOC, "at": "2026-10-19T12:00:00Z"}
+            clean, why = up.validate_heard({**BEACON, "phase": phase, "location": fix})
+            self.assertIsNone(why, phase)
+            self.assertNotIn("location", clean, phase)
+            self.assertEqual(clean["phase"], phase)
+            self.assertEqual(clean["key"], EKEY)
+
+    def test_a_location_on_an_unknown_phase_does_not_rescue_it(self):
+        clean, why = up.validate_heard({**BEACON, "phase": "tracking", "location": LOC})
+        self.assertIsNone(clean)
+        self.assertEqual(why, "bad phase")
+
+    def test_a_malformed_location_never_costs_the_rest_of_the_heartbeat(self):
+        clean, why = self.hb({**LOC, "lat": True}, audio=AUDIO, channels=["phone", "alarm"], call="in_call", clock_skew_ms=-42)
+        self.assertIsNone(why)
+        self.assertNotIn("location", clean)
+        self.assertEqual(clean["audio"], AUDIO)
+        self.assertEqual(clean["channels"], ["phone", "alarm"])
+        self.assertEqual(clean["call"], "in_call")
+        self.assertEqual(clean["clock_skew_ms"], -42)
+
+    def test_a_valid_location_rides_with_the_other_heartbeat_telemetry(self):
+        clean, why = self.hb(LOC, audio=AUDIO, channels=["phone"], call="in_call", clock_skew_ms=7)
+        self.assertIsNone(why)
+        self.assertEqual(clean["location"], LOC)
+        self.assertEqual(clean["audio"], AUDIO)
+        self.assertEqual(clean["clock_skew_ms"], 7)
+
+    def test_the_cleaner_alone(self):
+        self.assertEqual(up._clean_location(LOC, HEARTBEAT["at"]), LOC)
+        self.assertIsNone(up._clean_location(LOC, "not a time"))
+        self.assertIsNone(up._clean_location(LOC, None))
+        self.assertIsNone(up._clean_location(None, HEARTBEAT["at"]))
+
+    def test_location_is_telemetry_only(self):
+        self.assertIn("location", up.EARSHOT_TELEMETRY_ONLY)
+
+    def test_a_location_never_reaches_a_bloodbank_fact(self):
+        # heartbeats are never published, so the invariant is held by the telemetry strip itself: even a beacon that
+        # carries a (clean) location on a publishable phase builds a fact without it
+        for phase in up.EARSHOT_PHASES:
+            beacon = {**BEACON, "phase": phase, "error": "x" if phase == "failed" else None, "location": LOC}
+            env = up.build_heard_envelope(beacon, "ua")
+            self.assertNotIn("location", env["data"], phase)
+            self.assertNotIn('"lat"', json.dumps(env), phase)
+            self.assertNotIn('"lon"', json.dumps(env), phase)
+            self.assertNotIn("40.12345", json.dumps(env), phase)
+            self.assertEqual(env["data"]["phase"], phase)
+        # and a heartbeat has no fact at all
+        clean, _ = self.hb(LOC)
+        with self.assertRaises(KeyError):
+            up.build_heard_envelope(clean, "ua")
+
+
 class EarshotInCallTelemetry(unittest.TestCase):
     """An alarm item that met a phone call reports the path it took (`incall`) and the kind of call (`call`) on its
     existing phases. Both are optional telemetry: kept when well formed, dropped when not, and never able to cost a
@@ -904,6 +1059,51 @@ class HttpEarshotLifecycle(unittest.TestCase):
         self.assertIn(b" 400 ", self.post(json.dumps({**BEACON, "phase": "dancing"}).encode()))
         self.assertIn(b" 400 ", self.post(json.dumps({**HEARTBEAT, "channel": "Phone"}).encode()))
         self.assertEqual(self.jsonl.read_text().splitlines(), before)
+
+    def rows(self, device):
+        return [r for r in (json.loads(x) for x in self.jsonl.read_text().splitlines()) if r.get("device") == device]
+
+    def test_a_heartbeat_location_is_200_persisted_and_never_published(self):
+        n0 = len(self.published)
+        self.assertIn(b" 200 ", self.post(json.dumps({**HEARTBEAT, "device": "LOC-ok", "location": LOC}).encode()))
+        self.assertEqual(len(self.published), n0)                       # a heartbeat still publishes nothing
+        (row,) = self.rows("LOC-ok")
+        self.assertEqual(row["location"], LOC)
+        self.assertEqual(row["phase"], "heartbeat")
+        self.assertEqual(row["event"], "heard")
+
+    def test_a_malformed_location_is_200_and_persisted_without_it(self):
+        n0 = len(self.published)
+        for i, bad in enumerate(({**LOC, "lat": True}, {**LOC, "lon": 181}, {**LOC, "at": "2026-10-10T12:00:09Z"}, "40,-75", [LOC])):
+            self.assertIn(b" 200 ", self.post(json.dumps({**HEARTBEAT, "device": f"LOC-bad{i}", "location": bad}).encode()))
+            (row,) = self.rows(f"LOC-bad{i}")
+            self.assertNotIn("location", row, bad)
+            self.assertEqual(row["phase"], "heartbeat")
+        self.assertIn(b" 200 ", self.post(b'{"channel":"phone","phase":"heartbeat","at":"2026-10-19T12:00:09.000Z",'
+                                          b'"device":"LOC-nan","app_version":"0.1.0","location":{"lat":NaN,"lon":Infinity,'
+                                          b'"at":"2026-10-19T11:59:52Z"}}'))
+        (row,) = self.rows("LOC-nan")
+        self.assertNotIn("location", row)
+        self.assertEqual(len(self.published), n0)
+
+    def test_a_good_acc_less_fix_and_a_bad_acc_fix_both_persist(self):
+        self.assertIn(b" 200 ", self.post(json.dumps(
+            {**HEARTBEAT, "device": "LOC-noacc", "location": {k: v for k, v in LOC.items() if k != "acc"}}).encode()))
+        self.assertIn(b" 200 ", self.post(json.dumps({**HEARTBEAT, "device": "LOC-badacc", "location": {**LOC, "acc": -3}}).encode()))
+        self.assertNotIn("acc", self.rows("LOC-noacc")[0]["location"])
+        self.assertEqual(self.rows("LOC-badacc")[0]["location"], {k: v for k, v in LOC.items() if k != "acc"})
+
+    def test_a_location_on_a_playback_beacon_is_dropped_and_never_published(self):
+        n0 = len(self.published)
+        body = {**BEACON, "device": "LOC-playback", "location": {**LOC, "at": "2026-10-19T12:00:00Z"}}
+        self.assertIn(b" 200 ", self.post(json.dumps(body).encode()))
+        self.assertEqual(len(self.published), n0 + 1)                   # the playback fact still goes out
+        (row,) = self.rows("LOC-playback")
+        self.assertNotIn("location", row)
+        env, _key = self.published[-1]
+        self.assertNotIn("location", env["data"])
+        self.assertNotIn("40.12345", json.dumps(env))
+
 
 
 class EarshotBeacon(unittest.TestCase):
