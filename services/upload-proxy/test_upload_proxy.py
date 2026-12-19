@@ -1106,6 +1106,315 @@ class HttpEarshotLifecycle(unittest.TestCase):
 
 
 
+class FakeRequest:
+    """The two things client_ip() reads off a request handler: its headers and the socket peer."""
+
+    def __init__(self, peer="172.19.0.18", **headers):
+        from email.message import Message
+        self.headers = Message()
+        for name, value in headers.items():
+            self.headers[name.replace("_", "-")] = value
+        self.client_address = (peer, 40000)
+
+
+class ClientIp(unittest.TestCase):
+    """EARS-125: who really sent a beacon. Behind Cloudflare -> cloudflared -> traefik the socket peer is always traefik."""
+
+    def ip(self, peer="172.19.0.18", **headers):
+        return up.client_ip(FakeRequest(peer, **headers))
+
+    def test_cloudflare_header_wins_over_every_other_source(self):
+        # in production traefik's X-Forwarded-For is the cloudflared hop, a docker bridge address
+        self.assertEqual(self.ip(CF_Connecting_IP="203.0.113.9", X_Forwarded_For="172.19.0.22", X_Real_Ip="192.0.2.5"),
+                         ("203.0.113.9", "cf"))
+        self.assertEqual(self.ip(CF_Connecting_IP=" 203.0.113.9 "), ("203.0.113.9", "cf"))
+
+    def test_cloudflare_header_is_believed_only_for_a_request_that_came_through_cloudflared(self):
+        home_wan = "73.198.63.207"
+        # through cloudflared: X-Forwarded-For is a docker bridge address (any /16 of the 172.16.0.0/12 pool)
+        for xff in ("172.19.0.22", "172.19.0.22, 10.0.0.1", "172.17.0.1", "172.31.255.254", "::ffff:172.19.0.22"):
+            self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For=xff), (home_wan, "cf"), xff)
+        # never passed traefik at all (the container's own loopback port, a dev run): no X-Forwarded-For
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan), (home_wan, "cf"))
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For="  "), (home_wan, "cf"))
+
+    def test_a_device_that_reaches_traefik_directly_cannot_forge_a_cloudflare_address(self):
+        home_wan = "73.198.63.207"
+        # EARS-125 review: traefik listens on the LAN, the tailnet and loopback too, and overwrites X-Forwarded-For with the
+        # true peer, so the forged header is skipped and the real address is reported as xff
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For="192.168.1.50"), ("192.168.1.50", "xff"))
+        for peer_ip in ("100.101.102.103", "fd7a:115c:a1e0::5", "127.0.0.1", "::1", "169.254.1.1", "10.0.0.7",
+                        "192.168.1.12", "198.51.100.7", "2600:1700:abcd::1", "::ffff:192.168.1.50", "172.15.0.1", "172.32.0.1"):
+            got = self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For=peer_ip)
+            self.assertEqual(got[1], "xff", peer_ip)
+            self.assertNotEqual(got[0], home_wan, peer_ip)
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For="192.168.1.50, 172.19.0.22"), ("192.168.1.50", "xff"))
+        # a forged header plus an X-Forwarded-For that is not an address is not believed either
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For="evil"), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(CF_Connecting_IP=home_wan, X_Forwarded_For="evil", X_Real_Ip="192.0.2.5"), ("192.0.2.5", "real-ip"))
+
+    def test_the_cloudflared_networks_can_be_overridden(self):
+        real = up.CF_HOP_NETS
+        try:
+            up.CF_HOP_NETS = up._hop_nets("192.168.64.0/20, not-a-net, ,10.5.0.0/16")
+            self.assertEqual(len(up.CF_HOP_NETS), 2)
+            self.assertEqual(self.ip(CF_Connecting_IP="203.0.113.9", X_Forwarded_For="192.168.64.3"), ("203.0.113.9", "cf"))
+            self.assertEqual(self.ip(CF_Connecting_IP="203.0.113.9", X_Forwarded_For="172.19.0.22"), ("172.19.0.22", "xff"))
+        finally:
+            up.CF_HOP_NETS = real
+        self.assertEqual(up._hop_nets("garbage"), ())
+        self.assertEqual(self.ip(CF_Connecting_IP="203.0.113.9", X_Forwarded_For="172.19.0.22"), ("203.0.113.9", "cf"))
+
+    def test_header_names_are_case_insensitive(self):
+        class Raw:
+            headers = {}
+            client_address = ("172.19.0.18", 1)
+        from email.message import Message
+        r = Raw()
+        r.headers = Message()
+        r.headers["cf-connecting-ip"] = "203.0.113.9"
+        self.assertEqual(up.client_ip(r), ("203.0.113.9", "cf"))
+
+    def test_first_forwarded_for_hop_is_used_when_there_is_no_cloudflare_header(self):
+        self.assertEqual(self.ip(X_Forwarded_For="198.51.100.7"), ("198.51.100.7", "xff"))
+        self.assertEqual(self.ip(X_Forwarded_For="198.51.100.7, 10.0.0.1, 172.19.0.18"), ("198.51.100.7", "xff"))
+        self.assertEqual(self.ip(X_Forwarded_For="198.51.100.7,10.0.0.1"), ("198.51.100.7", "xff"))
+        self.assertEqual(self.ip(X_Forwarded_For="198.51.100.7", X_Real_Ip="192.0.2.5"), ("198.51.100.7", "xff"))
+
+    def test_real_ip_is_the_third_choice_and_the_peer_the_last(self):
+        self.assertEqual(self.ip(X_Real_Ip="192.0.2.5"), ("192.0.2.5", "real-ip"))
+        self.assertEqual(self.ip(), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(peer="127.0.0.1"), ("127.0.0.1", "peer"))
+
+    def test_a_value_that_is_not_an_ip_is_rejected_and_falls_through(self):
+        bad = ("1.2.3.4, evil", "<script>alert(1)</script>", "", "   ", "unknown", "evil", "x" * 500, "1" * 100,
+               "203.0.113.9" + " " * 100, "999.1.1.1", "1.2.3", "1.2.3.4:443", "[2001:db8::1]:443", "1.2.3.4/32",
+               "fe80::1%eth0", "203.0.113.9\x00", "0x7f.0.0.1", "16909060", "1.2.3.4;rm -rf", "1.2.3.4 evil", "-1.2.3.4")
+        for value in bad:
+            # in CF-Connecting-IP: the next source answers
+            self.assertEqual(self.ip(CF_Connecting_IP=value, X_Forwarded_For="198.51.100.7"), ("198.51.100.7", "xff"), repr(value))
+            # in every header at once: the peer answers, and the garbage appears nowhere. (A list is legal in X-Forwarded-For,
+            # whose first entry is read, so "1.2.3.4, evil" there is the hop 1.2.3.4: see the first-entry test below.)
+            got = self.ip(CF_Connecting_IP=value, X_Forwarded_For=value, X_Real_Ip=value)
+            self.assertEqual(got, ("1.2.3.4", "xff") if value == "1.2.3.4, evil" else ("172.19.0.18", "peer"), repr(value))
+            got = self.ip(CF_Connecting_IP=value, X_Real_Ip=value)
+            self.assertEqual(got, ("172.19.0.18", "peer"), repr(value))
+
+    def test_forwarded_for_trusts_only_its_first_entry(self):
+        # a garbage first hop is not skipped over: the second entry is whatever a proxy appended, not the client
+        self.assertEqual(self.ip(X_Forwarded_For="evil, 198.51.100.7"), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(X_Forwarded_For=", 198.51.100.7", X_Real_Ip="192.0.2.5"), ("192.0.2.5", "real-ip"))
+        self.assertEqual(self.ip(X_Forwarded_For="<script>, 198.51.100.7"), ("172.19.0.18", "peer"))
+        # a bad value in one header does not poison a good one in the next
+        self.assertEqual(self.ip(CF_Connecting_IP="evil", X_Forwarded_For="evil", X_Real_Ip="192.0.2.5"), ("192.0.2.5", "real-ip"))
+
+    def test_ipv4_mapped_ipv6_is_normalised_to_ipv4(self):
+        self.assertEqual(self.ip(CF_Connecting_IP="::ffff:203.0.113.9"), ("203.0.113.9", "cf"))
+        self.assertEqual(self.ip(CF_Connecting_IP="::FFFF:203.0.113.9"), ("203.0.113.9", "cf"))
+        self.assertEqual(self.ip(X_Forwarded_For="::ffff:198.51.100.7, 10.0.0.1"), ("198.51.100.7", "xff"))
+        self.assertEqual(self.ip(X_Real_Ip="::ffff:192.0.2.5"), ("192.0.2.5", "real-ip"))
+        self.assertEqual(self.ip(peer="::ffff:172.19.0.18"), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(CF_Connecting_IP="::ffff:cb00:7109"), ("203.0.113.9", "cf"))   # the hex spelling of the same address
+
+    def test_ipv6_is_kept_in_its_compressed_form(self):
+        self.assertEqual(self.ip(CF_Connecting_IP="2600:1700:ABCD::1"), ("2600:1700:abcd::1", "cf"))
+        self.assertEqual(self.ip(CF_Connecting_IP="2600:1700:0000:0000:0000:0000:0000:0001"), ("2600:1700::1", "cf"))
+        self.assertEqual(self.ip(X_Forwarded_For="2001:db8::7, 10.0.0.1"), ("2001:db8::7", "xff"))
+        self.assertEqual(self.ip(peer="fd00::5"), ("fd00::5", "peer"))
+        self.assertEqual(self.ip(CF_Connecting_IP="::1"), ("::1", "cf"))
+
+    def test_a_peer_that_is_not_an_ip_is_still_returned_capped(self):
+        self.assertEqual(self.ip(peer="private"), ("private", "peer"))
+        self.assertEqual(self.ip(peer="p" * 500), ("p" * up.CLIENT_IP_MAX_LEN, "peer"))
+
+    def test_a_handler_without_headers_falls_to_the_peer(self):
+        class Bare:
+            client_address = ("10.1.2.3", 9)
+        self.assertEqual(up.client_ip(Bare()), ("10.1.2.3", "peer"))
+
+    def test_the_result_is_never_longer_than_the_cap_or_free_text(self):
+        for value in ("x" * 5000, "1.2.3.4" + "," * 5000, "2001:db8::" + "1" * 5000):
+            # CF-Connecting-IP and X-Real-Ip are read whole, so an over-long one is dropped and the peer answers
+            self.assertEqual(self.ip(CF_Connecting_IP=value, X_Real_Ip=value), ("172.19.0.18", "peer"), value[:20])
+        # X-Forwarded-For is read up to its first comma: an over-long first entry is dropped, a valid short one is kept
+        self.assertEqual(self.ip(X_Forwarded_For="x" * 5000), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(X_Forwarded_For="2001:db8::" + "1" * 5000), ("172.19.0.18", "peer"))
+        self.assertEqual(self.ip(X_Forwarded_For="1.2.3.4" + "," * 5000), ("1.2.3.4", "xff"))
+        # and a peer that is not an address is the one free-text value, capped
+        self.assertEqual(len(self.ip(peer="p" * 5000)[0]), up.CLIENT_IP_MAX_LEN)
+        # a long XFF list is fine: only its first entry is read
+        self.assertEqual(self.ip(X_Forwarded_For="198.51.100.7" + ", 10.0.0.1" * 2000), ("198.51.100.7", "xff"))
+
+    def test_client_ip_is_telemetry_only(self):
+        self.assertIn("client_ip", up.EARSHOT_TELEMETRY_ONLY)
+        self.assertIn("client_ip_src", up.EARSHOT_TELEMETRY_ONLY)
+
+    def test_validate_heard_drops_a_phone_sent_client_ip(self):
+        # the real guarantee: a beacon body can never carry client_ip into a record, so nothing downstream can mistake the
+        # phone's claim for the address the request came from
+        for forged in ({"client_ip": "6.6.6.6"}, {"client_ip_src": "cf"}, {"client_ip": "6.6.6.6", "client_ip_src": "cf"}):
+            clean, why = up.validate_heard({**BEACON, **forged})
+            self.assertIsNone(why)
+            self.assertNotIn("client_ip", clean)
+            self.assertNotIn("client_ip_src", clean)
+            clean, why = up.validate_heard({**HEARTBEAT, **forged})
+            self.assertIsNone(why)
+            self.assertNotIn("client_ip", clean)
+            self.assertNotIn("client_ip_src", clean)
+
+    def test_no_bloodbank_fact_carries_the_client_ip(self):
+        for phase in up.EARSHOT_PHASES:
+            beacon = {**BEACON, "phase": phase, "error": "x" if phase == "failed" else None,
+                      "client_ip": "203.0.113.9", "client_ip_src": "cf"}   # even a beacon that carries it builds a fact without it
+            env = up.build_heard_envelope(beacon, "HoloceneAuto/0.2.7")
+            blob = json.dumps(env)
+            self.assertNotIn("client_ip", blob, phase)
+            self.assertNotIn("203.0.113.9", blob, phase)
+            self.assertEqual(env["data"]["phase"], phase)
+        # the other envelope builders pick named fields and never see the request
+        for env in (up.build_uploaded_envelope(KEY, 1234, "audio/ogg", "HoloceneAuto/0.2.7", 12.5),
+                    up.build_playback_envelope({"reply_key": f"replies/2026/10/21/101500Z-holocene-pm-{PUSH_MEMO}.ogg", "phase": "started"}, "ua")):
+            self.assertNotIn("client_ip", json.dumps(env))
+
+
+class HttpClientIp(unittest.TestCase):
+    """What /upload/heard persists and logs about the sender, over the wire on a loopback port (the peer is 127.0.0.1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        cls._t = tempfile.TemporaryDirectory()
+        cls.jsonl = Path(cls._t.name) / "beacons.jsonl"
+        cls._real = (up.EARSHOT_JSONL, up.EMIT_FACTS, up.publish_async)
+        up.EARSHOT_JSONL = str(cls.jsonl)
+        up.EMIT_FACTS = False
+        cls.published = []
+        up.publish_async = lambda env, key: cls.published.append((env, key))
+        cls.srv = up.ThreadedServer(("127.0.0.1", 0), up.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        up.EARSHOT_JSONL, up.EMIT_FACTS, up.publish_async = cls._real
+        cls._t.cleanup()
+
+    def post(self, body: dict, **headers):
+        import socket
+        raw = json.dumps(body).encode()
+        extra = "".join(f"{k.replace('_', '-')}: {v}\r\n" for k, v in headers.items())
+        head = (f"POST /upload/heard HTTP/1.1\r\nHost: x\r\nContent-Length: {len(raw)}\r\n"
+                f"Content-Type: application/json\r\n{extra}Connection: close\r\n\r\n").encode()
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        s.sendall(head + raw)
+        out = b""
+        while True:
+            d = s.recv(4096)
+            if not d:
+                break
+            out += d
+        s.close()
+        return out.split(b"\r\n")[0]
+
+    def row(self, device):
+        (row,) = [r for r in (json.loads(x) for x in self.jsonl.read_text().splitlines()) if r.get("device") == device]
+        return row
+
+    def test_a_heartbeat_line_carries_client_ip_and_still_carries_remote(self):
+        n0 = len(self.published)
+        self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-hb"}, CF_Connecting_IP="203.0.113.9", X_Forwarded_For="172.19.0.22"))
+        row = self.row("IP-hb")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("203.0.113.9", "cf"))
+        self.assertEqual(row["remote"], "127.0.0.1")               # unchanged: the raw socket peer
+        self.assertEqual((row["phase"], row["event"], row["status"]), ("heartbeat", "heard", 200))
+        self.assertEqual(len(self.published), n0)                   # still no fact for a heartbeat
+
+    def test_a_playback_phase_line_carries_it_too_and_its_fact_does_not(self):
+        n0 = len(self.published)
+        self.assertIn(b" 200 ", self.post({**BEACON, "device": "IP-play"}, CF_Connecting_IP="2600:1700:ABCD::1"))
+        row = self.row("IP-play")
+        self.assertEqual((row["client_ip"], row["client_ip_src"], row["remote"]), ("2600:1700:abcd::1", "cf", "127.0.0.1"))
+        self.assertEqual(row["phase"], "detected")
+        self.assertEqual(len(self.published), n0 + 1)
+        env, _key = self.published[-1]
+        self.assertNotIn("client_ip", json.dumps(env))
+        self.assertNotIn("2600:1700", json.dumps(env))
+
+    def test_each_source_is_recorded_as_such_and_the_peer_is_the_fallback(self):
+        cases = (("IP-xff", {"X_Forwarded_For": "198.51.100.7, 172.19.0.22"}, ("198.51.100.7", "xff")),
+                 ("IP-real", {"X_Real_Ip": "192.0.2.5"}, ("192.0.2.5", "real-ip")),
+                 ("IP-mapped", {"CF_Connecting_IP": "::ffff:203.0.113.9"}, ("203.0.113.9", "cf")),
+                 ("IP-peer", {}, ("127.0.0.1", "peer")),
+                 ("IP-spoof", {"CF_Connecting_IP": "1.2.3.4, evil", "X_Forwarded_For": "<script>"}, ("127.0.0.1", "peer")))
+        for device, headers, want in cases:
+            self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": device}, **headers))
+            row = self.row(device)
+            self.assertEqual((row["client_ip"], row["client_ip_src"]), want, device)
+            self.assertEqual(row["remote"], "127.0.0.1", device)
+
+    def test_a_beacon_cannot_forge_its_own_client_ip(self):
+        self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-forge", "client_ip": "6.6.6.6", "client_ip_src": "cf"},
+                                         CF_Connecting_IP="203.0.113.9"))
+        row = self.row("IP-forge")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("203.0.113.9", "cf"))
+        self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-forge2", "client_ip": "6.6.6.6", "client_ip_src": "cf"}))
+        row = self.row("IP-forge2")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("127.0.0.1", "peer"))
+
+    def test_a_beacon_field_cannot_overwrite_client_ip_even_if_validation_let_it_through(self):
+        # validate_heard drops these keys today (see test_validate_heard_drops_a_phone_sent_client_ip); the handler still puts
+        # client_ip after **beacon, and this is the test that fails if someone moves it back
+        from unittest import mock
+        real_validate = up.validate_heard
+
+        def leaky(raw):
+            beacon, why = real_validate(raw)
+            if beacon is not None:
+                beacon = {**beacon, "client_ip": "6.6.6.6", "client_ip_src": "cf", "remote": "6.6.6.6"}
+            return beacon, why
+
+        with mock.patch.object(up, "validate_heard", leaky):
+            self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-leak"}, CF_Connecting_IP="203.0.113.9"))
+            self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-leak2"}))
+        row = self.row("IP-leak")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("203.0.113.9", "cf"))
+        row = self.row("IP-leak2")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("127.0.0.1", "peer"))
+
+    def test_a_forged_cloudflare_header_from_a_direct_client_is_recorded_as_xff(self):
+        # a LAN device on traefik's published 443: traefik sets X-Forwarded-For to its real address
+        self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-lan"}, CF_Connecting_IP="73.198.63.207",
+                                         X_Forwarded_For="192.168.1.50"))
+        row = self.row("IP-lan")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("192.168.1.50", "xff"))
+        # the real path: Cloudflare -> cloudflared (docker bridge) -> traefik
+        self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-cfd"}, CF_Connecting_IP="73.198.63.207",
+                                         X_Forwarded_For="172.19.0.22"))
+        row = self.row("IP-cfd")
+        self.assertEqual((row["client_ip"], row["client_ip_src"]), ("73.198.63.207", "cf"))
+
+    def test_the_400_log_line_names_the_sender_too(self):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertIn(b" 400 ", self.post({**HEARTBEAT, "device": "IP-bad", "phase": "dancing"}, CF_Connecting_IP="203.0.113.9"))
+        lines = [json.loads(x) for x in buf.getvalue().splitlines() if x.startswith("{")]
+        (line,) = [r for r in lines if r.get("event") == "heard" and r.get("status") == 400]
+        self.assertEqual((line["client_ip"], line["client_ip_src"], line["remote"]), ("203.0.113.9", "cf", "127.0.0.1"))
+        self.assertEqual(line["reason"], "bad phase")
+        self.assertFalse([r for r in (json.loads(x) for x in self.jsonl.read_text().splitlines()) if r.get("device") == "IP-bad"])
+
+    def test_the_stdout_line_matches_the_persisted_record(self):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertIn(b" 200 ", self.post({**HEARTBEAT, "device": "IP-out"}, CF_Connecting_IP="203.0.113.9"))
+        (line,) = [r for r in (json.loads(x) for x in buf.getvalue().splitlines() if x.startswith("{")) if r.get("device") == "IP-out"]
+        self.assertEqual(line, self.row("IP-out"))
+        self.assertEqual((line["client_ip"], line["client_ip_src"]), ("203.0.113.9", "cf"))
+
+
 class EarshotBeacon(unittest.TestCase):
     def test_valid_shape_is_accepted_and_cleaned(self):
         clean, why = up.validate_heard({**BEACON, "extra": "dropped", "error": "boom\nline"})

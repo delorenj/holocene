@@ -76,6 +76,16 @@ location.at) and is never part of a Bloodbank fact.
 phase "heartbeat" (about one a minute while the listener is alive) is liveness only: validated, logged and
 persisted, but it publishes NO Bloodbank fact. `earshot status` reads the persisted heartbeats so a dead
 listener is distinguishable from no drops.
+Where the beacon came from (EARS-125): every accepted beacon's log line and JSONL record also carries `client_ip` and
+`client_ip_src`. The phone reaches this proxy through Cloudflare, cloudflared and traefik, so `remote` (the socket peer)
+is always the traefik container; client_ip is the real sender, read by client_ip() from CF-Connecting-IP, else the first
+X-Forwarded-For entry, else X-Real-Ip, else the peer (src cf | xff | real-ip | peer), and only when the header value is a
+valid IP (IPv4-mapped IPv6 is normalised to IPv4). CF-Connecting-IP is believed only when traefik's X-Forwarded-For (the
+true socket peer) shows the request came through cloudflared, a docker bridge address (EARSHOT_CF_HOP_NETS, default
+172.16.0.0/12), or has no X-Forwarded-For at all: a LAN or tailnet device that reaches traefik directly cannot forge "cf".
+`remote` is unchanged. The host's seat resolver compares client_ip with
+the home's public address to tell the home Wi-Fi from the cell network. Telemetry only: it is in EARSHOT_TELEMETRY_ONLY
+and never part of a Bloodbank fact.
 Every accepted beacon is ALSO appended, one JSON object per line, to EARSHOT_BEACON_JSONL (the compose stack
 bind-mounts it at /var/lib/earshot/beacons.jsonl; host side ~/.local/share/earshot/beacons/). The docker log
 rotates and dies with the container; this file survives recreation. Rotated at 64 MB with one .old
@@ -125,6 +135,7 @@ import subprocess
 import tempfile
 import hashlib
 import http.client
+import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1140,7 +1151,8 @@ EARSHOT_BUCKET = "earshot"
 EARSHOT_PHASES = {"detected": "detected", "started": "started", "finished": "ended", "failed": "failed", "missed": "skipped"}
 HEARTBEAT_PHASE = "heartbeat"   # liveness only: logged + persisted, never published as a fact
 EARSHOT_CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-EARSHOT_TELEMETRY_ONLY = ("audio", "channels", "incall", "call", "playback", "location")   # logged and persisted, never part of a Bloodbank fact
+EARSHOT_TELEMETRY_ONLY = ("audio", "channels", "incall", "call", "playback", "location",
+                          "client_ip", "client_ip_src")   # logged and persisted, never part of a Bloodbank fact
 RFC3339_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")
 MAX_SKEW_MS = 86_400_000        # a phone more than a day off its clock has bigger problems
 # Compose bind-mounts this into the container; empty = stdout logging only (dev).
@@ -1841,6 +1853,94 @@ def nats_subscribe_forever(hub: PushHub = PUSH) -> None:
 
 # ---------------------------------------------------------------- http
 
+CLIENT_IP_MAX_LEN = 64   # longest textual IPv6 (a full IPv4-mapped form) is 45 chars; anything past 64 is not an address
+
+
+def _clean_ip(value):
+    """A header or peer value as a normalised IP string, else None. Strict: it must parse as exactly one IPv4 or IPv6
+    address (no list, no port, no scope id, no text around it) and fit CLIENT_IP_MAX_LEN. IPv4-mapped IPv6
+    (::ffff:a.b.c.d) comes back as plain IPv4; IPv6 comes back in its compressed lowercase form."""
+    if not isinstance(value, str) or len(value) > CLIENT_IP_MAX_LEN:
+        return None
+    value = value.strip()
+    if not value or "%" in value:
+        return None
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+def _hop_nets(spec: str) -> tuple:
+    """The networks in a comma-separated list, skipping any entry that is not a network."""
+    nets = []
+    for part in spec.split(","):
+        try:
+            nets.append(ipaddress.ip_network(part.strip()))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+# Where cloudflared (the one hop that forwards Cloudflare's CF-Connecting-IP) can sit: a docker bridge network. Docker's
+# default pool is 172.16.0.0/12 (cloudflared is 172.19.0.22 on the `proxy` network); override for a stack on another pool.
+CF_HOP_NETS = _hop_nets(os.environ.get("EARSHOT_CF_HOP_NETS", "172.16.0.0/12"))
+
+
+def _from_cloudflared(xff_raw, xff_ip) -> bool:
+    """May the CF-Connecting-IP of this request be believed? Traefik has no trustedIPs, so it OVERWRITES X-Forwarded-For
+    with the true socket peer. Through Cloudflare that peer is cloudflared (a docker bridge address, CF_HOP_NETS). A client
+    that reaches traefik directly (a LAN or tailnet device on the published 443, with a CF-Connecting-IP it made up) shows
+    up in X-Forwarded-For as its own address, which is not a cloudflared hop. No X-Forwarded-For at all is a request that
+    never passed traefik (the container's own loopback port, a dev run): only the host can send that one."""
+    if not isinstance(xff_raw, str) or not xff_raw.strip():
+        return True
+    if xff_ip is None:
+        return False
+    addr = ipaddress.ip_address(xff_ip)
+    return any(addr in net for net in CF_HOP_NETS)
+
+
+def client_ip(handler) -> tuple[str, str]:
+    """(ip, source) for who really sent this request, where source is "cf" | "xff" | "real-ip" | "peer".
+
+    On the road the phone reaches us as phone -> Cloudflare edge -> cloudflared -> traefik -> here, so the socket peer is
+    the traefik container, never the phone. The trustworthy hop is Cloudflare's CF-Connecting-IP (the edge sets it, and
+    cloudflared and traefik pass it through untouched; traefik overwrites X-Forwarded-For with the cloudflared peer).
+    Order: CF-Connecting-IP, then the FIRST entry of X-Forwarded-For, then X-Real-Ip, then the socket peer. A header
+    counts only when its value parses as an IP address (see _clean_ip); anything else (a list in CF-Connecting-IP, markup,
+    an empty or over-long value) is ignored and the next source is tried, so a header can never put free text into a
+    record.
+    CF-Connecting-IP is believed only when the request really came through cloudflared (see _from_cloudflared). Traefik
+    also listens on the LAN, the tailnet and loopback, and the container's own port is published on loopback, so a device
+    that reaches them directly can send any CF-Connecting-IP it likes; there traefik's X-Forwarded-For carries its true
+    address, so the header is skipped and that address is reported as "xff".
+    This is telemetry for the seat resolver (is the phone on the home Wi-Fi?), never an access decision, and it
+    is never part of a Bloodbank fact. A request that bypasses Cloudflare (the host's own, via /etc/hosts) has no CF header
+    and falls to the peer.
+    """
+    headers = getattr(handler, "headers", None)
+
+    def header(name):
+        value = headers.get(name) if headers is not None else None
+        return value if isinstance(value, str) else None
+
+    xff_raw = header("X-Forwarded-For")
+    xff_ip = _clean_ip(xff_raw.split(",", 1)[0]) if xff_raw is not None else None
+    cf_ip = _clean_ip(header("CF-Connecting-IP"))
+    if cf_ip and _from_cloudflared(xff_raw, xff_ip):
+        return cf_ip, "cf"
+    real_ip = _clean_ip(header("X-Real-Ip"))
+    for ip, src in ((xff_ip, "xff"), (real_ip, "real-ip")):
+        if ip:
+            return ip, src
+    peer = (getattr(handler, "client_address", None) or ("",))[0]
+    return _clean_ip(peer) or str(peer)[:CLIENT_IP_MAX_LEN], "peer"
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def _reject(self, code: int, reason: str, key=None, **extra):
         log("upload", key=key, memo_id=memo_id_for(key) if key else None, status=code, reason=reason,
@@ -2029,7 +2129,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         app_version,error?,clock_skew_ms?,audio?,channels?,incall?,call?,playback?,location?}. Every accepted beacon is logged AND persisted to the
         mounted JSONL (history survives container recreation). Heartbeats stop there: one a minute
         per device must not flood the bus, so no Bloodbank fact for them. A heartbeat's `location` (EARS-124) is
-        telemetry like the other optional blocks: kept when well formed, dropped when not, never refusing the beacon."""
+        telemetry like the other optional blocks: kept when well formed, dropped when not, never refusing the beacon.
+        Every persisted record also carries `client_ip` + `client_ip_src` (cf | xff | real-ip | peer, see client_ip) next to
+        the unchanged socket-peer `remote`; the same two fields ride on the 400 log line."""
         ua = self.headers.get("User-Agent", "")
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -2037,11 +2139,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError):
             raw = None
         beacon, why = validate_heard(raw) if raw is not None else (None, "bad json")
+        ip, ip_src = client_ip(self)
         if beacon is None:
-            log("heard", status=400, reason=why, remote=self.client_address[0], ua=ua[:120])
+            log("heard", status=400, reason=why, remote=self.client_address[0], client_ip=ip, client_ip_src=ip_src, ua=ua[:120])
             return self.send_error(400, why)
+        # `remote` stays the raw socket peer (earshot trace|status read it); client_ip is the address that sent the beacon
+        # (see client_ip). validate_heard already drops a phone-sent client_ip; it still goes last, after **beacon, so a
+        # beacon field can never overwrite it even if validation ever lets one through (a test pins both)
         rec = {"ts": now_iso(), "svc": SERVICE, "event": "heard", "status": 200,
-               "remote": self.client_address[0], "ua": ua[:120], **beacon}
+               "remote": self.client_address[0], "ua": ua[:120], **beacon, "client_ip": ip, "client_ip_src": ip_src}
         if beacon.get("phase") == HEARTBEAT_PHASE:
             print(json.dumps(rec, separators=(",", ":"), default=str), flush=True)
             persist_heard(rec)
