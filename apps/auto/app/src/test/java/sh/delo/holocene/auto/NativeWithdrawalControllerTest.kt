@@ -3,6 +3,11 @@ package sh.delo.holocene.auto
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /**
  * HOLOC-119 native Auto: the REAL controller, journal, file store, transport and ReplyPlayer, the REAL producer
@@ -154,6 +159,46 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         assertEquals(LeaseState.HANDED, lease.state()); assertEquals(setOf(lease.token), w.tokens().keys)
         assertTrue(lease.confirmReleased()); assertTrue("idempotent", lease.confirmReleased())
         assertTrue(w.tokens().isEmpty())
+    }
+
+    @Test fun retryClaimKeepsTheMonitorFreeAndNeverClosesAnUnconfirmedHandle() {
+        val w = world(); val a = Fx.audio("a"); val g = w.producer.publish("replies", key, a)
+        w.boot()
+        var lease: AudioLease? = null
+        w.controller.reserve(Fx.generation(g, key, a), a, "replies") { lease = it }
+        val output = lease!!
+        assertTrue(output.handedOff())
+        val entered = CountDownLatch(1); val unblock = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        output.attach {
+            val number = attempts.incrementAndGet()
+            if (number == 1) {
+                entered.countDown()
+                check(unblock.await(5, TimeUnit.SECONDS))
+                false
+            } else true
+        }
+        output.retain()
+        val firstResult = AtomicReference<Boolean>()
+        val first = thread(isDaemon = true) { firstResult.set(output.retryRelease()) }
+        try {
+            assertTrue("release callback entered", entered.await(5, TimeUnit.SECONDS))
+            promptly("lease state while release hangs") { assertEquals(LeaseState.HANDED, output.state()) }
+            promptly("competing retry while release hangs") { assertFalse(output.retryRelease()) }
+            assertEquals(1, attempts.get())
+            assertEquals(setOf(g), w.tokens().values.toSet())
+        } finally { unblock.countDown(); first.join(5000) }
+        assertFalse("first retry finished", first.isAlive)
+        assertEquals(false, firstResult.get())
+        assertTrue(output.needsRetry())
+        assertEquals(LeaseState.HANDED, output.state())
+        assertTrue("second attempt confirms release", output.retryRelease())
+        assertEquals(2, attempts.get())
+        assertEquals(LeaseState.CLOSED, output.state())
+        assertTrue(w.tokens().isEmpty())
+        w.producer.withdraw("replies", key, g)
+        w.controller.maintain(); w.main.pump()
+        assertEquals("receipt follows confirmed release", 1, w.bridge.posts.size)
     }
 
     @Test fun chunkedReplyRunsEveryChunkOnItsOwnLease() {

@@ -148,26 +148,31 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
      * eligibility read cannot be invalidated while the request is in flight.
      */
     fun retryReceipts(): Int {
-        val eligible = synchronized(mutex) {
+        val eligible = eligibleReceipts()
+        var count = 0
+        for (request in eligible) {
+            val echoed = try { source.receipt(request) } catch (_: Exception) { false }
+            if (echoed && recordReceipt(request)) count++
+        }
+        return count
+    }
+
+    private fun eligibleReceipts(): List<NativeWithdrawalReceipt> = synchronized(mutex) {
             try {
                 val old = decode(store.load()); val state = replay(old)
                 state.requests.values.filter { it.requestId !in old.echoed && it.generation in state.observed &&
                     it.generation !in old.outputs.values }
-            } catch (_: Exception) { return 0 }
+            } catch (_: Exception) { emptyList() }
         }
-        var count = 0
-        for (request in eligible) {
-            val echoed = try { source.receipt(request) } catch (_: Exception) { false }
-            if (!echoed) continue
-            synchronized(mutex) {
-                try {
-                    val old = decode(store.load()); replay(old)
-                    if (request.requestId in old.echoed || request.generation in old.outputs.values) return@synchronized
-                    store.save(encode(old.copy(echoed = old.echoed + request.requestId))); count++
-                } catch (_: Exception) { }
-            }
-        }
-        return count
+
+    private fun recordReceipt(request: NativeWithdrawalReceipt): Boolean = synchronized(mutex) {
+        try {
+            val old = decode(store.load()); val state = replay(old)
+            if (state.requests[request.requestId] != request || request.requestId in old.echoed ||
+                request.generation !in state.observed || request.generation in old.outputs.values) return@synchronized false
+            store.save(encode(old.copy(echoed = old.echoed + request.requestId)))
+            true
+        } catch (_: Exception) { false }
     }
 
     private fun encode(l: AutoLedger): ByteArray {

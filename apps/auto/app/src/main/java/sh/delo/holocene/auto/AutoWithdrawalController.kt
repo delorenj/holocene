@@ -88,17 +88,21 @@ internal class AudioLease internal constructor(
 
     /** Controller-side retry of an attached, unconfirmed release. True only when it was confirmed. */
     internal fun retryRelease(): Boolean {
-        var attempt: (() -> Boolean)? = null
-        synchronized(this) {
-            if (state == LeaseState.CLOSED) return true
-            if (state != LeaseState.HANDED || retrying) return false
-            attempt = release ?: return false
-            retrying = true
-        }
+        val attempt = claimRetry() ?: return state() == LeaseState.CLOSED
         return try {
-            if (try { attempt!!() } catch (_: Throwable) { false }) confirmReleased() else false
-        } finally { synchronized(this) { retrying = false } }
+            if (try { attempt() } catch (_: Throwable) { false }) confirmReleased() else false
+        } finally { finishRetry() }
     }
+
+    /** Claim before calling the player; never hold the lease monitor during a possibly hung release. */
+    private fun claimRetry(): (() -> Boolean)? = synchronized(this) {
+        if (state != LeaseState.HANDED || retrying) return@synchronized null
+        val attempt = release ?: return@synchronized null
+        retrying = true
+        attempt
+    }
+
+    private fun finishRetry() { synchronized(this) { retrying = false } }
 }
 
 /**

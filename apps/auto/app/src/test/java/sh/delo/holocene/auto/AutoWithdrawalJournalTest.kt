@@ -8,8 +8,9 @@ class AutoWithdrawalJournalTest {
     private class Store : AutoWithdrawalStore {
         override val coordinationKey = Any()
         var bytes = AutoWithdrawalJournal.initialBytes("car", "device")
+        var failSave = false
         override fun load() = bytes.copyOf()
-        override fun save(bytes: ByteArray) { this.bytes = bytes.copyOf() }
+        override fun save(bytes: ByteArray) { if (failSave) error("disk unavailable"); this.bytes = bytes.copyOf() }
     }
     private class Source : AutoWithdrawalSource {
         override val routeId = "car"; override val enrollmentId = "device"
@@ -40,6 +41,22 @@ class AutoWithdrawalJournalTest {
         source.raw = active(3, "g2"); assertTrue(journal.refresh())
         assertFalse(journal.reserve("old", generation("g1"), audio, "replies"))
         assertTrue(journal.reserve("new", generation("g2"), audio, "replies"))
+    }
+
+    @Test fun successfulPostIsRetriedWhenEchoCannotBePersisted() {
+        val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(1, "g1"); assertTrue(journal.refresh())
+        source.raw = withdrawn(2, "g1"); assertTrue(journal.refresh())
+
+        store.failSave = true
+        assertEquals("a POST alone is not a durable echo", 0, journal.retryReceipts())
+        assertEquals(1, source.receipts.size)
+        journal = AutoWithdrawalJournal(source, store)
+        store.failSave = false
+        assertEquals("reopened journal retries the same request", 1, journal.retryReceipts())
+        assertEquals(source.receipts[0], source.receipts[1])
+        assertEquals(0, journal.retryReceipts())
+        assertEquals(2, source.receipts.size)
     }
 
     @Test fun unseenAndCorruptionNeverProduceReceipt() {
