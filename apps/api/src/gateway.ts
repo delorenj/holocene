@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { fetch as undiciFetch } from "undici";
 import { candystoreBaseUrl } from "./candystore-url.js";
 import { swr } from "./swr.js";
-import { actionArgs, createPreviews, globalStrategy, roleRows, rollups, validateAction, type StrategyOverview } from "./gateway-model.js";
+import { actionArgs, createPreviews, globalStrategy, projectAllowance, roleRows, rollups, validateAction, type StrategyOverview } from "./gateway-model.js";
 
 type RunnerResult = { stdout: string; stderr: string; exitCode: number };
 type Dependencies = { run: (args: string[], timeout: number) => Promise<RunnerResult>; fetch: typeof undiciFetch; now: () => number; prometheus: string; candystore: string; candybar: string };
@@ -49,7 +49,7 @@ export function createGateway(deps: Dependencies = defaultGatewayDeps()) {
   const candybar = source("candybar", async () => { const list = await json(`${deps.candybar}/candybars`); const rows = Array.isArray(list) ? list : list.candybars; if (!Array.isArray(rows)) throw new Error("Invalid Candybar list"); const job = rows.find((r: any) => r.name === "gateway-strategy-sweep"); if (!job) throw new Error("Sweep job not found"); const history = await json(`${deps.candybar}/candybars/${encodeURIComponent(job.id)}/invocations?limit=10`); if (!Array.isArray(history.invocations)) throw new Error("Invalid Candybar history"); return { job: "gateway-strategy-sweep", runs: history.invocations.slice(0, 10).map((r: any) => ({ at: r.startedAt, state: r.result ?? "running", ...(typeof r.runtimeMs === "number" ? { durationSeconds: r.runtimeMs / 1000 } : {}) })) }; }, 30_000, deps.now);
   const previews = createPreviews(deps.now); let busy = false;
   return {
-    async payload() { const [o, p, c, b] = await Promise.all([overview.get(), prometheus.get(), candystore.get(), candybar.get()]); return { generatedAt: new Date(deps.now()).toISOString(), sources: [o.status, p.status, c.status, b.status], ...(o.value ? { overview: o.value } : {}), global: globalStrategy(o.value), allowance: p.value?.allowance ?? [], rollups: { daily: p.value?.daily ?? [], weekly: p.value?.weekly ?? [], byRole: c.value?.byRole ?? { day: [], week: [] } }, topRoots: c.value?.topRoots ?? [], sweep: b.value ?? null }; },
+    async payload() { const [o, p, c, b] = await Promise.all([overview.get(), prometheus.get(), candystore.get(), candybar.get()]); return { generatedAt: new Date(deps.now()).toISOString(), sources: [o.status, p.status, c.status, b.status], ...(o.value ? { overview: o.value } : {}), global: globalStrategy(o.value), allowance: projectAllowance(p.value?.allowance ?? [], deps.now()), rollups: { daily: p.value?.daily ?? [], weekly: p.value?.weekly ?? [], byRole: c.value?.byRole ?? { day: [], week: [] } }, topRoots: c.value?.topRoots ?? [], sweep: b.value ?? null }; },
     async action(body: unknown, identity?: string) {
       const problem = (status: number, code: string, detail: string) => ({ status, body: { type: "about:blank", title: code, status, detail, code } });
       const candidate = body as { mode?: unknown } | null;

@@ -7,6 +7,24 @@ export type StrategyOverview = {
 };
 export type Action = { action: "use" | "arm" | "sweep"; mode: "preview" | "apply"; strategy: string; surface?: string; desk?: string; arms?: Record<string, string>; previewId?: string };
 export type RollupRow = { strategy: string; requests: number; failed: number; costUsd: number; inputTokens: number; outputTokens: number; cacheReadTokens: number };
+export type Allowance = { plan: string; account?: string; window?: string; remainingPercent: number; resetAt?: string; observedAt?: string };
+
+export function projectAllowance(rows: Allowance[], now: number) {
+  const selected = new Map<string, Allowance>();
+  const timestamp = (value?: string) => { const n = value ? Date.parse(value) : NaN; return Number.isFinite(n) ? n : -Infinity; };
+  for (const row of rows) {
+    const key = JSON.stringify([row.plan, row.account ?? null, row.window ?? null]);
+    const previous = selected.get(key);
+    if (!previous || timestamp(row.observedAt) > timestamp(previous.observedAt)) selected.set(key, row);
+  }
+  return [...selected.values()].map(row => {
+    const observed = timestamp(row.observedAt);
+    const reset = timestamp(row.resetAt);
+    const ageSeconds = observed === -Infinity ? null : Math.max(0, (now - observed) / 1000);
+    const stale = ageSeconds === null || ageSeconds > 600 || (reset !== -Infinity && reset <= now) || observed > now;
+    return { ...row, remainingPercent: stale || !Number.isFinite(row.remainingPercent) ? null : row.remainingPercent, observedAgeSeconds: ageSeconds, stale };
+  });
+}
 
 type Series = { metric: Record<string, string>; value?: [number, string]; values?: Array<[number, string]> };
 export function rollups(series: Array<{ kind: "requests" | "cost" | "tokens"; series: Series[] }>): Array<RollupRow & { at: number }> {
