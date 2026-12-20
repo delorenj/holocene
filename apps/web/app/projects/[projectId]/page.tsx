@@ -9,5 +9,5 @@ export const dynamic = "force-dynamic";
 // resolved by the API against the PJangler registry; the segment is passed through as received.
 export default async function Page({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await params;
-  return <ProjectHome projectId={projectId} />;
+  return <ProjectHome projectId={projectId} operatorClientId={process.env.HOLOCENE_AUTO_GOOGLE_AUDIENCE ?? ""} />;
 }

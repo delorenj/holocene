@@ -1,4 +1,4 @@
-const PATH = /^\/api\/modules\/genesis\/(?:roster|clients\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\/context)$/;
+const PATH = /^\/api\/modules\/(?:genesis\/(?:roster|clients\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\/context)|project-activity\/[a-z0-9][a-z0-9._-]{0,99}\/source\/(?:1h|24h|3d)\/[A-Za-z0-9][A-Za-z0-9:._-]{0,159})$/;
 const reply = (status: number, error: string) => Response.json({ error }, { status, headers: { "Cache-Control": "private, no-store" } });
 const BODY_TIMEOUT_MS = 2000;
 const RESPONSE_LIMIT = 1024 * 1024;

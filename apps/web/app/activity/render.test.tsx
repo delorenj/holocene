@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement, type FunctionComponent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CrankBadge, ModeBadge, ProjectActivity, RecentProjects, Sources } from "./activity-view";
+import { CrankBadge, ModeBadge, ProjectActivity, RecentProjects, SourceDisclosure, SourceInspector, Sources } from "./activity-view";
 import { AgentsView } from "../hub/agents-view";
 import { TimelineMarkers } from "./timeline-markers";
 import type { Agent, AgentsPayload } from "../hub/types";
 import type { Timeline } from "./model";
 import { AgentsExperience } from "../hub/agents-experience";
 const render = <P extends object>(component: FunctionComponent<P>, props: NoInfer<P>) => renderToStaticMarkup(createElement(component, props));
+test("source disclosure is explicit, private-read copy distinguishes observations from receipts", () => {
+  const props = { projectId: "alpha", window: "24h" as const, fact: { id: "event-1" }, clientId: "" };
+  const closed = render(SourceDisclosure, props);
+  assert.match(closed, /Inspect source record/); assert.doesNotMatch(closed, /Structured source record/);
+  const opened = render(SourceInspector, props);
+  assert.match(opened, /not an independent delivery receipt or frozen history/);
+  assert.match(opened, /Operator sign-in unavailable/);
+});
 test("primary render defaults to Recent projects without the legacy agent canvas", () => {
   const html = render(AgentsExperience, { focused: createElement("div", {}, "legacy-focus-sentinel") });
   assert.match(html, /Recent projects/); assert.match(html, /aria-current="page"/);

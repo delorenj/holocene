@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { operatorSignIn, readGenesisPrivate } from "../operator-auth/operator-auth";
 import { projectHref } from "../projects/review-model";
 import { TimelineMarkers } from "./timeline-markers";
 import { DensityChart } from "./density-chart";
@@ -47,12 +48,50 @@ export function RecentProjects() {
     </> : null}
   </section>;
 }
-export function ProjectActivity({ projectId }: { projectId: string }) {
+type SourceRecord = { projectId: string; id: string; type: string; at: string; actor: string; basis: string; kind: string; outcome: string; taskKey?: string; producer: string | null; source: string | null; cursor: number; collectedAt: string };
+export function SourceInspector({ projectId, window, fact, clientId }: { projectId: string; window: Window; fact: { id: string }; clientId: string }) {
+  const [token, setToken] = useState<string>();
+  const [result, setResult] = useState<SourceRecord>();
+  const [message, setMessage] = useState("");
+  const button = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (token || !clientId || !button.current) return;
+    const controller = new AbortController();
+    void operatorSignIn(button.current, clientId, setToken, () => setMessage("Sign-in unavailable."), controller.signal).catch(() => { if (!controller.signal.aborted) setMessage("Sign-in unavailable."); });
+    return () => controller.abort();
+  }, [token, clientId]);
+  useEffect(() => {
+    if (!token) return;
+    const controller = new AbortController();
+    setResult(undefined); setMessage("Reading source…");
+    const path = `/api/modules/project-activity/${projectId}/source/${window}/${fact.id}`;
+    if (!/^[a-z0-9][a-z0-9._-]{0,99}$/.test(projectId) || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(fact.id)) { setMessage("Source identity unavailable."); return; }
+    void readGenesisPrivate(path, token, controller.signal).then(async response => {
+      if (!response.ok) throw Error("unavailable");
+      const data = await response.json() as SourceRecord;
+      if (data.projectId !== projectId || data.id !== fact.id) throw Error("mismatch");
+      if (!controller.signal.aborted) { setResult(data); setMessage(""); }
+    }).catch(() => { if (!controller.signal.aborted) { setResult(undefined); setMessage("Source unavailable, stale, partial or changed. Retry by selecting again."); } });
+    return () => controller.abort();
+  }, [token, projectId, window, fact.id]);
+  return <section aria-label="Source record"><h4>Structured source record</h4><p>Recorded observation, not an independent delivery receipt or frozen history.</p>
+    {!token ? <><p>{clientId ? "Sign in to inspect this source." : "Operator sign-in unavailable."}</p><div ref={button} /></> : <button type="button" onClick={() => { setToken(undefined); setResult(undefined); }}>Sign out</button>}
+    {message ? <p role="status">{message}</p> : null}
+    {result ? <dl><dt>Event ID</dt><dd>{result.id}</dd><dt>Event type</dt><dd>{result.type}</dd><dt>Event time</dt><dd>{dateLabel(result.at)}</dd><dt>Actor</dt><dd>{result.actor}</dd><dt>Attribution</dt><dd>{result.basis}</dd><dt>Kind / outcome</dt><dd>{result.kind} / {result.outcome}</dd>{result.taskKey ? <><dt>Work</dt><dd>{result.taskKey}</dd></> : null}<dt>Producer / source</dt><dd>{result.producer ?? "Unknown"} / {result.source ?? "Unknown"}</dd><dt>Collection cursor / time</dt><dd>{result.cursor} · {dateLabel(result.collectedAt)}</dd></dl> : null}
+  </section>;
+}
+export function SourceDisclosure({ projectId, window, fact, clientId }: { projectId: string; window: Window; fact: { id: string }; clientId: string }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>Inspect source record</summary>{open ? <SourceInspector projectId={projectId} window={window} fact={fact} clientId={clientId} /> : null}</details>;
+}
+export function ProjectActivity({ projectId, operatorClientId = "" }: { projectId: string; operatorClientId?: string }) {
   const [window, setWindow] = useState<Window>("24h");
-  const [selected, setSelected] = useState<string>();
+  const [selection, setSelection] = useState<{ resource: string; id: string }>();
+  const resource = `${projectId}:${window}`;
+  const selected = selection?.resource === resource ? selection.id : undefined;
+  const setSelected = (id: string) => setSelection({ resource, id });
   const read = useRead<Timeline>(`/api/modules/project-activity/${encodeURIComponent(projectId)}/timeline?window=${window}`);
   const [lastGood, setLastGood] = useState<{ url: string; value: Timeline }>();
-  const resource = `${projectId}:${window}`;
   useEffect(() => { if (read.data && read.data.sources.events.state !== "down") setLastGood({ url: resource, value: read.data }); }, [read.data, resource]);
   const retained = read.data?.sources.events.state === "down" && lastGood?.url === resource ? lastGood.value : undefined;
   const t = read.data && retained ? { ...read.data, work: retained.work, actors: retained.actors, lastWorkAt: retained.lastWorkAt } : read.data;
@@ -69,7 +108,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
           <span className="activity-label">Crank</span><span className="activity-crank-dot" aria-hidden="true" />
           <span>{crankDown ? "Unavailable" : t.crank.open ? `Open · ${t.crank.bindings}` : "None open"}{t.sources.crank?.state === "stale" ? " · last known" : ""}</span>
         </span> : null}
-        <div className="activity-windows" aria-label="Timeline window">{(["1h", "24h", "3d"] as const).map((w) => <button key={w} aria-pressed={window === w} onClick={() => setWindow(w)}>{w}</button>)}</div>
+        <div className="activity-windows" aria-label="Timeline window">{(["1h", "24h", "3d"] as const).map((w) => <button key={w} aria-pressed={window === w} onClick={() => { setSelection(undefined); setWindow(w); }}>{w}</button>)}</div>
         <button className="activity-refresh" onClick={read.reload}>↻ Refresh activity</button>
       </div>
     </div>
@@ -101,7 +140,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
       <p className="activity-track-caption">Facts · ● work · × explicit failure · select one to inspect it. Silence is not a stall alarm.</p>
       <TimelineMarkers timeline={t} selected={selected} onSelect={setSelected} />
       <div className="activity-metadata-track" aria-label="Presence metadata timeline (not work)">{t.metadata.map((m, i) => { const x = position(m.at, t.axis); return x === undefined ? null : <span key={i} style={{ left: `clamp(12px, ${x}%, calc(100% - 12px))` }} title={`${m.kind} · ${dateLabel(m.at)} (not work)`} aria-label={`${m.kind} at ${dateLabel(m.at)}, not work`}>◇</span>; })}</div>
-      <div className="activity-detail" data-selected-fact-id={fact?.id} aria-live="polite">{fact ? <><h3>{fact.outcome === "failed" ? "Explicit failure" : "Work fact"}</h3><dl><dt>When</dt><dd>{dateLabel(fact.at)}</dd><dt>Who</dt><dd>{fact.actor}</dd><dt>Evidence source</dt><dd>{fact.type}</dd><dt>Attribution</dt><dd>{fact.basis}</dd><dt>Kind / outcome</dt><dd>{fact.kind} / {fact.outcome}</dd>{fact.taskKey ? <><dt>Work</dt><dd>{fact.taskKey}</dd></> : null}</dl></> : <p>{selected ? "Selected fact is outside this bounded window/read; no replacement was selected." : "Select a marker to inspect its timestamp, actor and evidence source."}</p>}</div>
+      <div className="activity-detail" data-selected-fact-id={fact?.id} aria-live="polite">{fact ? <><h3>{fact.outcome === "failed" ? "Explicit failure" : "Work fact"}</h3><dl><dt>Event ID</dt><dd>{fact.id}</dd><dt>When</dt><dd>{dateLabel(fact.at)}</dd><dt>Who</dt><dd>{fact.actor}</dd><dt>Evidence source</dt><dd>{fact.type}</dd><dt>Attribution</dt><dd>{fact.basis}</dd><dt>Kind / outcome</dt><dd>{fact.kind} / {fact.outcome}</dd>{fact.taskKey ? <><dt>Work</dt><dd>{fact.taskKey}</dd></> : null}</dl><p>Collection: {t.sources.events.state} · {dateLabel(t.sources.events.snapshotAt)} · {t.coverage.capped ? "partial" : t.coverage.state}</p><SourceDisclosure key={`${resource}:${fact.id}`} projectId={projectId} window={window} fact={fact} clientId={operatorClientId} /></> : <p>{selected ? "Selected fact is outside this bounded window/read; no replacement was selected." : "Select a marker to inspect its timestamp, actor and evidence source."}</p>}</div>
       <dl className="activity-facts-row">
         <div><dt className="activity-label">Window totals</dt><dd className="activity-mono">{totals.facts.toLocaleString()} facts · {totals.failed.toLocaleString()} failed{t.workCapped ? ` · ${t.work.length} shown` : ""}</dd></div>
         <div><dt className="activity-label">Observed actors</dt><dd>{t.actors.length ? t.actors.slice(0, 3).map((a) => `${a.actor} (${a.facts})`).join(" · ") : "None observed — not proof of inactivity"}{t.actors.length > 3 ? ` · +${t.actors.length - 3} more` : ""}</dd></div>

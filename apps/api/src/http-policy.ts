@@ -27,8 +27,13 @@ export function isGenesisPrivatePath(url: string): boolean {
   const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   return [path, decoded].some(value => /^\/api\/modules\/genesis\/(?:roster(?:\/|$)|clients\/.*\/context(?:\/|$))/i.test(value));
 }
+export function isProjectSourcePath(url: string): boolean {
+  const path = url.split("?")[0];
+  const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  return [path, decoded].some(value => /^\/api\/modules\/project-activity\/[^/]*\/source(?:\/|$)/i.test(value));
+}
 function isRestricted(req: FastifyRequest): boolean {
-  return isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
+  return isProjectSourcePath(req.routeOptions.url ?? "") || isProjectSourcePath(req.url) || isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
     isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url);
 }
 /** Shared by the production server and injected route tests, not a test-only CORS approximation. */

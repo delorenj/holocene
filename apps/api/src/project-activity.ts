@@ -18,6 +18,8 @@ import {
 } from "./project-activity-model.js";
 import { cachedWork, computeWork, toWorkFact, workerWork } from "./project-activity-work.js";
 import { sweepStaleScratch } from "./project-activity-scratch.js";
+import { googleOperator } from "./auto-enrollment-auth.js";
+import { configuredPrivateReadAuth, type PrivateReadAuth } from "./genesis-private-read-auth.js";
 
 const execFileAsync = promisify(execFile);
 const CRANK_TIMEOUT_MS = 5_000;
@@ -75,6 +77,8 @@ export type ProjectActivityDeps = {
   crank(): Promise<string>;
   declaration(project: ProjectRecord): Promise<{ raw?: string; commit: string }>;
   events(afterIso: string, limit: number): EventRead;
+  sourceRecord?(id: string): { id: string; type: string; time: string | null; producer: string | null; source: string | null; cursor: number; collectedAt: string } | null;
+  collectionCursor?(): number;
   /** Attributed work for the window. Defaults to attributing `events` rows in process. */
   work?(fromIso: string, nowMs: number, projects: ProjectRecord[]): Promise<WorkRead>;
   boardUrl?(project: ProjectRecord): string | undefined;
@@ -167,6 +171,17 @@ function inProcessWork(deps: ProjectActivityDeps): NonNullable<ProjectActivityDe
   };
 }
 
+/** Indexed identity lookup, returning scalar coordinates only, never an envelope. */
+export function storeSourceRecord(store: EventStore): NonNullable<ProjectActivityDeps["sourceRecord"]> {
+  return id => {
+    const row = store.db.prepare("SELECT event_id,type,collected_at,cursor,source,json_extract(envelope,'$.time') AS time,json_extract(envelope,'$.producer') AS producer FROM events WHERE event_id=?").get(id);
+    if (!row) return null;
+    const identity = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9:._/-]{0,127}$/.test(v) ? v : null;
+    return { id: String(row.event_id), type: String(row.type), time: typeof row.time === "string" ? row.time : null,
+      producer: identity(row.producer), source: identity(row.source), cursor: Number(row.cursor), collectedAt: String(row.collected_at) };
+  };
+}
+
 export function defaultProjectActivityDeps(sources: {
   projects: ProjectActivityDeps["projects"]; store: EventStore; collection?: () => CollectionObservation;
 }): ProjectActivityDeps {
@@ -180,7 +195,7 @@ export function defaultProjectActivityDeps(sources: {
   work.warm?.(new Date(Date.now() - WORK_WINDOW_MS).toISOString());
   return {
     projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
-    events: storeEvents(sources.store, sources.collection), work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
+    events: storeEvents(sources.store, sources.collection), sourceRecord: storeSourceRecord(sources.store), collectionCursor: () => sources.store.cursor, work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
     boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
     now: Date.now, close: async () => { await work.close?.(); }
   };
@@ -391,10 +406,32 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
       projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
   }
-  return { read, timeline, directory, close: async () => { await deps.close?.(); } };
+  async function source(segment: string, window: TimelineWindow, id: string) {
+    const parsed = parseProjectSegment(segment);
+    if ("error" in parsed || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(id)) return { status: 400, error: "Invalid source identity." };
+    try {
+      if (!deps.collectionCursor || !deps.sourceRecord) return { status: 503, error: "Source unavailable." };
+      const before = deps.collectionCursor();
+      const s = await collect();
+      if (s.reg.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting project identity." };
+      if (s.sources.registry.state !== "ok" || s.sources.events.state !== "ok" || s.coverage.capped || deps.collectionCursor() !== before)
+        return { status: 503, error: "Source stale, partial or changing; retry." };
+      if (!s.reg.projects.some(p => p.id === parsed.id)) return { status: 404, error: "Project unavailable." };
+      const matches = s.attribution.byProject.get(parsed.id)?.windows[window].facts.filter(f => f.id === id) ?? [];
+      if (matches.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
+      const fact = matches[0], row = deps.sourceRecord(id), now = deps.now();
+      if (!row || row.type !== fact.type || !row.time || Date.parse(row.time) !== Date.parse(fact.at) ||
+          Date.parse(fact.at) < now - TIMELINE_WINDOW_MS[window] || Date.parse(fact.at) > now || deps.collectionCursor() !== before)
+        return { status: 409, error: "Source expired or changed; retry." };
+      return { projectId: parsed.id, id: fact.id, type: fact.type, at: fact.at, actor: fact.actor, basis: fact.basis,
+        kind: fact.kind, outcome: fact.outcome, ...(fact.taskKey ? { taskKey: fact.taskKey } : {}),
+        producer: row.producer, source: row.source, cursor: row.cursor, collectedAt: row.collectedAt };
+    } catch { return { status: 503, error: "Source unavailable." }; }
+  }
+  return { read, timeline, directory, source, close: async () => { await deps.close?.(); } };
 }
 
-export function registerProjectActivityRoutes(app: FastifyInstance, activity: ReturnType<typeof createProjectActivity>) {
+export function registerProjectActivityRoutes(app: FastifyInstance, activity: ReturnType<typeof createProjectActivity>, auth: PrivateReadAuth | undefined = configuredPrivateReadAuth(process.env)) {
   // Shutdown ends the reader thread so its exit handler removes the scratch index; process.exit
   // right after app.close() would otherwise leave hundreds of MB in the temp dir on every deploy.
   app.addHook("onClose", async () => { await activity.close(); });
@@ -403,6 +440,18 @@ export function registerProjectActivityRoutes(app: FastifyInstance, activity: Re
   });
   app.get("/api/modules/project-activity", async (_req, reply) => {
     reply.header("Cache-Control", "no-store"); return activity.read();
+  });
+  app.get<{ Params: { segment: string; window: string; id: string } }>("/api/modules/project-activity/:segment/source/:window/:id", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const target = req.raw.url ?? "";
+    if (!/^\/api\/modules\/project-activity\/[a-z0-9][a-z0-9._-]{0,99}\/source\/(?:1h|24h|3d)\/[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(target)) return reply.code(404).send({ error: "not_found" });
+    const bearer = req.headers.authorization;
+    if (!auth || req.headers.origin !== auth.origin || typeof bearer !== "string" || !bearer.startsWith("Bearer ") || !(await googleOperator(bearer.slice(7), auth.auth)))
+      return reply.code(403).send({ error: "forbidden" });
+    if (!isTimelineWindow(req.params.window)) return reply.code(400).send({ error: "Invalid window." });
+    const result = await activity.source(req.params.segment, req.params.window, req.params.id);
+    if ("status" in result && typeof result.status === "number") return reply.code(result.status).send({ error: result.error });
+    return result;
   });
   app.get<{ Params: { segment: string }; Querystring: { window?: string } }>("/api/modules/project-activity/:segment/timeline", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
