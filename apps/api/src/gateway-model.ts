@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 export type StrategyOverview = {
   known: string[];
   strategies: Array<{ name: string; roles: Array<{ role: string; arms: Array<{ label: string }> }> }>;
+  modes?: Array<{ name: string; mode: string; implementation: string }>;
   surfaces: Array<{ id: string; label: string; strategy: string | null; switchable: boolean; counts?: Record<string, number>; desks?: Array<{ profile: string }>; error?: string | null }>;
 };
 export type Action = { action: "use" | "arm" | "sweep"; mode: "preview" | "apply"; strategy: string; surface?: string; desk?: string; arms?: Record<string, string>; previewId?: string };
@@ -51,14 +52,19 @@ export function roleRows(rows: Array<Record<string, unknown>>) {
 }
 
 export function globalStrategy(overview?: StrategyOverview) {
+  const modeOf = new Map((overview?.modes ?? []).map(m => [m.name, m.mode]));
+  const toMode = (name: string | null) => name == null ? null : name === "mixed" ? "mixed" : modeOf.get(name) ?? name;
   const surfaces = (overview?.surfaces ?? []).map(s => {
     const active = Object.entries(s.counts ?? {}).filter(([, n]) => n > 0).map(([name]) => name);
     const strategy = s.error ? null : active.length > 1 ? "mixed" : active.length === 1 ? active[0] : s.strategy;
-    return { id: s.id, label: s.label, strategy, ...(s.counts ? { counts: s.counts } : {}), ...(s.error ? { error: s.error } : {}) };
+    const modeCounts = s.counts ? Object.entries(s.counts).reduce<Record<string, number>>((acc, [name, n]) => { const m = toMode(name) ?? name; acc[m] = (acc[m] ?? 0) + n; return acc; }, {}) : undefined;
+    return { id: s.id, label: s.label, strategy, mode: toMode(strategy), ...(s.counts ? { counts: s.counts, modeCounts } : {}), ...(s.error ? { error: s.error } : {}) };
   });
-  const values = surfaces.map(s => s.strategy);
-  const strategy = !values.length || values.some(v => v == null) ? null : new Set(values).size > 1 || values.includes("mixed") ? "mixed" : values[0];
-  return { strategy, surfaces };
+  const collapse = (values: Array<string | null>) => !values.length || values.some(v => v == null) ? null : new Set(values).size > 1 || values.includes("mixed") ? "mixed" : values[0];
+  const strategy = collapse(surfaces.map(s => s.strategy));
+  const mode = collapse(surfaces.map(s => s.mode));
+  const implementation = mode && mode !== "mixed" ? (overview?.modes ?? []).find(m => m.mode === mode)?.implementation ?? null : null;
+  return { strategy, mode, implementation, surfaces };
 }
 
 const surfaces = ["all", "claude-code", "hermes-fleet", "opencode", "codex"];

@@ -53,4 +53,9 @@
 .hub-root .gateway-hr[data-tier="red"][data-shade="medium"] { background:var(--hr-red-medium); color:var(--hr-ink-on-dark); border-color:transparent; }
 .hub-root .gateway-hr[data-tier="red"][data-shade="low"] { background:var(--hr-red-low); color:var(--hr-ink-on-dark); border-color:transparent; }
 .hub-root .gateway-hr[data-tier="unknown"] { border-style:dashed; color:var(--ink-3); }
+.hub-root .gateway-impl { color:var(--ink-3); font-weight:400; font-size:.6em; }
+.hub-root .gateway-muted { color:var(--ink-2); font-size:13px; }
+.hub-root .gateway-pools { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:6px; margin:8px 0; }
+.hub-root .gateway-pool { display:grid; gap:2px; padding:6px 8px; border:1px solid var(--line); background:var(--sunken); font-size:12px; min-width:0; }
+.hub-root .gateway-pool strong { text-transform:uppercase; font:600 11px/16px var(--font-mono); letter-spacing:.06em; }
 @media (max-width:700px) { .hub-root .gateway-table .secondary { display:none; } .hub-root .gateway-role { grid-template-columns:minmax(0,1fr); } .hub-root .gateway-role details { grid-column:1; } .hub-root .gateway-heading h1 { font-size:30px; } }
