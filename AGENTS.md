@@ -47,6 +47,12 @@ attempt once, through the crank-owned `zcrank-send --operator` (untagged, so it
 counts as a human prompt). Nothing sends in the background; nothing under the
 public `/upload/*` channel reaches a pane.
 
+The Gateway tab's operator actions are not Bloodbank commands (Jarad,
+2026-12-20). On an explicit click, `apps/api/src/gateway.ts` runs `tokies
+strategy use|arm|sweep`; apply requires a signed-in identity and a matching,
+unexpired single-use preview. Only one action runs at a time; nothing runs in
+the background.
+
 The pilot-owned harvest worker (`px harvest
 worker`) consumes the harvest command and answers with
 `bloodbank.audio.harvest.*` events, which the

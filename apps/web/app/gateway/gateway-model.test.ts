@@ -1,0 +1,8 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { money, percent, pivot, surfaceText } from './gateway-model';
+import { runAction } from './write-client';
+test('formatting never invents missing figures', () => { assert.equal(money(null), 'Unknown'); assert.equal(money(.001), '<$0.01'); assert.equal(money(1.234), '$1.23'); assert.equal(percent(1,0), 'Unknown'); assert.equal(percent(9,10), '90.0%'); });
+test('surfaces expose counts and failures', () => { assert.equal(surfaceText({id:'x',label:'x',strategy:'mixed',counts:{auto:68,metered:1}}), '68 auto · 1 metered'); assert.match(surfaceText({id:'x',label:'x',strategy:null,error:'down'}), /Unknown/); });
+test('rollups order by period and strategy', () => { const base = { requests:1,failed:0,costUsd:1,inputTokens:1,outputTokens:1,cacheReadTokens:0 }; assert.deepEqual(pivot([{...base, strategy:'b',day:'2026-01-02'}, {...base,strategy:'a',day:'2026-01-01'}],'day').map(r=>r.period), ['2026-01-01','2026-01-02']); });
+test('action client posts JSON and parses errors', async () => { let sent = ''; const mock = (async (_url: string | URL | Request, init?: RequestInit) => { sent = String(init?.body); return new Response(JSON.stringify({ok:true,command:'tokies',exitCode:0,result:{},previewId:'id'})); }) as typeof fetch; const reply = await runAction({action:'use',mode:'preview',strategy:'auto'},mock); assert.equal(JSON.parse(sent).strategy, 'auto'); assert.equal(reply.previewId,'id'); await assert.rejects(() => runAction({action:'sweep',mode:'preview'}, (async () => new Response(JSON.stringify({detail:'Denied'}),{status:403})) as typeof fetch), /Denied/); });

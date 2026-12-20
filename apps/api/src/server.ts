@@ -32,6 +32,7 @@ import { getOrgTree } from "./org.js";
 import { warmHubSnapshot, getHubAgents, getHubProjects, getPadActivity, getRecentTickets, getRegisteredProjects, getProjectActivityProjects } from "./hub.js";
 import { createLiveHub, defaultLiveDeps, registerLiveRoutes } from "./live.js";
 import { createProductsDirectory, defaultProductsDeps, registerProductsRoutes } from "./products.js";
+import { registerGatewayRoutes } from "./gateway.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobile.js";
 import { registerMobileDeployHubRoutes } from "./mobile-deploy-hub.js";
@@ -73,6 +74,7 @@ registerCandybarRoutes(app, { steward: stewardFeedOf(eventCollector) });
 registerProjectListRoute(app);
 registerAgentVoiceRoutes(app);
 registerProductsRoutes(app, createProductsDirectory(defaultProductsDeps(getRegisteredProjects)));
+registerGatewayRoutes(app);
 registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityDeps({ projects: getProjectActivityProjects, store: eventCollector.store, collection: () => eventCollector.status() })));
 // The registered device farm, read-only from the hub's own snapshot CLI (HOLOC-25).
 registerMobileRoutes(app, createMobileHub(defaultMobileDeps()));

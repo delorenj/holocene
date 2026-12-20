@@ -1,0 +1,30 @@
+.hub-root .gateway-content { max-width: 1180px; margin: 0 auto; padding: 24px clamp(16px,3vw,40px) 48px; min-width: 0; }
+.hub-root .gateway-heading { display:flex; justify-content:space-between; align-items:end; gap:16px; border-bottom:2px solid var(--line-strong); padding-bottom:16px; }
+.hub-root .gateway-heading h1 { font:550 36px/40px var(--font-display); margin:0; }
+.hub-root .gateway-eyebrow { font:600 11px/16px var(--font-mono); text-transform:uppercase; letter-spacing:.07em; color:var(--ink-3); margin:0 0 4px; }
+.hub-root .gateway-section { margin-top:20px; min-width:0; }
+.hub-root .gateway-body { padding:16px; min-width:0; overflow-wrap:anywhere; }
+.hub-root .gateway-body h2 { font:550 32px/38px var(--font-display); margin:0 0 14px; }
+.hub-root .gateway-body h3 { margin:16px 0 8px; }
+.hub-root .gateway-body p { margin:8px 0; }
+.hub-root .gateway-chips, .hub-root .gateway-sources, .hub-root .gateway-form { display:flex; flex-wrap:wrap; gap:8px; }
+.hub-root .gateway-chip { display:grid; gap:4px; border:1px solid var(--line-strong); background:var(--sunken); padding:8px 10px; flex:1 1 180px; min-width:0; }
+.hub-root .gateway-chip span, .hub-root .gateway-sources { color:var(--ink-2); font-size:12px; }
+.hub-root .gateway-sources { margin-top:14px; gap:8px 18px; }
+.hub-root .gateway-warning, .hub-root .gateway-error { color:var(--broken); }
+.hub-root .gateway-strategy + .gateway-strategy, .hub-root .gateway-role { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
+.hub-root .gateway-role { display:grid; grid-template-columns:130px minmax(0,1fr); gap:4px 12px; }
+.hub-root .gateway-role details { grid-column:2; }
+.hub-root .gateway-bar { display:block; height:6px; min-width:0; max-width:100%; border-radius:0 4px 4px 0; background:var(--ink-2); margin-bottom:3px; }
+.hub-root .gateway-table { width:100%; overflow-x:auto; }
+.hub-root .gateway-table table { border-collapse:collapse; width:100%; text-align:left; font-size:13px; }
+.hub-root .gateway-table th, .hub-root .gateway-table td { padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+.hub-root .gateway-range { margin-left:auto; display:flex; gap:10px; }
+.hub-root .gateway-range a { color:var(--ink); }
+.hub-root .gateway-range [aria-current=page] { font-weight:700; text-decoration-thickness:2px; }
+.hub-root .gateway-form { margin-bottom:12px; }
+.hub-root .gateway-form label { display:grid; gap:4px; flex:1 1 150px; font-weight:600; }
+.hub-root .gateway-form select { max-width:100%; padding:8px; color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); }
+.hub-root .gateway-preview, .hub-root .gateway-confirm { margin-top:12px; padding:12px; background:var(--sunken); border:1px solid var(--line); }
+.hub-root .gateway-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+@media (max-width:700px) { .hub-root .gateway-table .secondary { display:none; } .hub-root .gateway-role { grid-template-columns:minmax(0,1fr); } .hub-root .gateway-role details { grid-column:1; } .hub-root .gateway-heading h1 { font-size:30px; } }
