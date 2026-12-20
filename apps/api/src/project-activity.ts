@@ -406,18 +406,32 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
       projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
   }
+  // Concurrent source reads share the same full attribution. This is only an
+  // interim guard against fan-out; a targeted reader is still needed.
+  let sourceInflight: Promise<Snapshot> | undefined;
+  function sourceSnapshot() {
+    sourceInflight ??= collect().finally(() => { sourceInflight = undefined; });
+    return sourceInflight;
+  }
+  const registryIdentity = (projects: ProjectRecord[]) => JSON.stringify(projects.map(p => [p.id, p.repoPath]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
   async function source(segment: string, window: TimelineWindow, id: string) {
     const parsed = parseProjectSegment(segment);
     if ("error" in parsed || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(id)) return { status: 400, error: "Invalid source identity." };
     try {
       if (!deps.collectionCursor || !deps.sourceRecord) return { status: 503, error: "Source unavailable." };
       const before = deps.collectionCursor();
-      const s = await collect();
+      const s = await sourceSnapshot();
+      const current = await registry(deps.now());
+      if (current.source.state !== "ok" || registryIdentity(current.projects) !== registryIdentity(s.reg.projects))
+        return { status: 503, error: "Project registry changed; retry." };
       if (s.reg.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting project identity." };
       if (s.sources.registry.state !== "ok" || s.sources.events.state !== "ok" || s.coverage.capped || deps.collectionCursor() !== before)
         return { status: 503, error: "Source stale, partial or changing; retry." };
       if (!s.reg.projects.some(p => p.id === parsed.id)) return { status: 404, error: "Project unavailable." };
-      const matches = s.attribution.byProject.get(parsed.id)?.windows[window].facts.filter(f => f.id === id) ?? [];
+      const selectedWindow = s.attribution.byProject.get(parsed.id)?.windows[window];
+      if (selectedWindow && selectedWindow.total > selectedWindow.facts.length)
+        return { status: 503, error: "Source window sampled; retry with a narrower window." };
+      const matches = selectedWindow?.facts.filter(f => f.id === id) ?? [];
       if (matches.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
       const fact = matches[0], row = deps.sourceRecord(id), now = deps.now();
       if (!row || row.type !== fact.type || !row.time || Date.parse(row.time) !== Date.parse(fact.at) ||
