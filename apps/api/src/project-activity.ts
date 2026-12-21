@@ -151,7 +151,7 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
  * or through the reader thread for the live store. Freshness metadata is read after the answer. */
 export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number; scratchBase?: string } = {}): NonNullable<ProjectActivityDeps["work"]> & { target: NonNullable<ProjectActivityDeps["sourceTarget"]>; warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
-    const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
+    const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows, sourceProof: true });
     return Object.assign(async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
       const answer = local.answer({ fromIso, nowMs, projects });
       return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };

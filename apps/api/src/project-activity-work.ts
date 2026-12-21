@@ -47,7 +47,7 @@ export type TargetAnswer = ReturnType<ReturnType<typeof cachedWork>["target"]>;
 
 /** Scalar indexing is incremental and time-retained. Every answer streams the
  * index in complete causal components into bounded per-project summaries. */
-export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; chunk?: number; maxRows?: number; scratchRoot?: string } = {}) {
+export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; chunk?: number; maxRows?: number; scratchRoot?: string; sourceProof?: boolean } = {}) {
   const index = new WorkIndex(store, opts.chunk, opts.maxRows, opts.scratchRoot);
   // The window slides with the clock: background steps ask for the window ending now,
   // not the one the last request saw, or a pruned-by-retention edge would look like a deletion.
@@ -60,7 +60,7 @@ export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; c
   let indexedGeneration: string | undefined;
   const prepare = () => {
     const g = generation(), cursor = store.cursor;
-    if (indexedGeneration !== undefined && g !== indexedGeneration) index.invalidate();
+    if (opts.sourceProof && indexedGeneration !== undefined && g !== indexedGeneration) index.invalidate();
     indexedGeneration = g;
     return { g, cursor };
   };
@@ -73,7 +73,7 @@ export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; c
       const answer = index.summarize(req, Date.now() + REQUEST_TIMEOUT_MS - BACKFILL_SLICE_MS);
       const stable = before.g === generation() && before.cursor === store.cursor;
       if (state.complete && stable) proof = { generation: before.g, cursor: before.cursor, fromIso: req.fromIso };
-      return { ...answer, complete: state.complete && stable, truncated: false, ms: Math.round(performance.now() - started) };
+      return { ...answer, complete: state.complete && (!opts.sourceProof || stable), truncated: false, ms: Math.round(performance.now() - started) };
     },
     target(req: WorkRequest, id: string) {
       const started = performance.now();
