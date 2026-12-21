@@ -124,6 +124,18 @@ export class WorkIndex {
     this.add(from - 1, this.low); this.low = from;
     return this.low > target;
   }
+  /** Inspect only the causal component containing this event; oversized components fail closed. */
+  target(req: WorkRequest, id: string) {
+    const component = this.pick.get(`e:${id}`)?.component;
+    if (typeof component !== "number") return { facts: [], rows: 0 };
+    const facts: WorkFact[] = [];
+    for (const row of this.db.prepare("SELECT fact FROM facts WHERE component=? ORDER BY cursor").iterate(component)) {
+      if (facts.length >= WORK_BATCH_ROWS) throw new Error("source_component_limit");
+      facts.push(JSON.parse(String(row.fact)) as WorkFact);
+    }
+    const result = attributeWorkFacts(facts, req.projects, req.nowMs, req.nowMs - WORK_WINDOW_MS);
+    return { facts: [...result.byProject].flatMap(([projectId, work]) => work.facts.filter(f => f.id === id).map(fact => ({ projectId, fact }))), rows: facts.length };
+  }
   summarize(req: WorkRequest, deadline: number) {
     const fold = workSummaryAccumulator(req.nowMs);
     let facts: WorkFact[] = [], batch: WorkFact[] = [], previous = -1, peak = 0, scanned = 0;

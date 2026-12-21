@@ -22,7 +22,7 @@ function continueBackfill() {
   setImmediate(step);
 }
 
-port.on("message", (m: { id: number; kind: "answer"; req: WorkRequest; deadline?: number } | { id: number; kind: "warm"; fromIso: string }) => {
+port.on("message", (m: { id: number; kind: "answer" | "target"; eventId?: string; req: WorkRequest; deadline?: number } | { id: number; kind: "warm"; fromIso: string }) => {
   if (m.kind === "warm") {
     try { work.warm(m.fromIso); } catch { /* the next request reports the failure */ }
     continueBackfill();
@@ -30,7 +30,7 @@ port.on("message", (m: { id: number; kind: "answer"; req: WorkRequest; deadline?
   }
   if (m.deadline !== undefined && Date.now() > m.deadline) { port.postMessage({ id: m.id, ok: false, expired: true }); return; }
   try {
-    const answer = work.answer(m.req);
+    const answer = m.kind === "target" && m.eventId ? work.target(m.req, m.eventId) : work.answer(m.req);
     port.postMessage({ id: m.id, ok: true, answer });
     if (!answer.complete) continueBackfill();
   } catch {

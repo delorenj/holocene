@@ -43,6 +43,7 @@ export function computeWork(facts: WorkFact[], projects: ProjectRecord[], nowMs:
 
 export type WorkRequest = { fromIso: string; nowMs: number; projects: ProjectRecord[] };
 export type WorkAnswer = { summary: WorkSummary; complete: boolean; truncated: boolean; rows: number; materializedRows: number; ms: number };
+export type TargetAnswer = ReturnType<ReturnType<typeof cachedWork>["target"]>;
 
 /** Scalar indexing is incremental and time-retained. Every answer streams the
  * index in complete causal components into bounded per-project summaries. */
@@ -59,6 +60,12 @@ export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; c
       const state = index.sync(req.fromIso, opts.untilComplete ? Infinity : BACKFILL_SLICE_MS);
       const answer = index.summarize(req, Date.now() + REQUEST_TIMEOUT_MS - BACKFILL_SLICE_MS);
       return { ...answer, complete: state.complete, truncated: false, ms: Math.round(performance.now() - started) };
+    },
+    target(req: WorkRequest, id: string) {
+      const started = performance.now(); seen = { fromMs: Date.parse(req.fromIso), at: Date.now() };
+      const state = index.sync(req.fromIso, opts.untilComplete ? Infinity : BACKFILL_SLICE_MS);
+      const result = state.complete ? index.target(req, id) : { facts: [], rows: 0 };
+      return { ...result, complete: state.complete, ms: Math.round(performance.now() - started) };
     },
     step(): boolean { return seen !== undefined && !index.sync(slid(), 1).complete; },
     warm(from: string) { seen = { fromMs: Date.parse(from), at: Date.now() }; index.sync(from, 0); },
@@ -77,7 +84,7 @@ function spawnReader(path: string, scratchRoot: string): Worker {
 export function workerWork(path: string, opts: { scratchBase?: string } = {}) {
   let worker: Worker | undefined;
   let seq = 0;
-  const pending = new Map<number, { resolve(a: WorkAnswer): void; reject(e: Error): void; timer: NodeJS.Timeout; worker: Worker }>();
+  const pending = new Map<number, { resolve(a: WorkAnswer | TargetAnswer): void; reject(e: Error): void; timer: NodeJS.Timeout; worker: Worker }>();
   /** Fails the requests sent to `from` (every request when absent); a new thread's requests outlive an old one's exit. */
   const failAll = (error: Error, from?: Worker) => {
     for (const [id, p] of pending) if (!from || p.worker === from) { clearTimeout(p.timer); pending.delete(id); p.reject(error); }
@@ -90,7 +97,7 @@ export function workerWork(path: string, opts: { scratchBase?: string } = {}) {
     const w = spawnReader(path, scratchRoot);
     w.once("exit", () => dropRoot(scratchRoot));
     w.unref();
-    w.on("message", (m: { id: number; ok: boolean; answer?: WorkAnswer; expired?: boolean }) => {
+    w.on("message", (m: { id: number; ok: boolean; answer?: WorkAnswer | TargetAnswer; expired?: boolean }) => {
       const p = pending.get(m.id); if (!p) return;
       pending.delete(m.id); clearTimeout(p.timer);
       if (m.ok && m.answer) p.resolve(m.answer); else p.reject(new Error(m.expired ? "work_reader_timeout" : "work_reader_failed"));
@@ -99,23 +106,22 @@ export function workerWork(path: string, opts: { scratchBase?: string } = {}) {
     w.on("error", gone); w.on("exit", gone);
     return w;
   };
+  const send = (req: WorkRequest, eventId?: string): Promise<WorkAnswer | TargetAnswer> => {
+    worker ??= start();
+    const id = ++seq, w = worker;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id); reject(new Error("work_reader_timeout"));
+        if (worker === w) worker = undefined;
+        failAll(new Error("work_reader_timeout"), w); void w.terminate();
+      }, REQUEST_TIMEOUT_MS);
+      timer.unref(); pending.set(id, { resolve, reject, timer, worker: w });
+      w.postMessage({ id, kind: eventId === undefined ? "answer" : "target", req, eventId, deadline: Date.now() + REQUEST_TIMEOUT_MS });
+    });
+  };
   return {
-    request(req: WorkRequest): Promise<WorkAnswer> {
-      worker ??= start();
-      const id = ++seq, w = worker;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id); reject(new Error("work_reader_timeout"));
-          if (worker === w) worker = undefined;
-          failAll(new Error("work_reader_timeout"), w);
-          void w.terminate();
-        }, REQUEST_TIMEOUT_MS);
-        timer.unref();
-        pending.set(id, { resolve, reject, timer, worker: w });
-        // The thread skips a request whose caller already gave up, so a slow catch-up never queues attributions.
-        w.postMessage({ id, kind: "answer", req, deadline: Date.now() + REQUEST_TIMEOUT_MS });
-      });
-    },
+    request(req: WorkRequest): Promise<WorkAnswer> { return send(req) as Promise<WorkAnswer>; },
+    target(req: WorkRequest, eventId: string): Promise<TargetAnswer> { return send(req, eventId) as Promise<TargetAnswer>; },
     /** Starts the thread and its backward read now, so the window is held before anyone asks. */
     warm(fromIso: string) { worker ??= start(); worker.postMessage({ id: 0, kind: "warm", fromIso }); },
     /** Ends the thread and removes every scratch directory this client created, whether or not an exit event ran. */

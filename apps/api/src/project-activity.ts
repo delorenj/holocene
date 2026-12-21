@@ -16,7 +16,7 @@ import {
   type ActivityRow, type CrankBinding, type ProjectModeView, type ProjectTimeline,
   type TimelineCoverage, type TimelineWindow, type WorkSummary
 } from "./project-activity-model.js";
-import { cachedWork, computeWork, toWorkFact, workerWork } from "./project-activity-work.js";
+import { cachedWork, computeWork, toWorkFact, workerWork, type TargetAnswer } from "./project-activity-work.js";
 import { sweepStaleScratch } from "./project-activity-scratch.js";
 import { googleOperator } from "./auto-enrollment-auth.js";
 import { configuredPrivateReadAuth, type PrivateReadAuth } from "./genesis-private-read-auth.js";
@@ -79,6 +79,7 @@ export type ProjectActivityDeps = {
   events(afterIso: string, limit: number): EventRead;
   sourceRecord?(id: string): { id: string; type: string; time: string | null; producer: string | null; source: string | null; cursor: number; collectedAt: string } | null;
   collectionCursor?(): number;
+  sourceTarget?(fromIso: string, nowMs: number, projects: ProjectRecord[], id: string): Promise<TargetAnswer & Omit<EventRead, "rows" | "capped">>;
   /** Attributed work for the window. Defaults to attributing `events` rows in process. */
   work?(fromIso: string, nowMs: number, projects: ProjectRecord[]): Promise<WorkRead>;
   boardUrl?(project: ProjectRecord): string | undefined;
@@ -147,20 +148,20 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
 
 /** Work through the shared row cache: in process for a test store (whole window read before answering),
  * or through the reader thread for the live store. Freshness metadata is read after the answer. */
-export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number; scratchBase?: string } = {}): NonNullable<ProjectActivityDeps["work"]> & { warm?(fromIso: string): void; close?(): Promise<void> } {
+export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number; scratchBase?: string } = {}): NonNullable<ProjectActivityDeps["work"]> & { target: NonNullable<ProjectActivityDeps["sourceTarget"]>; warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
     const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
     return Object.assign(async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
       const answer = local.answer({ fromIso, nowMs, projects });
       return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
-    }, { close: async () => local.close() });
+    }, { target: async (fromIso: string, nowMs: number, projects: ProjectRecord[], id: string) => ({ ...local.target({ fromIso, nowMs, projects }, id), ...storeEventMeta(store, fromIso, opts.observation) }), close: async () => local.close() });
   }
   const reader = workerWork(store.path, { scratchBase: opts.scratchBase });
   const work = async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
     const answer = await reader.request({ fromIso, nowMs, projects });
     return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
   };
-  return Object.assign(work, { warm: (fromIso: string) => reader.warm(fromIso), close: () => reader.close() });
+  return Object.assign(work, { target: async (fromIso: string, nowMs: number, projects: ProjectRecord[], id: string) => ({ ...await reader.target({ fromIso, nowMs, projects }, id), ...storeEventMeta(store, fromIso, opts.observation) }), warm: (fromIso: string) => reader.warm(fromIso), close: () => reader.close() });
 }
 
 /** The plain path: one capped `events` read, attributed on this thread. */
@@ -195,7 +196,7 @@ export function defaultProjectActivityDeps(sources: {
   work.warm?.(new Date(Date.now() - WORK_WINDOW_MS).toISOString());
   return {
     projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
-    events: storeEvents(sources.store, sources.collection), sourceRecord: storeSourceRecord(sources.store), collectionCursor: () => sources.store.cursor, work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
+    events: storeEvents(sources.store, sources.collection), sourceRecord: storeSourceRecord(sources.store), collectionCursor: () => sources.store.cursor, sourceTarget: work.target, work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
     boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
     now: Date.now, close: async () => { await work.close?.(); }
   };
@@ -312,6 +313,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
   async function collect() {
     const now = deps.now();
     const fromIso = new Date(now - WORK_WINDOW_MS).toISOString();
+    const cursorBefore = deps.collectionCursor?.();
     const [reg, cr] = await Promise.all([registry(now), crank(now)]);
     const keys = new Set(reg.projects.map((p) => `${p.id}:${p.repoPath}`));
     for (const key of modeCache.keys()) if (!keys.has(key)) modeCache.delete(key);
@@ -337,7 +339,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       ...("ms" in time ? { snapshotAt: read.lastEventAt, ageSeconds: Math.max(0, Math.floor((readNow - time.ms) / 1000)) } : {})
     };
     const sources: ProjectSources = { registry: reg.source, crank: cr.source, events };
-    return { now, fromIso, reg, attribution, presence, coverage, sources };
+    return { now, fromIso, reg, attribution, presence, coverage, sources, cursorBefore, cursorAfter: deps.collectionCursor?.() };
   }
   // One bounded source snapshot for ALL routes/windows. Mixed concurrent GETs
   // share the executable/registry/event read and the same observation time.
@@ -406,26 +408,20 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
       projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
   }
-  // Concurrent source reads share the same full attribution. This is only an
-  // interim guard against fan-out; a targeted reader is still needed.
-  let sourceInflight: Promise<Snapshot> | undefined;
-  function sourceSnapshot() {
-    sourceInflight ??= collect().finally(() => { sourceInflight = undefined; });
-    return sourceInflight;
-  }
+  // Source inspection never starts a fleet-wide attribution. It requires the
+  // already-built timeline snapshot and revalidates its cursor and registry.
   const registryIdentity = (projects: ProjectRecord[]) => JSON.stringify(projects.map(p => [p.id, p.repoPath]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
   async function source(segment: string, window: TimelineWindow, id: string) {
     const parsed = parseProjectSegment(segment);
     if ("error" in parsed || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(id)) return { status: 400, error: "Invalid source identity." };
     try {
-      if (!deps.collectionCursor || !deps.sourceRecord) return { status: 503, error: "Source unavailable." };
+      if (!deps.collectionCursor || !deps.sourceRecord || !deps.sourceTarget) return { status: 503, error: "Source unavailable." };
       const before = deps.collectionCursor();
-      const s = await sourceSnapshot();
-      const current = await registry(deps.now());
-      if (current.source.state !== "ok" || registryIdentity(current.projects) !== registryIdentity(s.reg.projects))
-        return { status: 503, error: "Project registry changed; retry." };
+      const s = cached?.value;
+      if (!s || s.cursorBefore !== before || s.cursorAfter !== before || deps.now() - cached!.at >= (deps.snapshotTtlMs ?? CACHE_TTL_MS))
+        return { status: 503, error: "Timeline proof unavailable or changed; refresh." };
       if (s.reg.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting project identity." };
-      if (s.sources.registry.state !== "ok" || s.sources.events.state !== "ok" || s.coverage.capped || deps.collectionCursor() !== before)
+      if (s.sources.registry.state !== "ok" || s.sources.events.state !== "ok" || s.coverage.capped)
         return { status: 503, error: "Source stale, partial or changing; retry." };
       if (!s.reg.projects.some(p => p.id === parsed.id)) return { status: 404, error: "Project unavailable." };
       const selectedWindow = s.attribution.byProject.get(parsed.id)?.windows[window];
@@ -433,7 +429,17 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
         return { status: 503, error: "Source window sampled; retry with a narrower window." };
       const matches = selectedWindow?.facts.filter(f => f.id === id) ?? [];
       if (matches.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
-      const fact = matches[0], row = deps.sourceRecord(id), now = deps.now();
+      const target = await deps.sourceTarget(s.fromIso, deps.now(), s.reg.projects, id);
+      const current = await registry(deps.now());
+      const now = deps.now(), observed = validFactTime(target.lastEventAt, now);
+      if (cached?.value !== s || now - cached.at >= (deps.snapshotTtlMs ?? CACHE_TTL_MS) || current.source.state !== "ok" || registryIdentity(current.projects) !== registryIdentity(s.reg.projects) ||
+          deps.collectionCursor() !== before || !target.complete || target.historyGapAt || target.collection?.state !== "live" ||
+          target.collection.catching_up || target.collection.pending !== 0 || !("ms" in observed) || now - observed.ms > SOURCE_STALE_MS)
+        return { status: 503, error: "Source stale, partial or changing; retry." };
+      const fact = matches[0], found = target.facts;
+      if (found.length !== 1 || found[0].projectId !== parsed.id || JSON.stringify(found[0].fact) !== JSON.stringify(fact))
+        return { status: 409, error: "Source attribution changed; refresh." };
+      const row = deps.sourceRecord(id);
       if (!row || row.type !== fact.type || !row.time || Date.parse(row.time) !== Date.parse(fact.at) ||
           Date.parse(fact.at) < now - TIMELINE_WINDOW_MS[window] || Date.parse(fact.at) > now || deps.collectionCursor() !== before)
         return { status: 409, error: "Source expired or changed; retry." };
