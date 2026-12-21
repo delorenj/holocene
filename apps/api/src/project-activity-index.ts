@@ -37,6 +37,7 @@ export class WorkIndex {
   /** The index holds every work row with low <= cursor <= high that the source retained when it was read. */
   private low = 0;
   private high = -1;
+  stats = { sync: 0, summarize: 0, target: 0 };
   /** Full rebuilds so far. A healthy collection never adds to it; only a real in-window deletion does. */
   rebuilds = 0;
   private readonly pick;
@@ -78,6 +79,7 @@ export class WorkIndex {
       this.db.exec("COMMIT");
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
+  invalidate() { this.reset(this.store.cursor); this.rebuilds++; }
   private reset(head: number) {
     this.db.exec("DELETE FROM facts; DELETE FROM keys"); this.low = head + 1; this.high = head;
   }
@@ -85,6 +87,7 @@ export class WorkIndex {
     return Number(this.db.prepare("SELECT COUNT(*) AS n FROM facts WHERE cursor>=? AND cursor<=?").get(this.low, this.high)!.n);
   }
   sync(fromIso: string, budgetMs: number) {
+    this.stats.sync++;
     const head = this.store.cursor;
     if (this.high < 0) this.reset(head);
     else if (head < this.high) {
@@ -126,6 +129,7 @@ export class WorkIndex {
   }
   /** Inspect only the causal component containing this event; oversized components fail closed. */
   target(req: WorkRequest, id: string) {
+    this.stats.target++;
     const component = this.pick.get(`e:${id}`)?.component;
     if (typeof component !== "number") return { facts: [], rows: 0 };
     const facts: WorkFact[] = [];
@@ -137,6 +141,7 @@ export class WorkIndex {
     return { facts: [...result.byProject].flatMap(([projectId, work]) => work.facts.filter(f => f.id === id).map(fact => ({ projectId, fact }))), rows: facts.length };
   }
   summarize(req: WorkRequest, deadline: number) {
+    this.stats.summarize++;
     const fold = workSummaryAccumulator(req.nowMs);
     let facts: WorkFact[] = [], batch: WorkFact[] = [], previous = -1, peak = 0, scanned = 0;
     const flush = () => {

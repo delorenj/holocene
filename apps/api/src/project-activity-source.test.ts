@@ -7,7 +7,7 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { EventStore } from "./event-store.js";
 import { registerHttpPolicy } from "./http-policy.js";
-import { createProjectActivity, registerProjectActivityRoutes, storeEvents, storeSourceRecord, storeWork } from "./project-activity.js";
+import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes, storeEvents, storeSourceRecord, storeWork } from "./project-activity.js";
 
 const origin = "https://fixture.example";
 const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -98,10 +98,12 @@ test("targeted reader isolates the causal component amid unrelated indexed volum
   }
   const work = storeWork(store, { observation: () => ({ state: "live", catching_up: false, pending: 0 }) });
   try {
-    const result = await work.target(new Date(Date.now() - 3 * 86400_000).toISOString(), Date.now(), projects, "target");
+    const from = new Date(Date.now() - 3 * 86400_000).toISOString();
+    await work(from, Date.now(), projects);
+    const result = await work.target(from, Date.now(), projects, "target");
     assert.equal(result.complete, true); assert.equal(result.rows, 1);
     assert.equal(result.facts.length, 1); assert.equal(result.facts[0].projectId, "alpha");
-    assert.equal((await work.target(new Date(Date.now() - 3 * 86400_000).toISOString(), Date.now(), projects, "missing")).facts.length, 0);
+    assert.equal((await work.target(from, Date.now(), projects, "missing")).facts.length, 0);
   } finally { await work.close?.(); store.close(); }
 });
 
@@ -112,7 +114,51 @@ test("targeted source reader works through the file-backed reader thread", async
   store.ingest({ stream: "fixture", sequence: 1, subject: "fixture", data: new TextEncoder().encode(JSON.stringify(envelope)) });
   const work = storeWork(store, { thread: true, scratchBase: dir, observation: () => ({ state: "live", catching_up: false, pending: 0 }) });
   try {
-    const answer = await work.target(new Date(Date.now() - 3 * 86400_000).toISOString(), Date.now(), [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }], "thread-target");
+    const from = new Date(Date.now() - 3 * 86400_000).toISOString();
+    const projects = [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }];
+    await work(from, Date.now(), projects);
+    const answer = await work.target(from, Date.now(), projects, "thread-target");
     assert.equal(answer.complete, true); assert.equal(answer.rows, 1); assert.equal(answer.facts[0]?.projectId, "alpha");
   } finally { await work.close?.(); store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("file worker route refreshes proof on unrelated append without source range traversals", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "holoc133-route-")); const store = new EventStore(join(dir, "events.sqlite"));
+  let seq = 0;
+  const put = (id: string, type: string, data: object, extra: object = {}) => {
+    const envelope = { id, type, time: new Date(now - 1000).toISOString(), producer: "hermes-agent:director", source: "fixture", data, ...extra };
+    store.ingest({ stream: "fixture", sequence: ++seq, subject: "fixture", data: new TextEncoder().encode(JSON.stringify(envelope)) });
+  };
+  put("anchor", "bloodbank.agent.invocation.started", { working_directory: "/repos/alpha", invocation_id: "run-alpha" });
+  put("child", "bloodbank.agent.tool.completed", { parent_invocation_id: "run-alpha", outcome: "success" }, { causationid: "anchor" });
+  for (let i = 0; i < 2001; i++) put(`noise-${i}`, "bloodbank.conversation.turn.completed", { working_directory: "/repos/beta" });
+  const projects = [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }, { id: "beta", name: "Beta", repoPath: "/repos/beta", indexed: true }];
+  const deps = defaultProjectActivityDeps({ projects: async () => ({ projects }), store, collection: () => ({ state: "live", catching_up: false, pending: 0 }) });
+  deps.crank = async () => "[]"; deps.declaration = async () => ({ commit: "x" });
+  const target = deps.sourceTarget!; const measurements: Awaited<ReturnType<typeof target>>[] = [];
+  deps.sourceTarget = async (...args) => { const out = await target(...args); measurements.push(out); return out; };
+  const app = Fastify(); registerProjectActivityRoutes(app, createProjectActivity(deps), auth); registerHttpPolicy(app);
+  const timeline = "/api/modules/project-activity/alpha/timeline?window=24h", source = "/api/modules/project-activity/alpha/source/24h/child";
+  const get = (url: string) => app.inject({ url, headers });
+  try {
+    assert.equal((await get(timeline)).statusCode, 200);
+    assert.equal((await get(source)).statusCode, 200);
+    const baseline = measurements.at(-1)!; assert.equal(baseline.rows, 2);
+    const simultaneous = await Promise.all([get(source), get(source), get(source)]);
+    assert.ok(simultaneous.every(r => r.statusCode === 200));
+    for (const result of measurements.slice(-3)) {
+      assert.equal(result.rows, 2); assert.equal(result.readerOps.sync, baseline.readerOps.sync); assert.equal(result.readerOps.summarize, baseline.readerOps.summarize);
+    }
+    for (let i = 0; i < 3; i++) {
+      put(`extra-${i}`, "bloodbank.conversation.turn.completed", { working_directory: "/repos/beta" });
+      assert.equal((await get(source)).statusCode, 503);
+      const fresh = await get(timeline); assert.equal(fresh.statusCode, 200); assert.ok(fresh.json().work.some((f: { id: string }) => f.id === "child"));
+      const recovered = await get(source); assert.equal(recovered.statusCode, 200, recovered.body);
+      const before = measurements.at(-1)!.readerOps; assert.equal((await get(source)).statusCode, 200);
+      const after = measurements.at(-1)!.readerOps; assert.equal(after.sync, before.sync); assert.equal(after.summarize, before.summarize);
+    }
+    store.db.prepare("DELETE FROM events WHERE event_id=?").run("anchor");
+    assert.notEqual((await get(source)).statusCode, 200);
+    await get(timeline); assert.notEqual((await get(source)).statusCode, 200);
+  } finally { await app.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
