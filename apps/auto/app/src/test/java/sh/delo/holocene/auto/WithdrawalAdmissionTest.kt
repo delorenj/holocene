@@ -20,6 +20,25 @@ class WithdrawalAdmissionTest {
         AudioGeneration(gen, key, digest, bytes.size.toLong(), "car", "device", rev)
     private fun install(reader: Reader, gate: WithdrawalAdmission, raw: String): Boolean { reader.raw = raw; return gate.snapshot(raw) }
 
+    /** Captured from HOLOC-141 SummaryProducer -> Authority.snapshot using its disposable test transport. */
+    @Test fun producerSummaryWireParsesButCannotBeAdmittedWithoutSummaryDeadlineContract() {
+        val reader = object : WithdrawalAuthority {
+            override val routeId = "car"
+            override val enrollmentId = "enroll"
+            var raw: String? = null
+            override fun readSnapshot() = raw
+        }
+        val active = """{"version":"earshot-withdrawal.v1","route_id":"car","enrollment_id":"enroll","revision":1,"active":[{"channel":"summary","key":"summary/a.ogg","generation":"bfe7fe8a490045cdb354d04aef762f35","sha256":"37cc3d748a36a78dec27525a1b0dbc36486f134a58425b2e555a6bd034280369","size":9,"published_at":"2026-12-23T00:00:00.000Z"}],"withdrawals":[]}"""
+        val withdrawn = """{"version":"earshot-withdrawal.v1","route_id":"car","enrollment_id":"enroll","revision":2,"active":[],"withdrawals":[{"request_id":"bd3af0b75304436b8266a7620187b0ad","channel":"summary","key":"summary/a.ogg","generation":"bfe7fe8a490045cdb354d04aef762f35"}]}"""
+        val g = AudioGeneration("bfe7fe8a490045cdb354d04aef762f35", "summary/a.ogg", "37cc3d748a36a78dec27525a1b0dbc36486f134a58425b2e555a6bd034280369", 9, "car", "enroll", 1)
+        val gate = WithdrawalAdmission(reader)
+        reader.raw = active; assertTrue(gate.snapshot(active))
+        assertFalse(gate.allows(g, "ogg bytes".toByteArray(), "summary"))
+        assertFalse(gate.allows(g, "ogg bytes".toByteArray(), "replies"))
+        reader.raw = withdrawn; assertTrue(gate.snapshot(withdrawn))
+        assertFalse(gate.allows(g, "ogg bytes".toByteArray(), "summary"))
+    }
+
     @Test fun trustedCompleteSnapshotAndBytesAreRequired() {
         val reader = Reader(); val gate = WithdrawalAdmission(reader); val raw = snapshot(1); val g = generation()
         assertFalse(WithdrawalAdmission().snapshot(raw))
