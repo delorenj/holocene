@@ -100,6 +100,21 @@ internal class NativeAudioPath(
         }
     }
 
+    /** A governed reply attempt uses an opaque queue identity distinct from its authority-owned delivery key. */
+    fun replyAttempt(attemptId: String, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+                     allowed: () -> Boolean, denied: (String) -> Unit) {
+        if (generation == null) { denied(UNAVAILABLE); return }
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("replies", clip, attemptId, denied) { lease ->
+            if (!allowed()) { denied("privacy_hold"); false }
+            else {
+                clip.lease = lease
+                arbiter.offer(Utterance(attemptId, SpeechKind.REPLY, listOf(clip),
+                    stillValid = { allowed() && permits(clip.bytes, clip.generation, "replies") }).also { it.governedAttempt = true })
+            }
+        }
+    }
+
     fun replyChunk(id: String, index: Int, total: Int, bytes: ByteArray, ext: String, generation: AudioGeneration?,
                    beforeOffer: (() -> Unit)? = null, denied: ((String) -> Unit)? = null) {
         val clip = SpeechPart.Clip(bytes, ext, generation)
@@ -166,7 +181,8 @@ internal class NativeAudioPath(
     }
 
     /** Hand one clip to the player under its lease. A clip without a live lease never plays. */
-    private fun playClip(id: String, clip: SpeechPart.Clip, channel: String, keepFocus: Boolean, fail: (String) -> Unit) {
+    private fun playClip(id: String, clip: SpeechPart.Clip, channel: String, keepFocus: Boolean,
+                         valid: () -> Boolean = { true }, fail: (String) -> Unit) {
         val lease = clip.lease
         if (lease == null || !lease.live) { fail(UNAVAILABLE); return }
         // A handle whose release could not be confirmed (by any earlier player or host of this process) may still be
@@ -175,7 +191,7 @@ internal class NativeAudioPath(
             controller.maintain(); lease.discard(); fail("player_release_unconfirmed"); return
         }
         player.playLeased(id, clip.bytes, clip.ext, keepFocus, false, null,
-            { permits(clip.bytes, clip.generation, channel) }, lease)
+            { valid() && permits(clip.bytes, clip.generation, channel) }, lease)
     }
 
     /**
@@ -189,7 +205,7 @@ internal class NativeAudioPath(
             if (!valid()) { reconcile(); return@begin }
             val clip = u.parts.filterIsInstance<SpeechPart.Clip>().firstOrNull()
             if (!ok || clip == null) post { if (arbiter.current === u) arbiter.cancel(u.id, UNAVAILABLE) }
-            else playClip(u.id, clip, channel, false) { why -> onClip(u.id, "error", why) }
+            else playClip(u.id, clip, channel, false, { valid() && (u.stillValid?.invoke() != false) }) { why -> onClip(u.id, "error", why) }
         }
     }
 

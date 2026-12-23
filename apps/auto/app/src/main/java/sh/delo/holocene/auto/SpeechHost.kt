@@ -28,6 +28,13 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     private val player = ReplyPlayer.forAndroid(context) { main.post(it) }
     val arbiter = SpeechArbiter({ SystemClock.elapsedRealtime() }, this)
     private val audio = NativeAudioPath(arbiter, nativeWithdrawal, player) { main.post(it) }
+    internal val governedAttempts = GovernedReplyAttempts(
+        allowed = { arbiter.privateAllowed() },
+        reserve = { id, bytes, ext, generation, allowed, denied -> audio.replyAttempt(id, bytes, ext, generation, allowed, denied) },
+        stop = { id -> audio.noteStop(id); arbiter.cancel(id) },
+        emit = { page, request, handle, phase -> onGovernedPhase?.invoke(page, request, handle, phase) },
+    )
+    internal var onGovernedPhase: ((String, String, String, String) -> Unit)? = null
     private var step = 0
     /** Seconds of the chunked reply played so far (its chunks' durations), reported with its end. */
     private var streamSeconds = 0.0
@@ -93,9 +100,11 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
             return
         }
         if (u == null || u.id != id) return
-        if (u.kind == SpeechKind.REPLY) onReplyPhase?.invoke(id, phase, detail)
+        val governed = u.governedAttempt
+        if (governed) governedAttempts.phase(id, phase)
+        if (u.kind == SpeechKind.REPLY && !governed) onReplyPhase?.invoke(id, phase, detail)
         if (u.kind == SpeechKind.SUMMARY && phase == "error") onSummaryPhase?.invoke("unavailable")
-        if (phase == "ended" || phase == "error") arbiter.finished(id, if (phase == "error") "error:$detail" else "")
+        if (phase == "ended" || phase == "error") arbiter.finished(id, if (phase == "error") "error:${if (governed) "unavailable" else detail}" else "")
     }
 
     override fun play(u: Utterance) {
@@ -179,11 +188,12 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     override fun halt(u: Utterance, reason: String) {
         step++
         if (u.chunks > 0 || u.parts.any { it is SpeechPart.Clip }) player.stop() else feedback.stop()
-        if (u.kind == SpeechKind.REPLY) onReplyPhase?.invoke(u.id, "deferred", reason)
+        if (u.kind == SpeechKind.REPLY && !u.governedAttempt) onReplyPhase?.invoke(u.id, "deferred", reason)
         if (u.privateReadback) onPrivatePhase?.invoke(u.id, if (reason == "privacy_hold") "held" else "cancelled")
     }
 
     override fun decision(d: SpeechDecision) {
+        governedAttempts.decision(d)
         if (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty())) heardCallbacks.remove(d.id)
         val wall = System.currentTimeMillis()
         Log.i(TAG, "${d.action} ${d.kind} id=${d.id} memo=${d.memoId ?: "-"} seq=${d.seq} mic=${d.mic} reason=${d.reason} at=$wall")
@@ -224,6 +234,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
      * send it again (that would cut a resumed start and say its beginning twice: HOLOC-95 F-Q8).
      */
     private fun privacyEdge() {
+        if (!arbiter.privateAllowed()) governedAttempts.cancelAll()
         arbiter.privacyChanged()
         if (!arbiter.privateAllowed()) arbiter.queued.filter { it.privateReadback }.forEach { onPrivatePhase?.invoke(it.id, "held") }
     }
@@ -300,6 +311,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
 
     /** Stop what plays, say [prompt] (if any), then [ready]: the mic opens once the speakers are quiet (SpeechTail). */
     fun arm(prompt: List<SpeechPart>?, ready: () -> Unit) {
+        governedAttempts.cancelAll()
         val id = "arm:${SystemClock.elapsedRealtime()}"
         val seq = ++armSeq
         // Exclusive focus first, before anything of ours plays: the car pauses or mutes whatever else is playing (the
@@ -325,6 +337,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     }
 
     fun recordingStarted() {
+        governedAttempts.cancelAll()
         stopSummary()
         recordingFocus.acquire() // a no-op after arm(); the page's getUserMedia fallback opens a mic without arming
         arbiter.recordingStarted()
@@ -347,6 +360,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
 
     fun reset() {
         arbiter.reset()
+        governedAttempts.cancelAll()
         recordingFocus.release()
         main.removeCallbacksAndMessages(null)
         // After the wipe, never before: it also deleted this path's coalesced posts (reconcile, adopt, a grant's drain),

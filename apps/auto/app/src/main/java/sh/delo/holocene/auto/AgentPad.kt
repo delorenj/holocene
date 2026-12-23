@@ -279,6 +279,11 @@ class AgentPadHost(
     init {
         speech.onPrivatePhase = { id, phase -> js("window.__hnPrivateUi&&window.__hnPrivateUi(${org.json.JSONObject.quote(id)},${org.json.JSONObject.quote(phase)})") }
         speech.onReplyPhase = { id, phase, detail -> js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'$phase',${org.json.JSONObject.quote(detail)})") }
+        speech.onGovernedPhase = { page, request, handle, phase ->
+            if (page == digestPageNonce && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)})window.__hnGovernedReply&&window.__hnGovernedReply(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
+            }
+        }
         speech.onDecision = { json -> js("window.__hnSpeech&&window.__hnSpeech($json)") }
     }
     private val prefs = PadPrefs.forContext(activity)
@@ -395,6 +400,7 @@ class AgentPadHost(
         focusBridge.interrupt()
         focusPending = false
         capture.cancel("teardown")
+        speech.governedAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -452,6 +458,7 @@ class AgentPadHost(
         digestFocused = false
         speech.clearPrivate()
         focusBridge.interrupt()
+        speech.governedAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -834,6 +841,23 @@ class AgentPadHost(
         @JavascriptInterface fun stopReply() {
             activity.runOnUiThread { speech.stopReply(null) }
         }
+
+        /** Versioned, handle-correlated governed REPLY protocol; it does not authorize SUMMARY audio. */
+        @JavascriptInterface fun governedReplyVersion(): Int = 1
+
+        @JavascriptInterface fun offerGovernedReply(request: String, b64: String, ext: String, generation: String?, nonce: String) {
+            val bytes = if (b64.length <= 3_000_000) try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { null } else null
+            activity.runOnUiThread {
+                if (!trustedPage(nonce)) return@runOnUiThread
+                val metadata = WithdrawalAdmission.metadata(generation)
+                val usable = bytes?.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 } ?: byteArrayOf()
+                speech.governedAttempts.offer(nonce, request, usable, ReplyFocus.ext(ext), metadata)
+            }
+        }
+
+        @JavascriptInterface fun cancelGovernedReply(handle: String, nonce: String) { activity.runOnUiThread {
+            if (trustedPage(nonce)) speech.governedAttempts.cancel(nonce, handle)
+        } }
 
         /** Speech queue protocol version; the page feature-detects the calls below with it. */
         /** 2: playReplyChunk (chunked replies). */
