@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import vm from 'node:vm'
-import { WingmanSummary } from './wingman-summary.ts'
+const { WingmanSummary } = await import(process.env.HOLOC139_SUMMARY_MODULE || './wingman-summary.ts')
 import type { Admission } from './operator.ts'
 
 const android = readFileSync(new URL('../../auto/app/src/main/java/sh/delo/holocene/auto/AgentPad.kt', import.meta.url), 'utf8')
@@ -16,7 +16,7 @@ const generation = { generation_id: 'test-generation', key: 'replies/test-summar
 const answer = () => ({ status: 200, data: { ok: true, text, audio_b64: 'T2dnUw==', ext: 'ogg', generation } })
 const turn = () => new Promise<void>(resolve => setImmediate(resolve))
 
-function fixture(request: () => Promise<any> = async () => answer(), startTimeoutMs = 1000) {
+function fixture(request: () => Promise<any> = async () => answer(), startTimeoutMs = 1000, completionTimeoutMs = 1000) {
   let gate: Admission = { ready: true, allowed: true, transitions: [] }
   const listeners = new Set<() => void>()
   const statuses: string[] = [], texts: [string, string][] = [], busy: (string | undefined)[] = []
@@ -35,13 +35,14 @@ function fixture(request: () => Promise<any> = async () => answer(), startTimeou
       privateSpeechAdmission(raw: string, nonce: string) { assert.equal(nonce, 'test-page'); assert.deepEqual(JSON.parse(raw), gate) },
     },
   }
-  const player = new WingmanSummary({
+  const options = {
     host, request, text: (key, value) => texts.push([key, value]), status: value => statuses.push(value),
-    busy: key => busy.push(key), startTimeoutMs,
+    busy: key => busy.push(key), startTimeoutMs, completionTimeoutMs,
     observer: { admission: () => gate, subscribe: listener => { listeners.add(listener); listener(); return () => { listeners.delete(listener) } } },
-  })
+  }
+  const player = new WingmanSummary(options)
   player.open()
-  return { player, host, statuses, texts, calls, busy, get stops() { return stops },
+  return { player, options, host, statuses, texts, calls, busy, get stops() { return stops },
     throwBridge() { bridgeThrows = true },
     gate(value: Admission) { gate = value; for (const listener of listeners) listener() },
     async phase(phase: string, detail = '', id = generation.key) { await turn(); host.__hnPlayback?.(id, phase, detail) },
@@ -211,4 +212,67 @@ test('unmount restores prior callback and ignores stale replies', async () => {
   f.player.close()
   assert.equal(f.host.__hnPlayback, undefined)
   assert.equal(f.stops, 1)
+})
+
+test('close/new controller on the same window fences same-key NEW generation and old callbacks', async () => {
+  const f = fixture()
+  await f.player.run('old-project')
+  const oldCallback = f.host.__hnPlayback
+  f.player.close()
+  const newer = answer()
+  newer.data.generation = { ...generation, generation_id: 'new-generation', revision: 2 }
+  const remounted = new WingmanSummary({ ...f.options, request: async () => newer })
+  remounted.open()
+  try {
+    await remounted.run('new-project')
+    assert.equal(f.calls.length, 1, 'a new controller must not offer the old callback key again')
+    assert.equal(f.stops, 1, 'close must stop/fence the old pending native reservation')
+    assert.match(f.statuses.at(-1)!, /Audio needs a fresh delivery/)
+    await f.phase('ended'); await f.phase('started')
+    oldCallback(generation.key, 'ended', '')
+    assert.ok(!f.statuses.includes('Summary read.'))
+    assert.equal(f.busy.at(-1), undefined)
+  } finally { remounted.close() }
+})
+
+test('ended before legitimate started does not read or clear the pending stop fence', async () => {
+  const f = fixture()
+  try {
+    await f.player.run('green-in-between')
+    await f.phase('ended')
+    assert.ok(!f.statuses.includes('Summary read.'))
+    assert.equal(f.busy.at(-1), 'green-in-between')
+    f.player.cancel()
+    assert.equal(f.stops, 1, 'an out-of-order terminal must not suppress stopReply for pending admission')
+    await f.phase('started'); await f.phase('ended')
+    assert.ok(!f.statuses.includes('Summary read.'))
+  } finally { f.player.close() }
+})
+
+test('completion watchdog survives redundant started; next different-key delivery works', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let response = answer()
+  const f = fixture(async () => response, 1000, 20)
+  try {
+    await f.player.run('old-project')
+    await f.phase('started')
+    t.mock.timers.tick(15)
+    await f.phase('started')
+    t.mock.timers.tick(6)
+    assert.match(f.statuses.at(-1)!, /Audio did not finish/)
+    assert.equal(f.stops, 1)
+    assert.equal(f.busy.at(-1), undefined)
+    assert.equal(f.statuses.filter(s => s === 'Reading summary.').length, 1, 'duplicate started is idempotent')
+    response = answer()
+    response.data.generation = { ...generation, key: 'replies/next-summary.ogg', generation_id: 'next-generation' }
+    await f.player.run('next-project')
+    await f.phase('ended'); await f.phase('started') // callbacks for OLD key
+    assert.equal(f.busy.at(-1), 'next-project')
+    assert.ok(!f.statuses.includes('Summary read.'))
+    await f.phase('started', '', response.data.generation.key)
+    await f.phase('ended', '', response.data.generation.key)
+    await f.phase('ended', '', response.data.generation.key)
+    assert.equal(f.statuses.filter(s => s === 'Summary read.').length, 1)
+    assert.equal(f.busy.at(-1), undefined)
+  } finally { f.player.close() }
 })

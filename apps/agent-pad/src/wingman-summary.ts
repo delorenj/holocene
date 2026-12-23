@@ -10,6 +10,8 @@ type Host = {
   }
   __hnDigestNonce?: string
   __hnPlayback?: (id: string, phase: string, detail: string) => void
+  /** Document/window lifetime, deliberately NOT reset by React remount or a native page nonce change. */
+  __hnWingmanSummaryOfferedKeys?: Set<string>
 }
 type Options = {
   host: Host
@@ -19,6 +21,7 @@ type Options = {
   status(text: string): void
   busy(key?: string): void
   startTimeoutMs?: number
+  completionTimeoutMs?: number
 }
 
 /** Text generation and native audio delivery are different outcomes. No UI-TTS summary fallback.
@@ -27,24 +30,41 @@ type Options = {
  */
 export class WingmanSummary {
   private options: Options
-  private active?: { key: string; id?: string; offered: boolean; timer?: ReturnType<typeof setTimeout> }
+  private active?: { key: string; id?: string; offered: boolean; phase: 'requesting' | 'admitting' | 'playing'; timer?: ReturnType<typeof setTimeout> }
   private unsubscribe?: () => void
   private previous?: Host['__hnPlayback']
   private callback?: Host['__hnPlayback']
-  // __hnPlayback identifies only the native reply key, not the page attempt. Never let a late
-  // callback for an interrupted delivery finish a retry that reused that same key.
-  private offeredKeys = new Set<string>()
-  constructor(options: Options) { this.options = options }
+  private opened = false
+  private offeredKeys?: Set<string>
+  constructor(options: Options) {
+    this.options = options
+    // Native reports only key/phase/detail, not generation. Every Summary instance in THIS window
+    // must burn a key once offered, including when the offer never started. Do not reset on close,
+    // end, timeout, nonce rotation or module reload. This is NOT persistent same-key support across
+    // full document/native replacement; that requires an actual end-to-end callback identity seam.
+    const host = options.host
+    if (host.__hnWingmanSummaryOfferedKeys === undefined) {
+      try { Object.defineProperty(host, '__hnWingmanSummaryOfferedKeys', { value: new Set<string>() }) }
+      catch { /* without a window-lifetime fence no offer is safe */ }
+    }
+    if (host.__hnWingmanSummaryOfferedKeys instanceof Set) this.offeredKeys = host.__hnWingmanSummaryOfferedKeys
+  }
 
   open() {
+    if (this.opened) return
+    this.opened = true
     const host = this.options.host
     this.previous = host.__hnPlayback
     this.callback = (id, phase, detail) => {
-      if (this.active?.id !== id) { this.previous?.(id, phase, detail); return }
+      const attempt = this.active
+      if (!this.opened || !attempt?.offered || attempt.id !== id) { this.previous?.(id, phase, detail); return }
       if (phase === 'started') {
-        clearTimeout(this.active.timer)
+        if (attempt.phase !== 'admitting') return // redundant start must not extend the completion deadline
+        attempt.phase = 'playing'
+        this.watch(attempt, this.options.completionTimeoutMs ?? 90_000, 'Audio did not finish.')
         this.options.status('Reading summary.')
       } else if (phase === 'ended') {
+        if (attempt.phase !== 'playing') return // leave pending admission stop-fence/watchdog intact
         this.finish()
         this.options.status('Summary read.')
       } else if (phase === 'error' || phase === 'deferred') {
@@ -62,8 +82,9 @@ export class WingmanSummary {
   }
 
   async run(key: string) {
+    if (!this.opened) return
     this.cancel()
-    const attempt = { key, offered: false } as NonNullable<WingmanSummary['active']>
+    const attempt = { key, offered: false, phase: 'requesting' } as NonNullable<WingmanSummary['active']>
     this.active = attempt
     this.options.busy(key)
     let answer: Answer
@@ -105,16 +126,15 @@ export class WingmanSummary {
       this.audioFailed('This host cannot deliver summary audio.')
       return
     }
-    if (this.offeredKeys.has(generation.key)) {
+    if (!this.offeredKeys || this.offeredKeys.has(generation.key)) {
       this.audioFailed('Audio needs a fresh delivery.')
       return
     }
     this.offeredKeys.add(generation.key)
     attempt.id = generation.key
     attempt.offered = true
-    attempt.timer = setTimeout(() => {
-      if (this.active === attempt) this.audioFailed('Audio did not start.', true)
-    }, this.options.startTimeoutMs ?? 10_000)
+    attempt.phase = 'admitting'
+    this.watch(attempt, this.options.startTimeoutMs ?? 10_000, 'Audio did not start.')
     this.options.status('Summary text is ready. Waiting for audio admission.')
     try {
       native.privateSpeechAdmission(JSON.stringify(gate), this.options.host.__hnDigestNonce)
@@ -122,6 +142,12 @@ export class WingmanSummary {
     } catch { if (this.active === attempt) this.audioFailed('Audio playback could not start.', true) }
   }
 
+  private watch(attempt: NonNullable<WingmanSummary['active']>, ms: number, reason: string) {
+    clearTimeout(attempt.timer)
+    attempt.timer = setTimeout(() => {
+      if (this.active === attempt) this.audioFailed(reason, true)
+    }, ms)
+  }
   private audioFailed(reason: string, stop = false, retry = 'Retry Summary to hear it.') {
     if (stop) this.cancel()
     else this.finish()
@@ -138,8 +164,10 @@ export class WingmanSummary {
     if (offered) { try { this.options.host.HoloceneNative?.stopReply?.() } catch { /* no replay */ } }
   }
   close() {
+    this.opened = false
     this.cancel()
     this.unsubscribe?.()
+    this.unsubscribe = undefined
     if (this.options.host.__hnPlayback === this.callback) {
       if (this.previous) this.options.host.__hnPlayback = this.previous
       else delete this.options.host.__hnPlayback

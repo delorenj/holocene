@@ -54,6 +54,8 @@ export type WingmanDeps = {
   home: string;
   now: () => number;
   statePath: string;
+  /** Test injection may shorten (never extend) the optional audio/response budgets. Monotonic elapsed clock. */
+  summaryTiming?: { now: () => number; audioMs: number; responseMs: number };
 };
 
 const ATTEMPT_TTL_MS = 5 * 60_000;
@@ -64,6 +66,11 @@ const TRANSCRIPT_TAIL_BYTES = 24 * 1024 * 1024;
 const DIGEST_MAX_CHARS = 40_000;
 const MAX_AUDIO_BYTES = 1024 * 1024;
 const MAX_TTS_BYTES = 2_500_000;
+const SUMMARY_AUDIO_MS = 30_000;
+// Native SessionFocusClient has a 90s TOTAL deadline. Pane commands can take 15s + PM lookup 15s,
+// followed by chat's 45s: at 75s only 10s of optional audio remains, not a new 30/90/60s stage.
+// The 85s target leaves 5s for returning the combined response; it is not a text-generation SLA.
+const SUMMARY_RESPONSE_MS = 85_000;
 const ROUTER_MODEL = "automaticai/auto/fast";
 const ANTHROPIC = /anthropic|claude|opus|sonnet|haiku|fable/iu;
 const EXIT: Record<number, Outcome> = { 0: "sent", 2: "refused", 3: "unconfirmed", 4: "log_failed" };
@@ -267,6 +274,9 @@ class HttpFail extends Error {
 
 export function createWingman(deps: WingmanDeps) {
   const env = deps.env;
+  const summaryClock = deps.summaryTiming?.now ?? (() => performance.now());
+  const audioCapMs = Math.max(0, Math.min(SUMMARY_AUDIO_MS, deps.summaryTiming?.audioMs ?? SUMMARY_AUDIO_MS));
+  const responseCapMs = Math.max(0, Math.min(SUMMARY_RESPONSE_MS, deps.summaryTiming?.responseMs ?? SUMMARY_RESPONSE_MS));
   const pmCache = new Map<string, { at: number; pm: Pm }>();
   let listCache: { at: number; panes: WingmanPane[] } | undefined;
   let storeChain: Promise<unknown> = Promise.resolve();
@@ -368,36 +378,63 @@ export function createWingman(deps: WingmanDeps) {
     return env.WINGMAN_SUMMARY_VOICE || profileVoice(await readText(path.join(deps.home, ".hermes/profiles", agent, "config.yaml")));
   }
 
-  async function speak(text: string, voice: string | undefined) {
+  async function speak(text: string, started: number) {
+    let voice: string | undefined;
     const unavailable = (audio_status: string) => ({ audio_b64: null, audio_status, voice: voice ?? null, engine: null, voice_source: null });
-    if (!voice) return unavailable("voice_unavailable");
+    const audioStarted = summaryClock();
+    const budgetMs = Math.max(0, Math.min(audioCapMs, responseCapMs - (audioStarted - started)));
+    if (!budgetMs) return unavailable("audio_timeout");
+    const controller = new AbortController();
+    const check = () => {
+      if (summaryClock() >= audioStarted + budgetMs) controller.abort();
+      controller.signal.throwIfAborted();
+    };
     const vox = (env.VOX_URL ?? "https://vox.delo.sh").replace(/\/+$/u, "");
-    try {
-      const meta = await deps.fetchImpl(`${vox}/synthesize-url`, {
-        method: "POST", signal: AbortSignal.timeout(90_000),
-        headers: { "Content-Type": "application/json", ...await voxAuthHeaders(env, deps.secrets) },
-        // The entire displayed summary, through the registered voice. Do not silently replace a clone with stock TTS.
-        body: JSON.stringify({ text, voice, engines: ["voxcpm", "vibevoice"] }),
-      });
-      if (!meta.ok) return unavailable("synthesis_failed");
-      const result = await meta.json() as { audio_url?: unknown; engine?: unknown; voice_source?: unknown; format?: unknown; bytes?: unknown };
-      if (!["voxcpm", "vibevoice"].includes(String(result.engine)) || result.voice_source !== "registered" ||
-          meta.headers.has("x-vox-voice-fallback")) return unavailable("voice_route_refused");
-      if (typeof result.audio_url !== "string" || result.format !== "ogg_opus" ||
-          !Number.isSafeInteger(result.bytes) || (result.bytes as number) < 4 || (result.bytes as number) > MAX_TTS_BYTES)
-        return unavailable("invalid_synthesis_result");
-      const audio = await deps.fetchImpl(result.audio_url, { signal: AbortSignal.timeout(60_000) });
-      if (!audio.ok) return unavailable("audio_download_failed");
-      const bytes = Buffer.from(await audio.arrayBuffer());
-      if (bytes.length !== result.bytes || bytes.length > MAX_TTS_BYTES || bytes.subarray(0, 4).toString("ascii") !== "OggS")
-        return unavailable("invalid_audio");
-      // Vox's render is not registered with the reply withdrawal authority. Never fabricate a grant.
-      return { audio_b64: bytes.toString("base64"), audio_status: "rendered_admission_unavailable",
-        voice, engine: result.engine, voice_source: result.voice_source };
-    } catch { return unavailable("synthesis_failed"); }
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<ReturnType<typeof unavailable>>(resolve => {
+      timer = setTimeout(() => { controller.abort(); resolve(unavailable("audio_timeout")); }, budgetMs);
+    });
+    // Race the WHOLE stage, not just fetch: profile/auth reads and response bodies can also hang.
+    // Check after every await even when an injected/non-cooperating transport ignores abort, so late
+    // auth/render completions cannot start another operation or change the response already returned.
+    const render = async () => {
+      try {
+        voice = await grolfVoice(); check();
+        if (!voice) return unavailable("voice_unavailable");
+        const headers = await voxAuthHeaders(env, deps.secrets); check();
+        const meta = await deps.fetchImpl(`${vox}/synthesize-url`, {
+          method: "POST", signal: controller.signal,
+          headers: { "Content-Type": "application/json", ...headers },
+          // The whole displayed text, never a silent prefix or a stock-voice substitute.
+          body: JSON.stringify({ text, voice, engines: ["voxcpm", "vibevoice"] }),
+        });
+        check();
+        if (!meta.ok) return unavailable("synthesis_failed");
+        const result = await meta.json() as { audio_url?: unknown; engine?: unknown; voice_source?: unknown; format?: unknown; bytes?: unknown };
+        check();
+        if (!["voxcpm", "vibevoice"].includes(String(result.engine)) || result.voice_source !== "registered" ||
+            meta.headers.has("x-vox-voice-fallback")) return unavailable("voice_route_refused");
+        if (typeof result.audio_url !== "string" || result.format !== "ogg_opus" ||
+            !Number.isSafeInteger(result.bytes) || (result.bytes as number) < 4 || (result.bytes as number) > MAX_TTS_BYTES)
+          return unavailable("invalid_synthesis_result");
+        const audio = await deps.fetchImpl(result.audio_url, { signal: controller.signal });
+        check();
+        if (!audio.ok) return unavailable("audio_download_failed");
+        const bytes = Buffer.from(await audio.arrayBuffer());
+        check();
+        if (bytes.length !== result.bytes || bytes.length > MAX_TTS_BYTES || bytes.subarray(0, 4).toString("ascii") !== "OggS")
+          return unavailable("invalid_audio");
+        // Vox's render is not registered with the reply withdrawal authority. Never fabricate a grant.
+        return { audio_b64: bytes.toString("base64"), audio_status: "rendered_admission_unavailable",
+          voice, engine: result.engine, voice_source: result.voice_source };
+      } catch { return unavailable(controller.signal.aborted ? "audio_timeout" : "synthesis_failed"); }
+    };
+    try { return await Promise.race([deadline, render()]); }
+    finally { clearTimeout(timer!); controller.abort(); }
   }
 
   async function summary(key: unknown) {
+    const started = summaryClock();
     const pane = await paneFor(key);
     if (!pane.sessionId) return { ok: false, reason: "no_session" };
     const file = await findTranscript(deps.home, pane.agent, pane.sessionId);
@@ -422,7 +459,7 @@ export function createWingman(deps: WingmanDeps) {
       ].filter(Boolean).join("\n");
       text = await chat(system, user);
     }
-    const audio = await speak(text, await grolfVoice());
+    const audio = await speak(text, started);
     return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 

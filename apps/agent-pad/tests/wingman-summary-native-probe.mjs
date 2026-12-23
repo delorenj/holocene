@@ -17,13 +17,15 @@ const host = {
   },
 }
 const gate = { ready: true, allowed: true, transitions: [] }
-const summary = new WingmanSummary({
+const newSummary = () => new WingmanSummary({
   host, request: async () => answer,
+  completionTimeoutMs: Number(process.argv[3]) || undefined,
   observer: { admission: () => gate, subscribe: listener => { listener(); return () => {} } },
   text: (key, text) => emit({ kind: 'text', key, text }),
   status: text => emit({ kind: 'status', text }),
   busy: key => emit({ kind: 'busy', key: key ?? '' }),
 })
+let summary = newSummary()
 summary.open()
 emit({ kind: 'ready' })
 for await (const line of createInterface({ input: process.stdin })) {
@@ -36,6 +38,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     await new Promise(resolve => setImmediate(resolve))
     host.__hnPlayback?.(command.id, command.phase, command.detail ?? '')
   } else if (command.kind === 'cancel') summary.cancel()
+  else if (command.kind === 'remount') { summary.close(); summary = newSummary(); summary.open() }
+  else if (command.kind === 'wait') await new Promise(resolve => setTimeout(resolve, command.ms))
   else if (command.kind === 'close') { summary.close(); emit({ kind: 'done' }); break }
   emit({ kind: 'settled' })
 }

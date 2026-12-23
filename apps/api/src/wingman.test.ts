@@ -215,6 +215,100 @@ test("a missing configured Grolf profile does not invent a replacement voice", a
   assert.equal(fetches.filter(f => f.url.endsWith("/synthesize-url")).length, 0);
 });
 
+for (const stage of ["auth", "render", "metadata", "download", "body"] as const) {
+  test(`bounded audio ${stage} returns valid text before the native total deadline and fences its late result`, async () => {
+    // Scale the real 90s boundary to 90ms; simulate pane resolution 30 + chat 45 on the injected elapsed clock.
+    let elapsed = 0, entered = false, downloads = 0, renders = 0;
+    let release!: (value: any) => void;
+    const blocked = new Promise<any>(resolve => { release = resolve; });
+    const { app, deps } = await fixture({
+      summaryTiming: { now: () => elapsed, audioMs: 30, responseMs: 85 },
+    });
+    const originalRun = deps.run;
+    deps.run = async (...args) => {
+      const result = await originalRun(...args);
+      if (args[1][0] === "info") elapsed = 30;
+      return result;
+    };
+    deps.env.WINGMAN_LLM_KEY = "fixture-llm";
+    delete deps.env.VOX_API_KEY;
+    deps.env.VOX_API_KEY_REF = "op://DeLoSecrets/test-only/credential";
+    deps.secrets = async () => {
+      if (stage === "auth") { entered = true; return blocked; }
+      return "fixture-vox";
+    };
+    const meta = { audio_url: "https://vox/audio.ogg", engine: "voxcpm", voice_source: "registered", bytes: 4, format: "ogg_opus" };
+    let signal: AbortSignal | undefined;
+    deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/chat/completions")) {
+        elapsed = 75;
+        return Response.json({ model: "gpt", choices: [{ message: { content: "Keep this valid generated text." } }] });
+      }
+      signal = init?.signal ?? undefined;
+      if (url.endsWith("/synthesize-url")) {
+        renders++;
+        if (stage === "render") { entered = true; return blocked; } // deliberately ignores AbortSignal
+        if (stage === "metadata") return { ok: true, json: () => { entered = true; return blocked; } } as unknown as Response;
+        return Response.json(meta);
+      }
+      downloads++;
+      if (stage === "download") { entered = true; return blocked; }
+      if (stage === "body") return { ok: true, arrayBuffer: () => { entered = true; return blocked; } } as unknown as Response;
+      return new Response("OggS");
+    }) as typeof fetch;
+    let deadline: ReturnType<typeof setTimeout>;
+    const nativeDeadline = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new Error("native total deadline expired before text arrived")), 90);
+    });
+    const pending = app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+    try {
+      const response = await Promise.race([pending, nativeDeadline]);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json().ok, true);
+      assert.equal(response.json().text, "Keep this valid generated text.");
+      assert.equal(response.json().audio_b64, null);
+      assert.equal(response.json().audio_status, "audio_timeout");
+      assert.ok(entered, `must actually block in ${stage}`);
+      if (signal) assert.equal(signal.aborted, true);
+      const frozen = response.body;
+      release(stage === "auth" ? "late-credential" : stage === "metadata" ? meta
+        : stage === "body" ? Uint8Array.from([79, 103, 103, 83]).buffer
+        : stage === "render" ? Response.json(meta) : new Response("OggS"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(response.body, frozen, "late completion must not mutate the returned text/audio decision");
+      if (["auth", "render", "metadata"].includes(stage)) assert.equal(downloads, 0, "late prior stage must not start a download");
+      if (stage === "auth") assert.equal(renders, 0, "late credential must not start synthesis");
+    } finally {
+      clearTimeout(deadline!);
+      // Also release a failed baseline's deliberately non-cooperating transport so the test leaves no work hanging.
+      release(stage === "auth" ? "late-credential" : stage === "metadata" ? meta
+        : stage === "body" ? Uint8Array.from([79, 103, 103, 83]).buffer
+        : stage === "render" ? Response.json(meta) : new Response("OggS"));
+      await pending;
+      await app.close();
+    }
+  });
+}
+
+test("text ready after the response target skips audio instead of adding another full stage budget", async () => {
+  let elapsed = 0, synthesis = 0;
+  const { app, deps } = await fixture({ summaryTiming: { now: () => elapsed, audioMs: 30, responseMs: 85 } });
+  const originalFetch = deps.fetchImpl;
+  deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+    const result = await originalFetch(url, init);
+    if (url.endsWith("/chat/completions")) elapsed = 100;
+    if (url.endsWith("/synthesize-url")) synthesis++;
+    return result;
+  }) as typeof fetch;
+  const response = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(response.json().ok, true);
+  assert.equal(response.json().text, "Grolf here: login bug fixed and pushed.");
+  assert.equal(response.json().audio_status, "audio_timeout");
+  assert.equal(response.json().audio_b64, null);
+  assert.equal(synthesis, 0);
+  await app.close();
+});
+
 test("summary refuses an Anthropic-served answer", async () => {
   const { app } = await fixture({
     fetchImpl: (async (url: string) => url.endsWith("/chat/completions")
