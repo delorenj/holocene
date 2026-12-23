@@ -35,6 +35,22 @@ class Holoc145InputBaselineTest {
         assertEquals(DriveAction.CANCEL, controls.onCommand(Keys.MEDIA_STOP, 4000).action)
     }
 
+    @Test fun offerUsesOnlySavedShortSelectionBindings() {
+        val map = KeyMapping(mapOf(Keys.DPAD_LEFT to DriveAction.SELECT_PREV, Keys.DPAD_RIGHT to DriveAction.SELECT_NEXT,
+            Keys.MEDIA_PREVIOUS to DriveAction.MENU, Keys.MEDIA_NEXT to DriveAction.TOGGLE_RECORD,
+            Keys.ESCAPE to DriveAction.CANCEL), emptyMap())
+        val before = map.serialize()
+        val offer = map.drivingNavigationOffer()!!
+        assertTrue(offer.contains("DPAD_RIGHT")); assertTrue(offer.contains("DPAD_LEFT"))
+        assertFalse(offer.contains("press MEDIA_NEXT")); assertEquals(before, map.serialize())
+        assertTrue(offer.contains("only if your car delivers"))
+    }
+
+    @Test fun missingShortSelectionDoesNotPromiseCallbackRoute() {
+        val map = KeyMapping(mapOf(Keys.MEDIA_NEXT to DriveAction.SELECT_NEXT, Keys.MEDIA_PREVIOUS to DriveAction.MENU), emptyMap())
+        assertNull(map.drivingNavigationOffer())
+    }
+
     @Test fun recordingBlocksNavigationGesture() {
         val controls = DriveControls().also { it.active = true; it.onPadEvent("recording") }
         assertEquals(Refusal.RECORDING_LOCKED, controls.onKeyDown(Keys.MEDIA_PREVIOUS, 0, 1000).refusal)

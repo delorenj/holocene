@@ -130,6 +130,19 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         val code = escapeKeys().firstOrNull() ?: return "No mapped navigation route. Restore defaults from Diagnostics."
         return "Hold ${Keys.name(code)}${if (long[code] != null || immediateEscape(code)) " for two seconds" else ""} to open navigation."
     }
+    /** A callback has no duration: this offer uses only existing, explicitly mapped short selections. */
+    fun drivingNavigationOffer(): String? {
+        fun select(action: DriveAction, preferred: Int): Int? = short.entries
+            .filter { it.key !in Keys.PROTECTED && it.value == action }
+            .sortedBy { if (it.key == preferred) 0 else 1 }.firstOrNull()?.key
+        val previous = select(DriveAction.SELECT_PREV, Keys.MEDIA_PREVIOUS) ?: return null
+        val next = select(DriveAction.SELECT_NEXT, Keys.MEDIA_NEXT) ?: return null
+        return "Driving destinations are Agent Pad, Wingman and Diagnostics. " +
+            "Driving navigation: press ${Keys.name(next)} to choose navigation, then ${Keys.name(previous)} to open it. " +
+            "In navigation, ${Keys.name(next)} moves and ${Keys.name(previous)} confirms. " +
+            "For page actions, choose a pane, open navigation again, and choose Current page actions. " +
+            "Use your mapped Cancel control to leave. These keys work only if your car delivers them."
+    }
     fun long(code: Int): DriveAction? = long[code]
     val shortEntries: Map<Int, DriveAction> get() = short
     val longEntries: Map<Int, DriveAction> get() = long

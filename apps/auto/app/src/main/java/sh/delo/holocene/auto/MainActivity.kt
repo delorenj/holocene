@@ -85,6 +85,17 @@ class MainActivity : Activity() {
     private var permissionGrantCuePendingAt = 0L
     private var permissionGrantCueGeneration = 0
     private val spokenActions = SpokenActions()
+    private var navigationOfferId: String? = null
+    private var navigationOfferGeneration = 0
+    private var navigationOfferHeard = false
+    private var navigationOfferSelected = false
+    private var navigationOfferSelectionHeard = false
+    private var twoButtonNavigation = false
+    private var navigationMenuReady = true
+    private var navigationMenuGeneration = 0
+    private var pageNavigationReady = false
+    private var pageNavigationSpeechId: String? = null
+    private var drivingGuidanceOffered = false
     private var enrollmentGuidanceId: String? = null
     private val enrollmentWheel by lazy {
         EnrollmentWheelCoordinator(spokenActions, { text, heard ->
@@ -309,6 +320,41 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cancelDrivingOffer() {
+        navigationOfferGeneration++
+        navigationOfferHeard = false
+        navigationOfferSelected = false
+        navigationOfferSelectionHeard = false
+        val id = navigationOfferId
+        navigationOfferId = null
+        if (id != null) voice.arbiter.cancel(id, "navigation_offer_cancelled")
+    }
+
+    private fun offerDrivingNavigation() {
+        if (!resumed || mode() != PadMode.DRIVING || drivingGuidanceOffered || spokenActions.open ||
+            microphoneReadiness.offerOpen || microphoneOfferId != null || pad.recordingLive() ||
+            controls.locked(SystemClock.uptimeMillis())) return
+        drivingGuidanceOffered = true
+        val mapping = controls.mapping
+        val text = mapping.drivingNavigationOffer() ?: ("Driving destinations are Agent Pad, Wingman and Diagnostics. " +
+            mapping.navigationGuidance() + " If your car does not deliver that control, use the parked tab bar.")
+        val generation = ++navigationOfferGeneration
+        val id = "driving-navigation:$generation:${++actionSpeechSeq}"
+        navigationOfferId = id
+        voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS,
+            group = "driving-navigation", deferrable = true, readback = true,
+            stillValid = { resumed && mode() == PadMode.DRIVING && controls.mapping == mapping &&
+                !spokenActions.open && !pad.recordingLive() && !controls.locked(SystemClock.uptimeMillis()) &&
+                navigationOfferGeneration == generation }) {
+            if (navigationOfferGeneration == generation && navigationOfferId == id &&
+                resumed && mode() == PadMode.DRIVING && controls.mapping == mapping && !spokenActions.open &&
+                !pad.recordingLive() && !controls.locked(SystemClock.uptimeMillis())) {
+                navigationOfferId = null
+                navigationOfferHeard = mapping.drivingNavigationOffer() != null
+            }
+        }
+    }
+
     /** Parked shows the tabs; driving shows only the pad. */
     private fun applyMode() {
         if (mode() == PadMode.DRIVING) pageTextFocus = false
@@ -456,7 +502,11 @@ class MainActivity : Activity() {
                 first = false
                 // Reread OS consent for every host callback, after any necessary teardown.
                 if (resumed) refreshMicrophoneReadiness()
-                if (modeChanged) resumeEnrollmentGuidance()
+                if (modeChanged) {
+                    if (mode() == PadMode.DRIVING) { drivingGuidanceOffered = false; offerDrivingNavigation() }
+                    else { cancelDrivingOffer(); twoButtonNavigation = false; drivingGuidanceOffered = false }
+                    resumeEnrollmentGuidance()
+                }
             },
             onStatus = { message ->
                 if (::status.isInitialized) reportHostStatus(message)
@@ -547,6 +597,24 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        if (twoButtonNavigation && pageMenu && d.id.startsWith("ui:")) {
+            when (d.action) {
+                "start" -> { pageNavigationSpeechId = d.id; pageNavigationReady = false }
+                "end" -> if (pageNavigationSpeechId == d.id) {
+                    pageNavigationReady = d.reason.isEmpty()
+                    pageNavigationSpeechId = null
+                }
+                "drop", "halt" -> if (pageNavigationSpeechId == d.id) {
+                    pageNavigationSpeechId = null; pageNavigationReady = false
+                }
+            }
+        }
+        if (d.id == navigationOfferId && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
+            navigationOfferId = null
+            navigationOfferHeard = false
+            navigationOfferSelected = false
+            drivingGuidanceOffered = false
+        }
         if (d.id == permissionResultId && d.action in setOf("end", "drop", "halt")) {
             permissionResultId = null
             if (d.action == "end" && d.reason.isEmpty() && permissionResultGranted) permissionGrantCueReported = true
@@ -984,8 +1052,46 @@ class MainActivity : Activity() {
 
     private fun performInput(r: DriveResult) {
         lastWheelAt = SystemClock.elapsedRealtime()
-        val action = r.action
+        var action = r.action
         if (action != null) {
+            if (navigationOfferId != null) cancelDrivingOffer()
+            if (navigationOfferHeard && !twoButtonNavigation && !spokenActions.open && !controls.locked(SystemClock.uptimeMillis()) && !pad.recordingLive()) {
+                when (action) {
+                    DriveAction.SELECT_NEXT -> {
+                        navigationOfferSelected = true; navigationOfferSelectionHeard = false
+                        val generation = navigationOfferGeneration
+                        sayReadback("Navigation selected. Previous opens, Cancel leaves.") {
+                            if (generation == navigationOfferGeneration && navigationOfferSelected) navigationOfferSelectionHeard = true
+                        }
+                        return
+                    }
+                    DriveAction.SELECT_PREV -> if (navigationOfferSelected) {
+                        if (!navigationOfferSelectionHeard) return
+                        navigationOfferHeard = false; navigationOfferSelected = false; navigationOfferSelectionHeard = false
+                        twoButtonNavigation = true; openActions(); return
+                    } else { cancelDrivingOffer() }
+                    else -> cancelDrivingOffer()
+                }
+            }
+            if (twoButtonNavigation && !controls.locked(SystemClock.uptimeMillis()) && !pad.recordingLive()) {
+                if (spokenActions.open) {
+                    if (action == DriveAction.CANCEL) { twoButtonNavigation = false; navigationMenuGeneration++; navigationMenuReady = true }
+                    else if (action == DriveAction.SELECT_PREV) {
+                        if (!navigationMenuReady) return
+                        action = DriveAction.TOGGLE_RECORD
+                    }
+                } else if (showingPad && action == DriveAction.CANCEL) {
+                    twoButtonNavigation = false; pageNavigationReady = false; pageNavigationSpeechId = null
+                } else if (showingPad && pageMenu && action == DriveAction.SELECT_PREV) {
+                    if (!pageNavigationReady) return
+                    pageNavigationReady = false
+                    action = DriveAction.TOGGLE_RECORD
+                } else if (showingPad && pageMenu && action == DriveAction.SELECT_NEXT) {
+                    pageNavigationReady = false; pageNavigationSpeechId = null
+                } else if (showingPad && !pageMenu && action == DriveAction.SELECT_PREV) {
+                    openActions(); return
+                }
+            }
             enrollmentWheel.interrupt()
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
                 cancelMicrophoneOffer()
@@ -1015,10 +1121,10 @@ class MainActivity : Activity() {
             if (inspectingKeys && action != DriveAction.CANCEL) return
             if (spokenActions.open) {
                 when (action) {
-                    DriveAction.SELECT_PREV -> sayAction(spokenActions.move(-1))
-                    DriveAction.SELECT_NEXT -> sayAction(spokenActions.move(1))
+                    DriveAction.SELECT_PREV -> announceMenuSelection(spokenActions.move(-1))
+                    DriveAction.SELECT_NEXT -> announceMenuSelection(spokenActions.move(1))
                     DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
-                    DriveAction.TOGGLE_RECORD -> executeAction(spokenActions.selected?.id ?: return)
+                    DriveAction.TOGGLE_RECORD -> if (!twoButtonNavigation || navigationMenuReady) executeAction(spokenActions.selected?.id ?: return)
                     else -> Unit
                 }
                 return
@@ -1108,10 +1214,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun announceMenuSelection(text: String) {
+        if (!twoButtonNavigation) { sayAction(text); return }
+        navigationMenuReady = false
+        val generation = ++navigationMenuGeneration
+        val selected = spokenActions.selected?.id
+        sayReadback(text) {
+            if (twoButtonNavigation && generation == navigationMenuGeneration && spokenActions.selected?.id == selected) navigationMenuReady = true
+        }
+    }
+
     private fun enterActions(items: List<SpokenActions.Item>) {
         val label = spokenActions.enter(items)
         recomputeNavigation()
-        sayAction(label + ". Previous or next to choose, confirm to apply, Cancel to leave.")
+        announceMenuSelection(label + ". Previous or next to choose, confirm to apply, Cancel to leave.")
     }
 
     private fun openActions() {
@@ -1232,6 +1348,8 @@ class MainActivity : Activity() {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
+            pageNavigationReady = false
+            pageNavigationSpeechId = null
             pad.pageReportedMenu()
             controls.onPadEvent("navigation")
             recomputeNavigation()
@@ -1314,6 +1432,7 @@ class MainActivity : Activity() {
             sayAction("Binding unchanged: keep menu entry, selection, Confirm and Cancel bindings. ${controls.mapping.navigationGuidance()}")
             return false
         }
+        if (controls.mapping != next) { cancelDrivingOffer(); twoButtonNavigation = false }
         controls.mapping = next
         settings.mapping = next
         recomputeNavigation()
@@ -1447,11 +1566,15 @@ class MainActivity : Activity() {
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
+        offerDrivingNavigation()
         resumeEnrollmentGuidance()
     }
 
     override fun onPause() {
         enrollmentWheel.closeOwned()
+        cancelDrivingOffer()
+        twoButtonNavigation = false
+        navigationMenuGeneration++
         resumed = false
         cancelMicrophoneOffer()
         syncWheel() // hands the media keys back to the radio
