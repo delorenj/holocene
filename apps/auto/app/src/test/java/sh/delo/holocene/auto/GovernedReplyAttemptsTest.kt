@@ -117,6 +117,41 @@ internal class GovernedReplyAttemptsTest {
         assertEquals(listOf("reserved", "unavailable"), w.phases(staleGen))
     }
 
+    @Test fun sameKeyNewGenerationSurvivesLateOldGrantAndStopChurn() {
+        val w = World()
+        val old = w.offer("page", "same", gen("g1"))
+        w.lane.one() // reserve grant posted, but not delivered to main
+        w.owner.cancel("page", old)
+        repeat(520) { w.path.noteStop("churn-$it") }
+        w.source.raw = snapshot(2, "g2")
+        val next = w.offer("page", "same", gen("g2"))
+        w.settle()
+        assertEquals(next, w.arbiter.current?.id)
+        assertEquals(listOf("reserved", "cancelled"), w.phases(old))
+        assertEquals(listOf("reserved", "started"), w.phases(next))
+        w.owner.cancel("page", old)
+        w.backend.clips.single().complete(); w.settle()
+        assertEquals(listOf("reserved", "started", "ended"), w.phases(next))
+        assertTrue(w.controller.outstandingTokens()!!.isEmpty())
+    }
+
+    @Test fun delayedPreparationAfterCancelReleasesWithoutStartingOrAffectingRetry() {
+        val w = World(); w.backend.deferPrepared = true
+        val old = w.offer("page", "same"); w.settle()
+        val clip = w.backend.clips.single()
+        w.owner.cancel("page", old); w.settle(); w.advance()
+        clip.reportPrepared(); w.settle()
+        assertEquals(0, clip.started.get()); assertTrue(clip.releases.get() > 0)
+        w.backend.deferPrepared = false
+        val next = w.offer("page", "same"); w.settle()
+        assertEquals(next, w.arbiter.current?.id)
+        clip.complete(); w.settle()
+        assertEquals(next, w.arbiter.current?.id)
+        w.backend.clips.last().complete(); w.settle()
+        assertEquals(listOf("reserved", "started", "ended"), w.phases(next))
+        assertTrue(w.controller.outstandingTokens()!!.isEmpty())
+    }
+
     @Test fun pageReplacementRevokesQueuedAttemptBeforeStoppingCurrent() {
         val w = World()
         val first = w.offer("page", "first"); w.settle()

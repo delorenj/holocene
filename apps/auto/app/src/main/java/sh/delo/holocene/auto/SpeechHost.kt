@@ -291,6 +291,8 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
         audio.replyChunk(id, index, total, bytes, ext, generation, beforeOffer, denied)
 
     fun stopReply(id: String?) {
+        // Retire reservations too: noteStop suppresses their late grants and denials.
+        if (id == null) governedAttempts.cancelAll() else governedAttempts.cancelHandle(id)
         audio.noteStop(id)
         val c = arbiter.current
         if (id == null) {

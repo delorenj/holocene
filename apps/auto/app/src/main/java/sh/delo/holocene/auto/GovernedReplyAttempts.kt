@@ -51,6 +51,11 @@ internal class GovernedReplyAttempts(
         stop(handle)
     }
 
+    fun cancelHandle(handle: String) {
+        val a = active[handle] ?: return
+        cancel(a.page, handle)
+    }
+
     private fun cancelSelected(attempts: List<Attempt>) {
         // Revoke every selected permit before stopping any current item: stop can pump the queue synchronously.
         attempts.forEach { terminal(it, "cancelled") }
