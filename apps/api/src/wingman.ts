@@ -17,6 +17,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
+import { load as loadYaml } from "js-yaml";
 import { opRead, type Secrets } from "./avatars.js";
 import { voxAuthHeaders } from "./agent-voices.js";
 import { authorizedDevice, deviceCredentialsProvider } from "./focus-device-auth.js";
@@ -63,7 +64,6 @@ const TRANSCRIPT_TAIL_BYTES = 24 * 1024 * 1024;
 const DIGEST_MAX_CHARS = 40_000;
 const MAX_AUDIO_BYTES = 1024 * 1024;
 const MAX_TTS_BYTES = 2_500_000;
-const TTS_MAX_CHARS = 450;
 const ROUTER_MODEL = "automaticai/auto/fast";
 const ANTHROPIC = /anthropic|claude|opus|sonnet|haiku|fable/iu;
 const EXIT: Record<number, Outcome> = { 0: "sent", 2: "refused", 3: "unconfirmed", 4: "log_failed" };
@@ -121,14 +121,15 @@ export function registryName(yaml: string, id: string): string | undefined {
   return undefined;
 }
 
-/** The voice an agent's Hermes profile speaks with: tts.vox.voice, else tts.voice. */
+/** Match the rendered-profile voice precedence used by the watcher: tts.voice, then tts.vox.voice. */
 export function profileVoice(yaml: string): string | undefined {
-  const vox = /^\s{2}vox:\s*\n((?:\s{4,}.*\n?)*)/mu.exec(yaml);
-  const inVox = vox && /^\s{4}voice:\s*["']?([\w.-]+)/mu.exec(vox[1]);
-  if (inVox) return inVox[1];
-  const tts = /^tts:\s*\n((?:(?:\s{2,}.*)?\n?)*)/mu.exec(yaml);
-  const flat = tts && /^\s{2}voice:\s*["']?([\w.-]+)/mu.exec(tts[1]);
-  return flat ? flat[1] : undefined;
+  try {
+    const tts = (loadYaml(yaml) as { tts?: { voice?: unknown; vox?: { voice?: unknown } } } | null)?.tts;
+    for (const voice of [tts?.voice, tts?.vox?.voice]) {
+      if (typeof voice === "string" && /^[A-Za-z0-9_.-]{1,128}$/u.test(voice)) return voice;
+    }
+    return undefined;
+  } catch { return undefined; }
 }
 
 // ---- transcripts: what happened since the operator's last own prompt ----
@@ -362,32 +363,38 @@ export function createWingman(deps: WingmanDeps) {
     return text.trim();
   }
 
-  async function grolfVoice(): Promise<string> {
+  async function grolfVoice(): Promise<string | undefined> {
     const agent = env.WINGMAN_SUMMARY_VOICE_AGENT || "33god-pm";
-    return env.WINGMAN_SUMMARY_VOICE || profileVoice(await readText(path.join(deps.home, ".hermes/profiles", agent, "config.yaml"))) || "kurzgesagt";
+    return env.WINGMAN_SUMMARY_VOICE || profileVoice(await readText(path.join(deps.home, ".hermes/profiles", agent, "config.yaml")));
   }
 
-  async function speak(text: string, voice: string): Promise<string | null> {
+  async function speak(text: string, voice: string | undefined) {
+    const unavailable = (audio_status: string) => ({ audio_b64: null, audio_status, voice: voice ?? null, engine: null, voice_source: null });
+    if (!voice) return unavailable("voice_unavailable");
     const vox = (env.VOX_URL ?? "https://vox.delo.sh").replace(/\/+$/u, "");
-    let spoken = text;
-    if (spoken.length > TTS_MAX_CHARS) {
-      const cut = spoken.slice(0, TTS_MAX_CHARS);
-      const stop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
-      spoken = stop > 100 ? cut.slice(0, stop + 1) : cut;
-    }
     try {
       const meta = await deps.fetchImpl(`${vox}/synthesize-url`, {
         method: "POST", signal: AbortSignal.timeout(90_000),
         headers: { "Content-Type": "application/json", ...await voxAuthHeaders(env, deps.secrets) },
-        body: JSON.stringify({ text: spoken, voice }),
+        // The entire displayed summary, through the registered voice. Do not silently replace a clone with stock TTS.
+        body: JSON.stringify({ text, voice, engines: ["voxcpm", "vibevoice"] }),
       });
-      const url = meta.ok ? (await meta.json() as { audio_url?: unknown }).audio_url : undefined;
-      if (typeof url !== "string") return null;
-      const audio = await deps.fetchImpl(url, { signal: AbortSignal.timeout(60_000) });
-      if (!audio.ok) return null;
+      if (!meta.ok) return unavailable("synthesis_failed");
+      const result = await meta.json() as { audio_url?: unknown; engine?: unknown; voice_source?: unknown; format?: unknown; bytes?: unknown };
+      if (!["voxcpm", "vibevoice"].includes(String(result.engine)) || result.voice_source !== "registered" ||
+          meta.headers.has("x-vox-voice-fallback")) return unavailable("voice_route_refused");
+      if (typeof result.audio_url !== "string" || result.format !== "ogg_opus" ||
+          !Number.isSafeInteger(result.bytes) || (result.bytes as number) < 4 || (result.bytes as number) > MAX_TTS_BYTES)
+        return unavailable("invalid_synthesis_result");
+      const audio = await deps.fetchImpl(result.audio_url, { signal: AbortSignal.timeout(60_000) });
+      if (!audio.ok) return unavailable("audio_download_failed");
       const bytes = Buffer.from(await audio.arrayBuffer());
-      return bytes.length && bytes.length <= MAX_TTS_BYTES ? bytes.toString("base64") : null;
-    } catch { return null; }
+      if (bytes.length !== result.bytes || bytes.length > MAX_TTS_BYTES || bytes.subarray(0, 4).toString("ascii") !== "OggS")
+        return unavailable("invalid_audio");
+      // Vox's render is not registered with the reply withdrawal authority. Never fabricate a grant.
+      return { audio_b64: bytes.toString("base64"), audio_status: "rendered_admission_unavailable",
+        voice, engine: result.engine, voice_source: result.voice_source };
+    } catch { return unavailable("synthesis_failed"); }
   }
 
   async function summary(key: unknown) {
@@ -416,7 +423,7 @@ export function createWingman(deps: WingmanDeps) {
       text = await chat(system, user);
     }
     const audio = await speak(text, await grolfVoice());
-    return { ok: true, text, audio_b64: audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
+    return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 
   async function transcribe(key: unknown, audioB64: unknown) {

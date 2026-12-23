@@ -60,7 +60,9 @@ async function fixture(overrides: Partial<WingmanDeps> = {}, runOverride?: Run) 
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     fetches.push({ url, body: init?.body });
     if (url.endsWith("/chat/completions")) return new Response(JSON.stringify({ model: "gpt-6.1-terra", choices: [{ message: { content: "Grolf here: login bug fixed and pushed." } }] }), { headers: { "x-automaticai-route": "automaticai/personal/terra-6.1" } });
-    if (url.endsWith("/synthesize-url")) return new Response(JSON.stringify({ audio_url: "https://vox/audio.ogg" }));
+    if (url.endsWith("/synthesize-url")) return new Response(JSON.stringify({
+      audio_url: "https://vox/audio.ogg", engine: "voxcpm", voice_source: "registered", bytes: 4, format: "ogg_opus",
+    }));
     if (url === "https://vox/audio.ogg") return new Response(new Uint8Array([79, 103, 103, 83]));
     if (url.endsWith("/v1/audio/transcriptions")) return new Response(JSON.stringify({ text: " Ship it\nnow. " }));
     return new Response("nope", { status: 404 });
@@ -86,8 +88,12 @@ test("pure helpers", () => {
   assert.equal(humanPrompt("fix it"), true);
   assert.equal(registryName("a-pm:\n  display_name: A PM\nb-pm:\n  display_name: B\n", "b-pm"), "B");
   assert.equal(registryName("a-pm:\n  role: pm\n", "a-pm"), undefined);
-  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n  voice: flat\n"), "kurz");
+  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n  voice: flat\n"), "flat");
   assert.equal(profileVoice("tts:\n  provider: x\n  voice: flat\n"), "flat");
+  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n"), "kurz");
+  assert.equal(profileVoice("tts:\n  voice: [invalid]\n  vox:\n    voice: kurz\n"), "kurz");
+  assert.equal(profileVoice("other:\n  vox:\n    voice: not-a-tts-voice\n"), undefined);
+  assert.equal(profileVoice("tts: [malformed"), undefined);
   const joined = joinCrankPanes(panes.panes, cranks);
   assert.deepEqual(joined.map(p => p.pid), [100, 200], "pane order wins, only enabled live cranks");
 });
@@ -140,13 +146,73 @@ test("summary: router fast model, Grolf's voice, OGG back", async () => {
   assert.equal(body.ok, true);
   assert.equal(body.text, "Grolf here: login bug fixed and pushed.");
   assert.equal(body.audio_b64, Buffer.from("OggS").toString("base64"));
+  assert.equal(body.audio_status, "rendered_admission_unavailable");
+  assert.equal(body.spoken_text, body.text);
+  assert.equal(body.engine, "voxcpm");
+  assert.equal(body.voice_source, "registered");
+  assert.equal(body.generation, undefined, "a render must never pretend to be an authoritative publication");
   const llm = JSON.parse(String(fetches.find(f => f.url.endsWith("/chat/completions"))!.body));
   assert.equal(llm.model, "automaticai/auto/fast");
   assert.match(llm.messages[1].content, /please fix the login bug/u);
   assert.doesNotMatch(llm.messages[1].content, /old work/u);
-  assert.equal(JSON.parse(String(fetches.find(f => f.url.endsWith("/synthesize-url"))!.body)).voice, "kurzgesagt");
+  assert.equal(JSON.parse(String(fetches.find(f => f.url.endsWith("/synthesize-url"))!.body)).voice, "other", "flat rendered assignment wins");
   const gone = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:9:9" } });
   assert.equal(gone.statusCode, 404);
+});
+
+test("summary sends the whole displayed text to Vox, not a silent 450-character prefix", async () => {
+  const text = "The project made progress, and this sentence must be read in full. ".repeat(14);
+  let synthesis: any;
+  const { app } = await fixture({
+    fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/chat/completions")) return Response.json({ model: "gpt", choices: [{ message: { content: text } }] });
+      if (url.endsWith("/synthesize-url")) {
+        synthesis = JSON.parse(String(init?.body));
+        return Response.json({ audio_url: "https://vox/audio.ogg", engine: "vibevoice", voice_source: "registered", bytes: 4, format: "ogg_opus" });
+      }
+      return new Response("OggS");
+    }) as typeof fetch,
+  });
+  const body = (await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } })).json();
+  assert.ok(body.text.length > 450);
+  assert.equal(synthesis.text, body.text);
+  assert.equal(body.spoken_text, body.text);
+  assert.deepEqual(synthesis.engines, ["voxcpm", "vibevoice"]);
+  assert.ok(body.audio_b64);
+});
+
+for (const failure of ["missing", "elevenlabs", "stock", "truncated", "not_ogg", "download"] as const) {
+  test(`summary retains valid text when Vox delivery fails: ${failure}`, async () => {
+    const { app } = await fixture({
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith("/chat/completions")) return Response.json({ model: "gpt", choices: [{ message: { content: "The summary is here." } }] });
+        if (url.endsWith("/synthesize-url")) {
+          if (failure === "missing") return new Response("offline", { status: 503 });
+          return Response.json({
+            audio_url: "https://vox/audio.ogg", engine: failure === "elevenlabs" ? "elevenlabs" : "voxcpm",
+            voice_source: failure === "stock" ? "stock" : "registered", bytes: failure === "truncated" ? 40 : 4, format: "ogg_opus",
+          });
+        }
+        return new Response(failure === "not_ogg" ? "xxxx" : "OggS", { status: failure === "download" ? 404 : 200 });
+      }) as typeof fetch,
+    });
+    const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().ok, true);
+    assert.equal(res.json().text, "The summary is here.");
+    assert.equal(res.json().audio_b64, null);
+    assert.notEqual(res.json().audio_status, "rendered_admission_unavailable");
+  });
+}
+
+test("a missing configured Grolf profile does not invent a replacement voice", async () => {
+  const { app, deps, fetches } = await fixture();
+  await writeFile(path.join(deps.home, ".hermes/profiles/33god-pm/config.yaml"), "tts: {}\n");
+  const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(res.json().ok, true);
+  assert.equal(res.json().audio_status, "voice_unavailable");
+  assert.equal(res.json().audio_b64, null);
+  assert.equal(fetches.filter(f => f.url.endsWith("/synthesize-url")).length, 0);
 });
 
 test("summary refuses an Anthropic-served answer", async () => {
