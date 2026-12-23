@@ -1,90 +1,94 @@
-# HOLOC-141: governed Wingman Summary — blocked source checkpoint
+# HOLOC-141 governed Wingman Summary: source candidate
 
-**Disposition:** no producer implementation and no acceptance claim. Base is
-`99c30e41592948ad0f20367ea51c516ff89217d0`; this document is a source-only
-checkpoint for the parent and independent review, not an enablement contract.
-Runtime remains unchanged. HOLOC-139's source checkpoint remains separate;
-HOLOC-142 owns native lifecycle isolation and HOLOC-143 owns integration.
+This is a source-only candidate, **not runtime enablement**. The previous
+`b255da6` document-only candidate was rejected; this checkpoint describes its
+replacement implementation. HOLOC-139 remains preserved separately; HOLOC-142
+owns native lifecycle and HOLOC-143 owns API/UI composition. No UI was changed.
 
-## Missing owner seams
+## Contract and trust boundary
 
-1. `apps/api/src/wingman.ts` `summary` obtains a possibly cached pane and a
-   transcript tail, generates text, then downloads transient audio. Its response
-   contains neither a source revision nor an expiry, owner-issued generation,
-   or verifiable binding among the full text, exact bytes, pane, process and
-   agent session. `WingmanPane` exposes a pid, not process start identity. A
-   session can be null and no authority-currentness subscription or shared
-   synchronization exists for transcript or pane changes. `pj crank panes --json`
-   is the current provisional topology/process/session owner; an integration
-   must use the owner-provided facts and fail closed if any required fact is
-   missing. Do not fill gaps with pid alone or a fabricated revision.
-2. `withdrawal_coordinator.py` serializes a physical object key, reserves the
-   byte digest and returns the authority-issued generation. Its `finalize`
-   callback can refuse before `finish_publication`, but the authority's SQLite
-   transaction has no pane/session/source-currentness predicate. A check just
-   before finish can race a source change; an in-process lock cannot serialize
-   independent pane/transcript writers. `withdrawal_authority.py` persists byte
-   digest/size, channel/key and watcher-specific optional owner fields, but no
-   Summary text/source binding, expiry or atomic source-current predicate.
-   `cancel_owner` provides a durable cancellation fence if and only if a real,
-   stable owner identity and memo key are established. It does not manufacture
-   that identity or assert freshness.
-3. `Authority.snapshot` returns active generations until explicit withdrawal;
-   it has no expiry field or clock check. A separate, best-effort expiry task
-   cannot ensure an expired object is absent from this existing governed
-   interface after a crash, a race or a delayed run. An adapter which filters
-   only its own read leaves the native authority snapshot admitting it. The
-   existing Pad digest 2-hour rule is a different source/contract and must not
-   be borrowed as a Wingman Summary policy.
-4. Native `WithdrawalAdmission.permitsCurrent` accepts only `replies` and
-   `progress`; `NativeAudioPath` has REPLY and PROGRESS entry points, no governed
-   SUMMARY entry. Reclassifying a Summary as a reply would alter queue semantics
-   and bypass the required ownership work. The native controller and real
-   per-install credential source remain independently required, not supplied
-   by the page or a test fixture.
+`wingman_summary.SummaryProducer` accepts a typed `SummaryCapture`: scope,
+monotonic context revision, pane session/id, pid **and process-start identity**,
+agent session, source revision, and an explicit absolute Unix-second deadline.
+The trusted caller supplies the complete narrated and actual synthesis text;
+`prepare` rejects unequal strings and stores exact text plus SHA-256/size of
+exact returned bytes. `publish` checks that capture, then traverses the existing
+`Coordinator.publish` and `Authority.begin_publication`; only the authority
+issues the generation. The dedicated `summary` channel refuses ordinary
+publication, and Summary attempts cannot enter `replies` or `progress`. The
+reserved digest and length are compared again inside
+the same SQLite transaction as generation reservation. Bytes are verified by
+coordinator PUT/LIST/GET as before. No real synthesis or audio semantic parity
+is inferred from the caller attestation.
 
-## Owner handoff and executable continuation
+A **trusted context owner** must commit every relevant source/pane/process/session
+invalidation via `Authority.summary_set_context` before a changed value can be
+considered current. That transaction compares monotonic revision, rejects
+same-revision equivocation, invalidates captures and cancels pending intents or
+withdraws active exact generations. Admission, finalization, cancellation,
+context replacement and announcement contend on SQLite transactions. This is a
+contract for *participating writers*, not a claim that arbitrary transcript or
+pane writers already share its lock. A delayed watcher or simple polling cannot
+prove that obligation; while it cannot be met, production composition must not
+invoke this adapter. Snapshot deadline retirement is transactional and produces a
+revision bump and withdrawal record; no timer or physical deletion is implied.
+Time is an injected clock in tests, system UTC epoch in ordinary instances;
+deadline comes from trusted composition, never an invented constant.
 
-- Holocene producer/authority owner: specify and implement a trusted captured
-  pane/process/session and transcript source-revision binding, including full
-  synthesis input, exact returned bytes, and the authority-issued generation.
-  Establish a concurrency boundary that actually serializes source invalidation,
-  cancellation and admission; specify ordering and durable recovery when a
-  source changes or the process dies. Establish the actual Wingman freshness
-  policy and expiry time provenance; do not guess a TTL. Extend the existing
-  authority/snapshot admission and durable retirement so expired generations
-  cannot remain current across restarts or delayed cleanup. Preserve existing
-  cancellation, unresolved upload and withdrawal fences; do not delete objects.
-- Pjangler/ASM and transcript/source owners: identify the actual owner-issued
-  process start and transcript revision/currentness interfaces and their change
-  ordering; if unavailable, obtain the missing owner interface rather than
-  copying `/proc` or synthesizing revisions. Include the trusted source-change
-  synchronization in the producer/authority contract.
-- HOLOC-142 native owner: agree a governed `SUMMARY` path preserving priority,
-  per-install enrollment and output leases with expiry/withdrawal semantics.
-  HOLOC-143 then integrates the existing HOLOC-139 candidate with that contract;
-  no cherry-pick or competing native edits here.
-- Parent owns board/dependency decisions and independent review. Provisioning of
-  credentials, permissions, enrollment, journals and transport remains separately
-  reserved. No live deploy, audio playback, physical deletion or UI change occurred.
+Cancellation before transport aborts without possible bytes; after admission it
+retains the existing ambiguous-upload fence. Cancellation after publication
+withdraws. A stale/expired post-PUT failure remains unresolved rather than
+claiming the bytes were never uploaded. Snapshot can fail closed while such an
+intent remains unresolved. Repeated terminal cancellation preserves the original
+terminal state; repeat withdrawal returns the same request. This source slice
+makes no assertion that clients already process Summary channel snapshots.
 
-After the owners establish the missing contract, resume from the same isolated
-worktree and use controlled clock, isolated transports and authority-ledger tests:
+The schema-4 extension lives in the existing authority. New disposable journals
+are initialized as version 4; version 3 remains readable for existing watcher
+operations and refuses Summary. `Authority.migrate_v3_to_v4(path)` is an
+explicit transactional source operation, never automatic. **Do not run it on a
+live journal without separate authorization and an operational migration plan.**
+No live journal was touched. Full text and source identifiers are persisted in
+the authority database; privacy, retention, access, and disk-growth review are
+pre-provisioning gates.
+
+## Integration prerequisites — no fabricated currentness
+
+- Pjangler/ASM: consume `pj crank panes --json`, the provisional owner. Its
+  source `pjangler/src/crank/panes.ts` must be assessed for a trustworthy
+  process-lifetime/session identity; `WingmanPane` currently carries pid but no
+  process start. Do not derive a competing process primitive or treat pid alone
+  as identity. Supply the owner-issued fact or refuse.
+- Transcript/session owner and Holocene composition must supply a trustworthy
+  source revision and *synchronous, fail-closed invalidation ordering* spanning
+  source changes and authority snapshots. The transactional API proves only
+  events entering that API, not changes made by uncontrolled external writers.
+  Establish startup/recovery and unavailable-owner invalidation before enabling.
+- HOLOC-143 must integrate the preserved HOLOC-139 text/synthesis path, call this
+  producer through a single trusted composition, pass the exact untruncated
+  synthesis text and bytes, and preserve text on audio failure. Current
+  `apps/api/src/wingman.ts` remains transient and is not wired to this adapter.
+- HOLOC-142 must establish native Summary admission, generation-bound output
+  leases and proper SUMMARY queue semantics. Existing native code accepts
+  replies/progress only. Do not reclassify Summary as REPLY.
+- Per-install credentials, enrollment, authoritative journal/transport,
+  deadline policy, privacy and native source integration all require their own
+  applicable approval and review. None was provisioned or deployed here.
+
+## Source checks
+
+In a private network namespace, run the actual producer and authority suites:
 
 ```sh
 cd /home/delorenj/code/33GOD/holocene/.worktrees/holoc-141-governed-summary
-# Inspect current state and parent decisions before implementing:
-git status --short --branch
-git log --oneline -3
-# Use existing owner seams and private, network-isolated test fixtures.
 pnpm --filter @holocene/api typecheck
 pnpm --filter @holocene/web typecheck
 (cd apps/api && node --import tsx --test src/wingman.test.ts)
+(cd services/inbox-watcher && python3 -B -m unittest test_wingman_summary \
+ test_withdrawal_authority test_withdrawal_transport test_withdrawal_review_repairs \
+ test_withdrawal_announcement test_withdrawal_mc test_withdrawal_composition)
 ```
 
-Required tests must exercise real coordinator/authority interfaces for publication,
-full-text/byte and pane/process/session mismatches, source replacement during
-admission, pending cancellation at each transport/finish boundary, expiry on
-snapshot across restart, withdrawal, repeated and late operations, and native
-consumer admission on the same wire snapshot. A passing synthetic byte upload
-alone does not establish any Summary acceptance criterion.
+These tests use disposable journals and private synthetic transport; they do not
+prove native integration, owner-currentness participation, live synthesis or
+speech restoration. Parent owns independent review and any later landing.

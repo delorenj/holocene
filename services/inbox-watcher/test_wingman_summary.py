@@ -1,0 +1,177 @@
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from wingman_summary import SummaryCapture, SummaryProducer
+from withdrawal_authority import Authority, UnresolvedPublication
+from withdrawal_coordinator import Coordinator
+
+
+class Transport:
+    def __init__(self):
+        self.objects = {}
+        self.entered = threading.Event()
+        self.resume = threading.Event()
+        self.pause = False
+        self.fail = False
+    def canonical_namespace(self, route): return 'private:' + route
+    def put(self, route, key, raw):
+        self.objects[key] = raw
+        if self.pause:
+            self.entered.set()
+            if not self.resume.wait(5): raise TimeoutError('test stalled')
+        if self.fail: raise RuntimeError('ambiguous put')
+    def get(self, route, key): return self.objects[key]
+    def list(self, route, key):
+        return [dict(key=key, size=len(self.objects[key]), last_modified='2026-12-23T00:00:00Z')]
+
+
+class SummaryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.now = 100
+        self.a = Authority.initialize(self.root / 'private.db')
+        self.a.clock = lambda: self.now
+        self.a.add_route('car', 'car')
+        self.a.add_enrollment('car', 'enroll', 'device')
+        self.transport = Transport()
+        self.p = SummaryProducer(Coordinator(self.a, self.root, self.transport), 'car')
+        self.capture = SummaryCapture('scope', 1, 'workspace', 'pane1', '123', 'start1', 'agent1', 'source1', 200)
+        self.a.summary_set_context('car', 'scope', 1, self.capture.binding())
+    def prepare(self):
+        return self.p.prepare(self.capture, 'entire narration', 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
+    def publish(self, attempt):
+        return self.p.publish(attempt, 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
+    def snapshot(self): return json.loads(self.a.snapshot('car', 'enroll', 'device'))
+    def test_publish_and_withdraw(self):
+        a = self.prepare(); g = self.publish(a)
+        row = self.snapshot()['active'][0]
+        self.assertEqual((row['generation'], row['key'], row['size']), (g, 'summary/a.ogg', 9))
+        self.assertEqual(self.p.status(a)['state'], 'active')
+        receipt = self.p.withdraw(a)
+        self.assertEqual(self.p.withdraw(a), receipt)
+        snap = self.snapshot(); self.assertEqual(snap['active'], [])
+        self.assertEqual(snap['withdrawals'][0]['generation'], g)
+        self.assertEqual(self.p.cancel(a), 'withdrawn')
+        with self.assertRaises(ValueError): self.publish(a)
+    def test_mismatch_and_stale(self):
+        with self.assertRaisesRegex(ValueError, 'text mismatch'):
+            self.p.prepare(self.capture, 'entire narration', 'prefix', b'bytes', channel='summary', key='summary/a.ogg')
+        a = self.prepare()
+        for text, raw in [('other', b'ogg bytes'), ('entire narration', b'bad')]:
+            with self.assertRaises(ValueError): self.p.publish(a, text, raw, channel='summary', key='summary/a.ogg')
+        for field in ('pane_session', 'pane_id', 'pid', 'process_start', 'agent_session', 'source_revision'):
+            d = self.capture.binding(); d[field] += 'x'
+            with self.assertRaises(ValueError):
+                self.a.summary_prepare('car', 'scope', 1, d, 'entire narration', 200, 'summary', 'summary/a.ogg', '0'*64, 1)
+        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'source2'})
+        self.assertEqual(self.p.status(a)['state'], 'stale')
+        with self.assertRaises(ValueError): self.publish(a)
+    def test_cancel_before_transport(self):
+        a = self.prepare(); self.assertEqual(self.p.cancel(a), 'cancelled'); self.assertEqual(self.p.cancel(a), 'cancelled')
+        with self.assertRaises(ValueError): self.publish(a)
+        self.assertEqual(self.transport.objects, {})
+    def race(self, action):
+        a = self.prepare(); self.transport.pause = True; result = []
+        def run():
+            try: result.append(self.publish(a))
+            except Exception as e: result.append(e)
+        t = threading.Thread(target=run); t.start()
+        self.assertTrue(self.transport.entered.wait(5))
+        try: action(a)
+        finally: self.transport.resume.set(); t.join(5)
+        self.assertFalse(t.is_alive()); self.assertIsInstance(result[0], Exception)
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+        return a
+    def test_cancel_during_put(self):
+        a = self.race(lambda a: self.p.cancel(a))
+        self.assertEqual(self.p.status(a)['state'], 'cancelled')
+    def test_source_change_during_put(self):
+        a = self.race(lambda a: self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'source2'}))
+        self.assertEqual(self.p.status(a)['state'], 'stale')
+    def test_expire_during_put(self):
+        a = self.race(lambda a: setattr(self, 'now', 200))
+        self.assertNotEqual(self.p.status(a)['state'], 'active')
+    def test_expiry_snapshot_after_restart(self):
+        a = self.prepare(); g = self.publish(a); revision = self.snapshot()['revision']
+        self.now = 200
+        self.a = Authority(self.root / 'private.db', clock=lambda: self.now)
+        snap = self.snapshot()
+        self.assertEqual(snap['active'], []); self.assertGreater(snap['revision'], revision)
+        self.assertEqual(snap['withdrawals'][0]['generation'], g)
+        self.assertEqual(self.a.summary_status('car', a)['state'], 'expired')
+        self.assertEqual(self.snapshot(), snap)
+    def test_cancel_at_reserved_boundary(self):
+        a = self.prepare()
+        original = self.a.admit_transport
+        def cancel_then_admit(generation):
+            self.p.cancel(a)
+            original(generation)
+        self.a.admit_transport = cancel_then_admit
+        with self.assertRaises(ValueError): self.publish(a)
+        self.assertEqual(self.transport.objects, {})
+        self.assertEqual(self.p.status(a)['state'], 'cancelled')
+        self.assertEqual(self.snapshot()['active'], [])
+
+    def test_source_change_before_finish(self):
+        a = self.prepare()
+        original = self.transport.get
+        def change_before_finish(route, key):
+            raw = original(route, key)
+            self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'new'})
+            return raw
+        self.transport.get = change_before_finish
+        with self.assertRaises(ValueError): self.publish(a)
+        self.assertEqual(self.p.status(a)['state'], 'stale')
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+
+    def test_expired_before_reservation(self):
+        a = self.prepare(); self.now = 200
+        with self.assertRaises(ValueError): self.publish(a)
+        self.assertEqual(self.p.status(a)['state'], 'expired')
+        self.assertEqual(self.transport.objects, {})
+
+    def test_invalid_deadline_and_missing_identity(self):
+        with self.assertRaises(ValueError):
+            self.p.prepare(SummaryCapture('scope',1,'workspace','pane','123','', 'session','revision',200), 'x','x',b'x',channel='summary',key='summary/x')
+        with self.assertRaises(ValueError):
+            self.p.prepare(SummaryCapture('scope',1,'workspace','pane','123','start', 'session','revision',100), 'x','x',b'x',channel='summary',key='summary/x')
+
+    def test_summary_channel_cannot_use_ordinary_path(self):
+        with self.assertRaisesRegex(ValueError, 'governed attempt'):
+            self.p.coordinator.publish('car', 'summary', 'summary/bypass.ogg', b'x')
+        self.assertEqual(self.transport.objects, {})
+        with self.assertRaisesRegex(ValueError, 'dedicated summary'):
+            self.p.prepare(self.capture, 'x', 'x', b'x', channel='replies', key='replies/x')
+
+    def test_explicit_schema_migration(self):
+        path = self.root / 'old.db'
+        Authority.initialize(path)
+        with sqlite3.connect(path) as c:
+            c.execute('DROP TABLE summary_attempts'); c.execute('DROP TABLE summary_contexts'); c.execute('PRAGMA user_version=3')
+        old = Authority(path)
+        old.add_route('old', 'car')
+        with self.assertRaisesRegex(RuntimeError, 'migrated'):
+            old.summary_set_context('old', 'scope', 1, self.capture.binding())
+        migrated = Authority.migrate_v3_to_v4(path)
+        migrated.summary_set_context('old', 'scope', 1, self.capture.binding())
+        with self.assertRaises(ValueError): Authority.migrate_v3_to_v4(path)
+
+    def test_invalidate_active_and_expired_read(self):
+        a = self.prepare(); g = self.publish(a)
+        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'agent_session':'other'})
+        self.assertEqual(self.p.status(a)['state'], 'stale')
+        self.assertFalse(self.a.is_active(g)); self.assertEqual(self.snapshot()['active'], [])
+
+    def test_put_failure_stays_unresolved(self):
+        a = self.prepare(); self.transport.fail = True
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'): self.publish(a)
+        self.assertEqual(self.p.status(a)['state'], 'failed')
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+
+if __name__ == '__main__': unittest.main()

@@ -37,14 +37,18 @@ class Coordinator:
             yield True
 
     def publish(self, route, channel, key, raw, *, memo_key=None, owner=None, reserved=None, finalize=None,
-                announcing=None, published=None, retiring=None):
+                announcing=None, published=None, retiring=None, summary_attempt=None):
         if not isinstance(raw, bytes):
             raise ValueError('bytes required')
         namespace = self.transport.canonical_namespace(route)
         self.authority.bind_namespace(route, namespace)
         with self._key_lock(namespace, key):
-            generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw),
-                                                          memo_key=memo_key, owner=owner)
+            opts = dict(memo_key=memo_key, owner=owner)
+            if summary_attempt is not None:
+                if any(callback is not None for callback in (finalize, announcing, published, retiring)):
+                    raise ValueError('summary publication callbacks forbidden')
+                opts['summary_attempt'] = summary_attempt
+            generation = self.authority.begin_publication(route, channel, key, hashlib.sha256(raw).hexdigest(), len(raw), **opts)
             try:
                 if reserved is not None:
                     reserved(generation)
