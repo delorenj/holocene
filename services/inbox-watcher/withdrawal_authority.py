@@ -179,6 +179,7 @@ class Authority:
         encoded = self._summary_binding(binding)
         with self._connect() as c:
             self._summary_schema(c); c.execute('BEGIN IMMEDIATE')
+            self._summary_expire(c, route)
             previous = c.execute('SELECT revision,binding FROM summary_contexts WHERE route=? AND scope=?', (route, scope)).fetchone()
             if previous and (revision < previous[0] or (revision == previous[0] and encoded != previous[1])):
                 raise ValueError('context revision conflict')
@@ -235,6 +236,7 @@ class Authority:
         _identity(route); _identity(attempt)
         with self._connect() as c:
             self._summary_schema(c); c.execute('BEGIN IMMEDIATE')
+            self._summary_expire(c, route)
             row = c.execute('SELECT state FROM summary_attempts WHERE route=? AND attempt=?', (route, attempt)).fetchone()
             if not row: raise ValueError('unknown summary')
             self._summary_stop(c, attempt, 'cancelled')
@@ -355,8 +357,13 @@ class Authority:
         generation = uuid.uuid4().hex
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            self._summary_expire(c, route)
             if summary_attempt is not None:
-                self._summary_require_current(c, summary_attempt, route, expected='ready')
+                try:
+                    self._summary_require_current(c, summary_attempt, route, expected='ready')
+                except ValueError:
+                    c.execute('COMMIT')
+                    raise
                 intended = c.execute('SELECT channel,key,sha,size FROM summary_attempts WHERE attempt=?', (summary_attempt,)).fetchone()
                 if intended != (channel, key, sha256, size):
                     raise ValueError('summary object mismatch')
@@ -369,8 +376,10 @@ class Authority:
             if not route_row or not route_row[1] or (route_row[0] == 'earshot' and channel == 'replies'):
                 raise ValueError('missing canonical namespace or incompatible channel')
             if c.execute('SELECT 1 FROM generations WHERE route=? AND key=? AND active=1', (route, key)).fetchone():
+                c.execute('COMMIT')
                 raise ValueError('active generation requires explicit withdrawal')
             if c.execute('SELECT 1 FROM unresolved u JOIN publication_intents i ON i.generation=u.generation WHERE i.route=? AND i.key=?', (route, key)).fetchone():
+                c.execute('COMMIT')
                 raise ValueError('unresolved generation blocks reuse')
             old = c.execute('SELECT w.request FROM generations g LEFT JOIN withdrawals w ON w.generation=g.generation WHERE g.route=? AND g.key=?', (route, key)).fetchall()
             if old:
@@ -382,6 +391,7 @@ class Authority:
                 if not route_row[2] or not enrollments or not current or any(not request or not c.execute(
                         'SELECT 1 FROM receipts WHERE route=? AND enrollment=? AND request=?', (route, e[0], request)).fetchone()
                         for (request,) in old for e in enrollments):
+                    c.execute('COMMIT')
                     raise ValueError('same-key withdrawal quorum unresolved')
             c.execute('INSERT INTO publication_intents(generation,route,channel,key,sha,size,state,memo_key,owner,reuse) VALUES (?,?,?,?,?,?,?,?,?,?)', (generation, route, channel, key, sha256, size, 'pending', memo_key, owner_json, int(bool(old))))
             if summary_attempt is not None:
@@ -408,7 +418,35 @@ class Authority:
             c.execute('COMMIT')
 
     def finish_publication(self, generation, size, published_at):
-        """Finalize only the exact reserved generation using the transport's LIST result."""
+        """Finalize generic publications; Summary requires the private verified path."""
+        self._finish_publication(generation, size, published_at)
+
+    def _finish_verified_summary(self, generation, route, key, raw, transport):
+        """Coordinator-only process boundary: read back actual LIST and GET before commit.
+
+        Coordinator holds the key lock and supplies its trusted sole-writer transport.
+        Python private methods and transport implementations are trusted code, not
+        an isolation boundary against malicious code in the same process.
+        """
+        self._finish_publication(generation, None, None, summary_transport=(route, key, raw, transport))
+
+    def _finish_publication(self, generation, size, published_at, *, summary_transport=None):
+        """Finalize Summary only after readback from the coordinator's trusted transport."""
+        if summary_transport is not None:
+            route, key, raw, transport = summary_transport
+            entries = transport.list(route, key)
+            matches = [entry for entry in entries if entry.get('key') == key]
+            if len(matches) != 1 or type(matches[0].get('size')) is not int or matches[0]['size'] != len(raw):
+                raise ValueError('LIST mismatch')
+            stamp = matches[0]['last_modified']
+            parsed = dt.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+            if parsed.tzinfo is None:
+                raise ValueError('LIST timestamp lacks zone')
+            published_at = parsed.astimezone(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+            observed = transport.get(route, key)
+            if not isinstance(observed, bytes) or observed != raw:
+                raise ValueError('downloaded object does not match publication')
+            size = len(observed)
         _identity(generation)
         if not isinstance(published_at, str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z', published_at):
             raise ValueError('invalid LIST timestamp')
@@ -421,6 +459,8 @@ class Authority:
             if c.execute('PRAGMA user_version').fetchone()[0] == 4:
                 summary = c.execute('SELECT attempt FROM summary_attempts WHERE generation=?', (generation,)).fetchone()
                 if summary:
+                    if summary_transport is None or (route, key, hashlib.sha256(observed).hexdigest(), size) != (row[0], row[2], row[3], row[4]):
+                        raise ValueError('summary requires coordinator verification')
                     self._summary_require_current(c, summary[0], row[0], expected='pending')
                     c.execute("UPDATE summary_attempts SET state='active' WHERE attempt=?", (summary[0],))
             c.execute('INSERT INTO generations VALUES (?,?,?,?,?,?,?,1)', (generation, *row[:4], size, published_at))
@@ -433,6 +473,9 @@ class Authority:
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('SELECT route,state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            if row:
+                self._summary_expire(c, row[0])
+                row = c.execute('SELECT route,state FROM publication_intents WHERE generation=?', (generation,)).fetchone()
             if row and row[1] == 'active':
                 self._retire(c, generation, row[0])
                 c.execute("INSERT OR IGNORE INTO unresolved VALUES (?, 'active publication not announced')", (generation,))
@@ -470,6 +513,10 @@ class Authority:
         _identity(route)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            self._summary_expire(c, route)
+            if c.execute('PRAGMA user_version').fetchone()[0] == 4:
+                c.execute("""UPDATE summary_attempts SET state='aborted' WHERE state='pending' AND generation IN
+                    (SELECT generation FROM publication_intents WHERE route=? AND state='pending' AND transport_started=0)""", (route,))
             c.execute("""UPDATE publication_intents SET state='aborted'
                 WHERE route=? AND state='pending' AND transport_started=0""", (route,))
             rows = c.execute("SELECT generation FROM publication_intents WHERE route=? AND state='active' AND announced=0", (route,)).fetchall()
@@ -494,8 +541,17 @@ class Authority:
     def cancel_publication(self, generation):
         _identity(generation)
         with self._connect() as c:
-            c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
-                THEN 'cancelled' ELSE 'aborted' END WHERE generation=? AND state='pending'""", (generation,))
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT route,state,transport_started FROM publication_intents WHERE generation=?', (generation,)).fetchone()
+            if row:
+                self._summary_expire(c, row[0])
+                if c.execute('PRAGMA user_version').fetchone()[0] == 4:
+                    c.execute("""UPDATE summary_attempts SET state=CASE WHEN ?=1 THEN 'cancelled' ELSE 'aborted' END
+                        WHERE generation=? AND state='pending' AND EXISTS
+                        (SELECT 1 FROM publication_intents WHERE generation=? AND state='pending')""", (row[2], generation, generation))
+                c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
+                    THEN 'cancelled' ELSE 'aborted' END WHERE generation=? AND state='pending'""", (generation,))
+            c.execute('COMMIT')
 
     def cancel_owner(self, route, memo_key, owner):
         """Fence one captured owner and atomically cancel/withdraw its exact generations."""
@@ -505,11 +561,16 @@ class Authority:
         owner_json = _owner(owner)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            self._summary_expire(c, route)
             c.execute('INSERT OR IGNORE INTO owner_cancellations VALUES (?,?,?)', (route, memo_key, owner_json))
             rows = c.execute('SELECT generation,state FROM publication_intents WHERE route=? AND memo_key=? AND owner=?',
                              (route, memo_key, owner_json)).fetchall()
             for generation, state in rows:
                 if state == 'pending':
+                    if c.execute('PRAGMA user_version').fetchone()[0] == 4:
+                        c.execute("""UPDATE summary_attempts SET state=CASE WHEN
+                            (SELECT transport_started FROM publication_intents WHERE generation=?)=1
+                            THEN 'cancelled' ELSE 'aborted' END WHERE generation=? AND state='pending'""", (generation, generation))
                     c.execute("""UPDATE publication_intents SET state=CASE WHEN transport_started=1
                         THEN 'cancelled' ELSE 'aborted' END WHERE generation=?""", (generation,))
                 elif state == 'active':
@@ -561,6 +622,7 @@ class Authority:
         _identity(route); _identity(generation); _object(channel, key)
         with self._connect() as c:
             c.execute("BEGIN IMMEDIATE")
+            self._summary_expire(c, route)
             row = c.execute("SELECT active FROM generations WHERE route=? AND channel=? AND key=? AND generation=?",
                             (route, channel, key, generation)).fetchone()
             if row is None:

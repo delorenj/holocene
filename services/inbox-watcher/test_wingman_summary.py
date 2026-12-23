@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -96,7 +97,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.p.status(a)['state'], 'stale')
     def test_expire_during_put(self):
         a = self.race(lambda a: setattr(self, 'now', 200))
-        self.assertNotEqual(self.p.status(a)['state'], 'active')
+        self.assertEqual(self.p.status(a)['state'], 'expired')
     def test_expiry_snapshot_after_restart(self):
         a = self.prepare(); g = self.publish(a); revision = self.snapshot()['revision']
         self.now = 200
@@ -148,6 +149,71 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.transport.objects, {})
         with self.assertRaisesRegex(ValueError, 'dedicated summary'):
             self.p.prepare(self.capture, 'x', 'x', b'x', channel='replies', key='replies/x')
+
+    def reserve(self, attempt):
+        self.a.bind_namespace('car', self.transport.canonical_namespace('car'))
+        return self.a.begin_publication('car', 'summary', 'summary/a.ogg', hashlib.sha256(b'ogg bytes').hexdigest(), 9, summary_attempt=attempt)
+
+    def test_direct_authority_cannot_finish_summary(self):
+        attempt = self.prepare(); generation = self.reserve(attempt)
+        self.a.admit_transport(generation)
+        with self.assertRaisesRegex(ValueError, 'coordinator verification'):
+            self.a.finish_publication(generation, 9, '2026-12-23T00:00:00.000Z')
+        with self.assertRaises(ValueError): self.a.mark_announced(generation)
+        self.assertEqual(self.transport.objects, {})
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+        self.a.cancel_publication(generation)
+        self.assertEqual(self.p.status(attempt)['state'], 'cancelled')
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+
+    def test_generic_cancel_and_recovery_synchronize_attempts(self):
+        first = self.prepare(); g1 = self.reserve(first)
+        self.a.cancel_publication(g1)
+        self.assertEqual(self.p.status(first)['state'], 'aborted')
+        self.assertEqual(self.p.cancel(first), 'aborted')
+        second = self.prepare(); g2 = self.reserve(second)
+        self.a.recover_unannounced('car')
+        reopened = Authority(self.root / 'private.db', clock=lambda: self.now)
+        self.assertEqual(reopened.summary_status('car', second)['state'], 'aborted')
+        self.assertEqual(reopened.summary_cancel('car', second), 'aborted')
+        self.assertEqual([x['state'] for x in reopened.publications('car') if x['generation'] in (g1, g2)], ['aborted', 'aborted'])
+        self.assertEqual(self.snapshot()['active'], [])
+        third = self.prepare(); g3 = self.reserve(third); self.a.admit_transport(g3)
+        self.a.recover_unannounced('car')
+        self.assertEqual(self.p.status(third)['state'], 'pending')
+        self.a.cancel_publication(g3)
+        self.assertEqual(self.p.cancel(third), 'cancelled')
+        with self.assertRaises(UnresolvedPublication): self.snapshot()
+
+    def test_expiry_arbitrates_cancel_withdraw_and_context(self):
+        a = self.prepare(); b = self.prepare(); self.now = 200
+        self.a = Authority(self.root / 'private.db', clock=lambda: self.now)
+        self.assertEqual(self.a.summary_cancel('car', a), 'expired')
+        self.assertEqual(self.a.summary_status('car', b)['state'], 'expired')
+        self.assertEqual(self.a.summary_cancel('car', b), 'expired')
+        self.now = 100
+        c = self.prepare(); g = self.publish(c); self.now = 200
+        req = self.a.withdraw('car', 'summary', 'summary/a.ogg', g)
+        self.assertEqual(self.a.summary_status('car', c)['state'], 'expired')
+        self.assertEqual(self.a.withdraw('car', 'summary', 'summary/a.ogg', g), req)
+        self.now = 100
+        d = self.prepare(); self.now = 200
+        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'new'})
+        self.assertEqual(self.a.summary_status('car', d)['state'], 'expired')
+
+    def test_expiry_same_key_commits_before_quorum_refusal(self):
+        self.a.set_inventory_complete('car', True)
+        old = self.prepare(); g = self.publish(old); self.now = 200
+        cap = SummaryCapture('scope', 1, 'workspace', 'pane1', '123', 'start1', 'agent1', 'source1', 300)
+        fresh = self.p.prepare(cap, 'entire narration', 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
+        with self.assertRaisesRegex(ValueError, 'quorum unresolved'): self.publish(fresh)
+        self.assertEqual(self.p.status(old)['state'], 'expired')
+        snap = self.snapshot(); self.assertEqual(snap['active'], [])
+        req = snap['withdrawals'][0]['request_id']
+        self.a.receipt('device', dict(version='earshot-withdrawal.v1', route_id='car', enrollment_id='enroll', request_id=req, channel='summary', key='summary/a.ogg', generation=g, result='withdrawn'))
+        newgen = self.publish(fresh)
+        self.assertNotEqual(g, newgen)
+        self.assertTrue(self.a.is_active(newgen))
 
     def test_explicit_schema_migration(self):
         path = self.root / 'old.db'

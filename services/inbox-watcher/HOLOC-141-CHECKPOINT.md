@@ -17,9 +17,14 @@ exact returned bytes. `publish` checks that capture, then traverses the existing
 issues the generation. The dedicated `summary` channel refuses ordinary
 publication, and Summary attempts cannot enter `replies` or `progress`. The
 reserved digest and length are compared again inside
-the same SQLite transaction as generation reservation. Bytes are verified by
-coordinator PUT/LIST/GET as before. No real synthesis or audio semantic parity
-is inferred from the caller attestation.
+the same SQLite transaction as generation reservation. Bytes are verified under the coordinator's key lock by the authority's private
+Summary finalization path, which itself performs LIST and GET and compares the
+observed bytes to the reserved digest before committing. Public
+`finish_publication` refuses Summary. This is an in-process trusted-code boundary:
+the coordinator, its sole-writer transport and Python private methods are not a
+sandbox against malicious same-process code; callers cannot substitute metadata
+or an approval flag through the public authority API. No real synthesis or
+audio semantic parity is inferred from the caller attestation.
 
 A **trusted context owner** must commit every relevant source/pane/process/session
 invalidation via `Authority.summary_set_context` before a changed value can be
@@ -39,7 +44,13 @@ Cancellation before transport aborts without possible bytes; after admission it
 retains the existing ambiguous-upload fence. Cancellation after publication
 withdraws. A stale/expired post-PUT failure remains unresolved rather than
 claiming the bytes were never uploaded. Snapshot can fail closed while such an
-intent remains unresolved. Repeated terminal cancellation preserves the original
+intent remains unresolved. Deadline equality belongs to expiry: cancellation,
+withdrawal, context replacement, recovery and same-key admission first retire
+due attempts in their transaction. A pre-deadline terminal result is never
+relabeled. Generic cancellation and recovery atomically mark never-admitted
+Summary attempts aborted; admitted cancellation remains ambiguous and fenced.
+Same-key admission commits expiry even when refusing for withdrawal quorum, and
+never bypasses that quorum. Repeated terminal cancellation preserves the original
 terminal state; repeat withdrawal returns the same request. This source slice
 makes no assertion that clients already process Summary channel snapshots.
 

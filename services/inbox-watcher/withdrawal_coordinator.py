@@ -54,22 +54,25 @@ class Coordinator:
                     reserved(generation)
                 self.authority.admit_transport(generation)
                 self.transport.put(route, key, raw)
-                entries = self.transport.list(route, key)
-                matches = [entry for entry in entries if entry.get('key') == key]
-                if len(matches) != 1 or type(matches[0].get('size')) is not int or matches[0]['size'] != len(raw):
-                    raise ValueError('LIST mismatch')
-                stamp = matches[0]['last_modified']
-                parsed = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
-                if parsed.tzinfo is None:
-                    raise ValueError('LIST timestamp lacks zone')
-                stamp = parsed.astimezone(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-                observed = self.transport.get(route, key)
-                if not isinstance(observed, bytes) or len(observed) != len(raw) or hashlib.sha256(observed).digest() != hashlib.sha256(raw).digest():
-                    raise ValueError('downloaded object does not match publication')
-                if finalize is None:
-                    self.authority.finish_publication(generation, matches[0]['size'], stamp)
+                if summary_attempt is not None:
+                    self.authority._finish_verified_summary(generation, route, key, raw, self.transport)
                 else:
-                    finalize(generation, matches[0]['size'], stamp)
+                    entries = self.transport.list(route, key)
+                    matches = [entry for entry in entries if entry.get('key') == key]
+                    if len(matches) != 1 or type(matches[0].get('size')) is not int or matches[0]['size'] != len(raw):
+                        raise ValueError('LIST mismatch')
+                    stamp = matches[0]['last_modified']
+                    parsed = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+                    if parsed.tzinfo is None:
+                        raise ValueError('LIST timestamp lacks zone')
+                    stamp = parsed.astimezone(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                    observed = self.transport.get(route, key)
+                    if not isinstance(observed, bytes) or len(observed) != len(raw) or hashlib.sha256(observed).digest() != hashlib.sha256(raw).digest():
+                        raise ValueError('downloaded object does not match publication')
+                    if finalize is None:
+                        self.authority.finish_publication(generation, matches[0]['size'], stamp)
+                    else:
+                        finalize(generation, matches[0]['size'], stamp)
                 if announcing is not None:
                     announcing(generation)
                 self.authority.mark_announced(generation)
