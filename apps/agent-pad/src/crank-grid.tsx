@@ -61,6 +61,10 @@ export function CrankGrid() {
   function show(text: string) { setMessage(text) }
   function note(text: string) { setMessage(text); sayUi(text) }
   const paneOf = (key?: string) => panesRef.current.find(p => p.key === key)
+  const paneIdentity = (p?: Pane) => p ? JSON.stringify([p.key, p.pmId, p.project, p.pmName, p.tabName]) : undefined
+  const currentPane = (list: Pane[], p?: Pane) => !!p &&
+    list.filter(candidate => candidate.key === p.key).length === 1 &&
+    paneIdentity(list.find(candidate => candidate.key === p.key)) === paneIdentity(p)
   const frozen = () => !settled(stateRef.current) || navigator.current.open || summaryLoading.current
 
   function applyList(list: Pane[]) {
@@ -95,7 +99,13 @@ export function CrankGrid() {
         if (!alive) return
         if (status !== 200 || !Array.isArray(data?.panes)) { show(status === 401 ? 'Wingman is not enrolled on this device.' : 'Crank panes unavailable.'); return }
         setLoaded(true)
-        pendingPanes.current = data.panes as Pane[]
+        const list = data.panes as Pane[]
+        // The visible order may be frozen, but a known removal/replacement immediately
+        // invalidates its heard choice. A later return must not revive the old token.
+        if (navigator.current.open && !currentPane(list, paneOf(selectedRef.current))) {
+          navigationReadback.invalidate()
+        }
+        pendingPanes.current = list
         applyPending()
       } catch { if (alive) show('Crank panes unavailable.') }
     }
@@ -244,10 +254,15 @@ export function CrankGrid() {
   function closeMenu() { navigationReadback.invalidate(); navigator.current.close(); setMenuOpen(false); emitHost({ t: 'menu_state', reason: 'closed' }); applyPending() }
   const menuTarget = (p?: Pane) => JSON.stringify([p?.key, p?.pmId, p?.project, p?.pmName, p?.tabName])
   function announceChoice(p: Pane | undefined, action: DrivingAction | undefined, entering = false) {
+    if (pendingPanes.current && !currentPane(pendingPanes.current, p)) {
+      navigationReadback.invalidate()
+      sayUi('That pane changed. Cancel and select it again. Nothing applied.')
+      return
+    }
     const text = `${action?.label ?? 'No crank panes'}, ${p?.tabName ?? ''}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
     if (!navigationReadback.offer(w.__hnDigestNonce, menuTarget(p), action, text, native() ?? {})) {
       if (!native()) sayUi(text)
-      else sayUi('Menu readback unavailable. Reopen Navigation to retry. Nothing applied.')
+      else sayUi('Menu readback unavailable on this version of Holocene Auto. Update the app to use menu actions. Nothing applied.')
     }
   }
   const control = useRef<(action?: string, event?: NavigationConfirm) => void>(() => {})
@@ -258,6 +273,7 @@ export function CrankGrid() {
     if (action === 'navigation_confirm') {
       const selectedAction = actionsFor(p).find(a => a.id === nav.id)
       if (nav.open && settled(stateRef.current) &&
+          currentPane(pendingPanes.current ?? panesRef.current, p) &&
           navigationReadback.take(event, w.__hnDigestNonce, menuTarget(p), selectedAction)) {
         closeMenu()
         selectedAction?.run()

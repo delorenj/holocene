@@ -2225,7 +2225,7 @@ function App() {
       const text = `${choice?.label ?? 'No actions available'} for ${selectedRef.current?.name ?? 'no selected agent'}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
       if (!navigationReadback.offer((window as any).__hnDigestNonce, menuTarget(), choice, text, native ?? {})) {
         if (!native) sayUi(text)
-        else sayUi('Menu readback unavailable. Reopen Navigation to retry. Nothing applied.')
+        else sayUi('Menu readback unavailable on this version of Holocene Auto. Update the app to use menu actions. Nothing applied.')
       }
     }
     if (a === 'navigation_confirm') {
