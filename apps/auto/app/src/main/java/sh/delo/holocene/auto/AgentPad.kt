@@ -194,7 +194,7 @@ class AgentPadHost(
     private val digestWorker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(2), java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
     private var digestFocused = false
-    private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
+    @Volatile private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
     private val focusClient = SessionFocusClient.production(activity.applicationContext)
     // A pool, not one thread: a slow Wingman summary must not hold up the pane list or a send behind it.
@@ -286,7 +286,7 @@ class AgentPadHost(
         }
         speech.onGovernedSummaryPhase = { page, request, handle, phase ->
             if (page == digestPageNonce && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
-                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)})window.__hnGovernedSummary&&window.__hnGovernedSummary(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
+                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)}&&window.HoloceneNative&&window.HoloceneNative.isDigestPageCurrent(${org.json.JSONObject.quote(page)}))window.__hnGovernedSummary&&window.__hnGovernedSummary(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
             }
         }
         speech.onDecision = { json -> js("window.__hnSpeech&&window.__hnSpeech($json)") }
@@ -605,7 +605,10 @@ class AgentPadHost(
     }
 
     private fun pushHost() {
-        if (AgentPadPolicy.isPadUrl(web?.url, devUrl)) js("window.__hnDigestNonce=${org.json.JSONObject.quote(digestPageNonce)}")
+        if (AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+            val nonce = org.json.JSONObject.quote(digestPageNonce)
+            js("if(window.HoloceneNative&&window.HoloceneNative.isDigestPageCurrent($nonce))window.__hnDigestNonce=$nonce")
+        }
         js("window.__hnHost&&window.__hnHost($hostJson)")
     }
 
@@ -714,6 +717,8 @@ class AgentPadHost(
     }
 
     private inner class NativeBridge {
+        /** Synchronous, read-only fence for scripts that execute after a navigation has rotated native ownership. */
+        @JavascriptInterface fun isDigestPageCurrent(nonce: String): Boolean = nonce == digestPageNonce
         @JavascriptInterface fun beginWebCapture(attempt: String) {
             if (attempt.isNotEmpty() && attempt.length <= 120) webCaptureAttempt = attempt
         }

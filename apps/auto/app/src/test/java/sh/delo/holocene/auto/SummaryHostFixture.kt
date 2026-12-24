@@ -50,6 +50,10 @@ internal class SummaryHostFixture(context: Context) {
     fun phases(id: String): List<String> = phases.filter { it.contains(":$id:") }.map { it.substringAfterLast(':') }
     fun complete(n: Int) { backend.clips[n].complete(); settle() }
     fun count() = backend.clips.size
+    fun focusCallback(): (Int) -> Unit = backend.focusCallback!!
+    fun prepared(n: Int) { backend.clips[n].reportPrepared(); settle() }
+    fun starts(n: Int) = backend.clips[n].started.get()
+    fun releases(n: Int) = backend.clips[n].releases.get()
     fun metadata(): String = """{"generation_id":"${generation.generationId}","key":"${generation.key}","sha256":"${generation.sha256}","size":${generation.size},"route_id":"car","enrollment_id":"device","revision":0}"""
     fun encoded(): String = java.util.Base64.getEncoder().encodeToString(bytes)
     fun allow() { arbiter.privateAllowed = { true } }

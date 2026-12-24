@@ -1,6 +1,12 @@
 # HOLOC-142 checkpoint disposition
 
-## 2026-12-24 implementation candidate — independent review pending
+## 2026-12-24 independent-review repair — targeted recheck pending
+
+The reviewer rejected `0333eeeb460ebf237c7380fa77499b6b0c852247` for transient Summary focus and delayed old nonce installation. Leased Summary now uses stop-on-transient-focus-loss; REPLY retains pause/resume. A volatile native document nonce is checked synchronously by `isDigestPageCurrent` both when installing a page nonce and when dispatching a governed Summary lifecycle callback. This does not rely on queued script execution order. Node replays the actual generated replacement installation, delayed old installation, and old callback in that order, plus positive old/new document deliveries; bridge native-fence results are tested separately. A real bridge/host/path/player fake-backend probe checks focus loss releases and terminalizes the old attempt and the successor ends despite old focus, prepare, completion and cancel callbacks. Platform WebView scheduling and actual Android audio remain untested. Parent independent targeted recheck is pending; no release.
+
+After repair: forced offline native suite exit 0 (406 tests, 48 suites); focused authority/attempt/denial/admission/focus tests exit 0; host, grant-only and full boundary runners exit 0; API and web typechecks exit 0. Exact commands and review scope are in the runtime implementation report.
+
+## 2026-12-24 implementation candidate — historical; review rejected
 
 The resumed branch adds a distinct governed Summary bridge and attempt owner, with unique native handles, native V2 admission, page-scoped cancellation, privacy cancellation and recording preemption. `SpeechHost.play` uses the native leased channel path. A source-only explicit `configuredV2` provider constructor is available; it never installs or provisions itself. The historical incomplete sections below are superseded where they say no Summary caller exists. Legacy digest playback remains separate and is not treated as authority. HOLOC-143 owns producer/page publication composition.
 

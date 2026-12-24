@@ -238,7 +238,7 @@ internal class NativeAudioPath(
         if (controller?.stuckHandles() == true) {
             controller.maintain(); lease.discard(); fail("player_release_unconfirmed"); return
         }
-        player.playLeased(id, clip.bytes, clip.ext, keepFocus, false, null,
+        player.playLeased(id, clip.bytes, clip.ext, keepFocus, channel == "summary", null,
             { valid() && permits(clip.bytes, clip.generation, channel) }, lease)
     }
 

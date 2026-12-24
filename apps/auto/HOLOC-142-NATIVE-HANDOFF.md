@@ -1,6 +1,12 @@
 # HOLOC-142 governed native attempt prerequisite (not Summary completion)
 
-## 2026-12-24 implemented candidate (supersedes historical sections)
+## Review repair — targeted independent recheck required
+
+Reviewer rejected `0333eeeb460ebf237c7380fa77499b6b0c852247`: actual leased Summary paused on transient focus, and delayed old nonce installation could undo the JS-only fence. NativeAudioPath now selects stop-on-focus-loss only for Summary. The existing player releases the handle and emits terminal error through SpeechHost; other channels retain their previous focus policy. A bridge/host/path/player test injects the acquired fake-backend focus callback, verifies terminal old/release, then verifies a new Summary ends despite the old focus gain, prepared/completion and cancellation.
+
+`AgentPadHost` now uses a volatile native page nonce and a synchronous read-only `isDigestPageCurrent` JS interface. Generated nonce installation and governed Summary lifecycle dispatch both consult native currentness at execution. Node replays the real old and new installation and callback scripts after actual page rotation, including replacement install -> delayed old install -> delayed old callback; positive old and replacement callbacks also run. Native currentness checks use the actual bridge, while Node models its synchronous response; this is not Android WebView scheduling or audio proof. Focused and forced full unit tests, host and full boundaries, and both typechecks passed; parent review remains required. The 10,000-entry/32 MiB journal prerequisite and no provisioning/release boundary remain unchanged.
+
+## 2026-12-24 implemented candidate (historical; review rejected)
 
 `governedSummaryVersion=1`, `offerGovernedSummary(request,b64,ext,generation,nonce)` and `cancelGovernedSummary(handle,nonce)` are dedicated Summary bridge operations. The page receives only `(request, opaque native handle, phase)` through `__hnGovernedSummary`; `reserved` is correlation, not admission. The request/handle are not authority. The independently configured native V2 scope validates generation, channel, bytes, deadline and privacy before queueing. `configuredV2` creates a provider only from native supplied enrollment, credentials and existing journal; it neither installs nor provisions. The attempt owner fences callbacks/cancel per handle and page. Recording, privacy loss, page replacement and stop retire attempts before queued work can pump. Existing HOLOC-144 release/receipt fence remains authoritative.
 

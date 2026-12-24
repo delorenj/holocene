@@ -162,7 +162,8 @@ internal class FakeBackend : ReplyBackend {
     @Volatile var deferPrepared = false
     @Volatile var prepareGate: CountDownLatch? = null
     val prepareEntered = AtomicInteger()
-    override fun acquireFocus(onChange: (Int) -> Unit) = true
+    var focusCallback: ((Int) -> Unit)? = null
+    override fun acquireFocus(onChange: (Int) -> Unit): Boolean { focusCallback = onChange; return true }
     override fun abandonFocus() = Unit
     override fun prepare(bytes: ByteArray, ext: String, prepared: (ReplyBackend.Clip) -> Unit,
                          completed: (ReplyBackend.Clip) -> Unit, error: (ReplyBackend.Clip, String) -> Unit): ReplyBackend.Clip {
