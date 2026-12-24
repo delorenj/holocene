@@ -2,9 +2,11 @@ package sh.delo.holocene.auto
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Every REPLY (whole or chunked) and PROGRESS clip of one speech host goes through here, and only through here:
+ * Every admitted REPLY/PROGRESS/SUMMARY clip goes through this reusable native path.
+ * Installing the Summary lifecycle caller in SpeechHost remains HOLOC-142's integration.
  *
  *  1. entry ([reply], [replyChunk], [progress]): a durable output token is reserved on the controller's worker
  *     BEFORE the clip may enter the speech queue; with no controller there is no trust root and everything denies;
@@ -37,11 +39,23 @@ internal class NativeAudioPath(
 
     private val adopting = AtomicBoolean(false)
     private val reconciling = AtomicBoolean(false)
-    private val trustChanged: () -> Unit = { if (adopting.compareAndSet(false, true)) post { adopting.set(false); adopt() } }
+    private val trustFailures = AtomicLong()
+    private var observedFailure = 0L // output-owner thread only
+    private val trustChanged: () -> Unit = {
+        // Invoked synchronously for each controller transition. Successes may coalesce,
+        // but a later renewal must never erase an unavailable transition before dispatch.
+        if (controller?.readSnapshot() == null) trustFailures.incrementAndGet()
+        if (adopting.compareAndSet(false, true)) post { adopting.set(false); adopt() }
+    }
     init { controller?.addListener(trustChanged) }
 
     /** Take over what the controller last committed (or lose trust when it has none). */
     fun adopt() {
+        val failure = trustFailures.get()
+        if (observedFailure != failure) {
+            observedFailure = failure
+            fence.invalidate() // cancel old attempts FIRST, even when latest trust is already valid
+        }
         val raw = controller?.readSnapshot()
         if (raw == null) fence.invalidate() else fence.snapshot(raw)
     }
@@ -73,14 +87,16 @@ internal class NativeAudioPath(
         if (c == null || generation == null) { denied?.invoke(UNAVAILABLE); return }
         val mark = stopSeq
         val epoch = resetEpoch
+        val trustEpoch = trustFailures.get()
         c.reserve(generation, clip.bytes, channel) { lease ->
             deliver(lease) { granted ->
                 when {
                     epoch != resetEpoch || (stopId != null && stoppedSince(mark, stopId)) -> granted?.discard()
                     granted == null -> denied?.invoke(UNAVAILABLE)
+                    trustEpoch != trustFailures.get() -> { granted.discard(); denied?.invoke(UNAVAILABLE) }
                     else -> {
                         adopt()
-                        if (!claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }
+                        if (trustEpoch != trustFailures.get() || !claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }
                         else if (!offer(granted)) granted.discard()
                     }
                 }
@@ -137,6 +153,18 @@ internal class NativeAudioPath(
         }
     }
 
+    /** Exact generation authority, not the page's expiry/publication metadata. V1 always denies. */
+    fun summary(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+                denied: ((String) -> Unit)? = null) {
+        if (generation?.key != id) { denied?.invoke(UNAVAILABLE); return }
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("summary", clip, id, denied) { lease ->
+            clip.lease = lease
+            arbiter.offer(Utterance(id, SpeechKind.SUMMARY, listOf(clip), expiresAt = admission.expiryMillis(generation),
+                stillValid = { permits(clip.bytes, clip.generation, "summary") }))
+        }
+    }
+
     /** The page (or the driver) stopped [id] (null: every reply): a reservation still in flight must not queue it. */
     fun noteStop(id: String?) {
         stopSeq++
@@ -149,6 +177,7 @@ internal class NativeAudioPath(
     fun channelOf(u: Utterance): String? = when (u.kind) {
         SpeechKind.REPLY -> "replies"
         SpeechKind.PROGRESS -> "progress"
+        SpeechKind.SUMMARY -> "summary"
         else -> null
     }
 
@@ -168,11 +197,12 @@ internal class NativeAudioPath(
         var remaining = stale.size
         var ok = true
         val epoch = resetEpoch
+        val trustEpoch = trustFailures.get()
         for (clip in stale) {
             c.reserve(clip.generation!!, clip.bytes, channel) { lease ->
                 deliver(lease) { granted ->
                     if (granted == null) ok = false
-                    else if (epoch != resetEpoch || !claim(granted)) { granted.discard(); ok = false }
+                    else if (epoch != resetEpoch || trustEpoch != trustFailures.get() || !claim(granted)) { granted.discard(); ok = false }
                     else clip.lease = granted
                     if (--remaining == 0) { adopt(); then(ok && all.all { permits(it.bytes, it.generation, channel) }) }
                 }
@@ -231,7 +261,7 @@ internal class NativeAudioPath(
     fun reconcile() {
         if (mine.isEmpty()) return
         val live = HashSet<AudioLease>()
-        arbiter.audioClips().forEach { clip -> clip.lease?.let { live.add(it) } }
+        fence.audioClips().forEach { clip -> clip.lease?.let { live.add(it) } }
         for (lease in mine.toList()) {
             if (lease.state() != LeaseState.QUEUED) mine.remove(lease)
             else if (lease !in live) { mine.remove(lease); lease.discard() }

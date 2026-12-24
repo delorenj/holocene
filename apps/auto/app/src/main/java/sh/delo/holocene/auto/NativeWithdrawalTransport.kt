@@ -7,6 +7,91 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+/** Injectable clocks for a single authenticated request and subsequent expiry checks. */
+interface WithdrawalClock {
+    fun wallMillis(): Long
+    fun elapsedMillis(): Long
+}
+
+internal object SystemWithdrawalClock : WithdrawalClock {
+    override fun wallMillis() = System.currentTimeMillis()
+    override fun elapsedMillis() = android.os.SystemClock.elapsedRealtime()
+}
+
+/** Shared by all fetch envelopes of one source. Observations during playback also fence the
+ * next request, so starting a new envelope cannot erase a clock rollback. Poison is process-local. */
+internal class WithdrawalClockHistory(private val clock: WithdrawalClock) : WithdrawalClock {
+    private var wall = -1L
+    private var elapsed = -1L
+    private var failed = false
+    @Synchronized override fun wallMillis(): Long {
+        val next = clock.wallMillis()
+        if (next < 0 || next < wall) failed = true
+        wall = maxOf(wall, next)
+        return if (failed) -1 else next
+    }
+    @Synchronized override fun elapsedMillis(): Long {
+        val next = clock.elapsedMillis()
+        if (next < 0 || next < elapsed) failed = true
+        elapsed = maxOf(elapsed, next)
+        return if (failed) -1 else next
+    }
+}
+
+/**
+ * Request-local timing evidence. Never persist this object: elapsed time is boot-local and a
+ * persisted response cannot prove when a new authenticated request started. The producer and
+ * device wall clocks must be sufficiently synchronized for the absolute generation deadline.
+ */
+class WithdrawalTiming private constructor(
+    private val clock: WithdrawalClock,
+    val startWall: Long,
+    val startElapsed: Long,
+    private var lastWall: Long,
+    private var lastElapsed: Long,
+) {
+    private var invalid = startWall < 0 || startElapsed < 0
+
+    @Synchronized private fun sample(): Pair<Long, Long>? {
+        if (invalid) return null
+        val elapsed = clock.elapsedMillis()
+        val wall = clock.wallMillis()
+        if (elapsed < lastElapsed || wall < lastWall) { invalid = true; return null }
+        lastElapsed = elapsed
+        lastWall = wall
+        return wall to elapsed
+    }
+
+    /** The last observed clock pair, used to reject rollback between authenticated fetches. */
+    @Synchronized internal fun checkpoint(): Pair<Long, Long>? = sample()
+
+    /** Exclusive remaining budget; request start is NEVER rebuilt from a cached response. */
+    @Synchronized fun remaining(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long? = null): Long {
+        if (issuedAt < 0 || currentUntil <= issuedAt || currentUntil - issuedAt > 5000 ||
+            (expiresAtSeconds != null && (expiresAtSeconds <= 0 || expiresAtSeconds > Long.MAX_VALUE / 1000))) return 0
+        val (wall, elapsed) = sample() ?: return 0
+        val expiry = expiresAtSeconds?.times(1000) ?: Long.MAX_VALUE
+        if (issuedAt > wall || wall >= currentUntil || wall >= expiry) return 0
+        // Server-relative budgets start conservatively at request start (before issue), so a
+        // slightly slow device wall cannot extend either the lease OR the generation deadline.
+        val budget = minOf(currentUntil - issuedAt, currentUntil - startWall, expiry - startWall, expiry - issuedAt)
+        return minOf(budget - (elapsed - startElapsed), currentUntil - wall, expiry - wall).coerceAtLeast(0)
+    }
+
+    fun current(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long): Boolean =
+        remaining(issuedAt, currentUntil, expiresAtSeconds) > 0
+
+    companion object {
+        fun start(clock: WithdrawalClock): WithdrawalTiming {
+            val elapsed = clock.elapsedMillis()
+            val wall = clock.wallMillis()
+            return WithdrawalTiming(clock, wall, elapsed, wall, elapsed)
+        }
+    }
+}
+
+data class TimedWithdrawalSnapshot(val raw: String, val timing: WithdrawalTiming)
+
 /** Exact producer receipt. Constructing one is not proof of native output quiescence. */
 internal data class NativeWithdrawalReceipt(
     val routeId: String, val enrollmentId: String, val requestId: String,
@@ -34,6 +119,7 @@ internal class NativeWithdrawalTransport private constructor(
     private val credentials: CredentialResolver, allowLoopback: Boolean,
 ) {
     private val url: String
+    private val v2Url: String
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(5, TimeUnit.SECONDS).build()
 
@@ -45,10 +131,19 @@ internal class NativeWithdrawalTransport private constructor(
         require(uri.host != null && (uri.scheme == "https" ||
             (allowLoopback && uri.scheme == "http" && uri.host == "127.0.0.1")))
         url = uri.toASCIIString()
+        v2Url = url.removeSuffix("/v1/withdrawal") + "/v2/withdrawal"
     }
 
     /** Complete producer response only; WithdrawalAdmission must validate scope and history. */
     fun snapshot(): String? = exchange(null, 1024 * 1024)
+    /** Explicit V2 negotiation; failure is unavailable, never a V1 fallback. */
+    fun snapshotV2(): String? = exchange(null, 1024 * 1024, v2Url)
+    /** Start the envelope before credential admission and network I/O; never recreate it for a cached body. */
+    internal fun timedSnapshotV2(clock: WithdrawalClock = SystemWithdrawalClock): TimedWithdrawalSnapshot? {
+        val timing = WithdrawalTiming.start(clock)
+        val raw = snapshotV2() ?: return null
+        return TimedWithdrawalSnapshot(raw, timing)
+    }
 
     /** The server must echo the exact semantically equal receipt after its durable commit. */
     fun receipt(receipt: NativeWithdrawalReceipt): Boolean {
@@ -61,11 +156,11 @@ internal class NativeWithdrawalTransport private constructor(
         } catch (_: Exception) { false }
     }
 
-    private fun exchange(payload: String?, limit: Int): String? {
+    private fun exchange(payload: String?, limit: Int, target: String = url): String? {
         var lease: CredentialCall? = null
         return try {
             val admitted = credentials.admit({ true }) { credential ->
-                val builder = Request.Builder().url(url).header("Authorization", "Bearer ${credential.secret}")
+                val builder = Request.Builder().url(target).header("Authorization", "Bearer ${credential.secret}")
                     .header("Cache-Control", "no-store")
                 if (payload != null) builder.post(payload.toRequestBody("application/json".toMediaType()))
                 http.newCall(builder.build())

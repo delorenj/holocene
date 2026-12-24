@@ -144,12 +144,17 @@ internal class FakeBackend : ReplyBackend {
         override fun start() { started.incrementAndGet() }
         override fun pause() = Unit
         override fun durationSeconds() = 1.0
-        override fun release(): Boolean { releases.incrementAndGet(); releaseGate?.await(30, TimeUnit.SECONDS); return releaseAllowed }
+        override fun release(): Boolean {
+            releases.incrementAndGet(); releaseGate?.await(30, TimeUnit.SECONDS)
+            if (releaseAllowed) onReleaseConfirmed?.invoke()
+            return releaseAllowed
+        }
         fun reportPrepared() = prepared(this)
         fun complete() = completed(this)
     }
     val clips = CopyOnWriteArrayList<Clip>()
     @Volatile var releaseAllowed = true
+    var onReleaseConfirmed: (() -> Unit)? = null
     @Volatile var releaseGate: CountDownLatch? = null
     /** prepare() throws (after discarding its own partial state, as the contract demands): no handle exists. */
     @Volatile var failPrepare = false
@@ -177,7 +182,7 @@ internal class FakeBackend : ReplyBackend {
  * (`start`, `startChunk`, `noteDecision`, `afterReset`, `destroy`), which this host calls identically.
  */
 internal class Host(val controller: AutoWithdrawalController?, val backend: FakeBackend, val main: Main,
-                    worker: Executor = Executor { it.run() }) {
+                    worker: Executor = Executor { it.run() }, wallClock: () -> Long = { System.currentTimeMillis() }) {
     val phases = CopyOnWriteArrayList<String>()
     val denied = CopyOnWriteArrayList<String>()
     /** The arbiter's clock: only the test moves it, and nothing here schedules a wake-up. */
@@ -199,7 +204,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             override fun streamDone(u: Utterance, reason: String) { self.player.stop() }
             override fun halt(u: Utterance, reason: String) { self.player.stop() }
             override fun decision(d: SpeechDecision) { self.path.noteDecision() }
-        })
+        }, wallClock)
         path = NativeAudioPath(arbiter, controller, player, main.post)
         self = this
         player.onPhase = { id, phase, detail -> onClip(id, phase, detail) }

@@ -8,6 +8,11 @@ import java.time.OffsetDateTime
 interface WithdrawalAuthority {
     val routeId: String
     val enrollmentId: String
+    val wireVersion: String get() = "earshot-withdrawal.v1"
+    /** Process-local fetch evidence, never reconstructed from journal/page data. */
+    fun readTimedSnapshot(): TimedWithdrawalSnapshot? = null
+    /** V2 requires an independently configured installation, not page metadata. */
+    val installationId: String? get() = null
     /** Nonblocking read of the latest authenticated complete snapshot; null means unavailable. */
     fun readSnapshot(): String?
 }
@@ -16,14 +21,18 @@ data class AudioGeneration(val generationId: String, val key: String, val sha256
                            val size: Long, val routeId: String, val enrollmentId: String, val revision: Long)
 
 /** A process-local admission fence. This does not issue receipts or claim durable suppression. */
-class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
+class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, private val wireVersion: String = authority?.wireVersion ?: "earshot-withdrawal.v1") {
+    init { require(wireVersion == "earshot-withdrawal.v1" || wireVersion == "earshot-withdrawal.v2") }
     private data class Identity(val channel: String, val key: String, val generation: String)
-    private data class Active(val id: Identity, val sha: String, val size: Long, val published: String)
+    private data class Active(val id: Identity, val sha: String, val size: Long, val published: String, val expiresAt: Long?)
     private data class Request(val id: Identity, val request: String)
     private var revision = -1L
     private var scopeRoute: String? = null
     private var scopeEnrollment: String? = null
     private var raw = ""
+    private var contentAtRevision: Map<String, Any>? = null
+    private var lastIssued = -1L
+    private var currentUntil = -1L
     private var valid = false
     private var active = emptyMap<String, Active>()
     private val known = mutableMapOf<String, Identity>()
@@ -37,24 +46,42 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
             val a = authority ?: error("unconfigured")
             require(candidate.toByteArray(Charsets.UTF_8).size in 1..1024 * 1024)
             require(a.readSnapshot() == candidate)
-            val obj = StrictJson.parse(candidate).obj(setOf("version", "route_id", "enrollment_id", "revision", "active", "withdrawals"))
-            require(obj.str("version") == "earshot-withdrawal.v1")
+            val fields = setOf("version", "route_id", "enrollment_id", "revision", "active", "withdrawals")
+            val v2 = wireVersion == "earshot-withdrawal.v2"
+            val obj = StrictJson.parse(candidate).obj(if (v2) fields + setOf("installation_id", "issued_at", "current_until") else fields)
+            require(obj.str("version") == wireVersion)
             val route = a.routeId; val enrollment = a.enrollmentId
             require(obj.str("route_id") == route && obj.str("enrollment_id") == enrollment)
             require(id(route) && id(enrollment))
+            if (v2) {
+                val installation = a.installationId ?: error("installation unconfigured")
+                require(id(installation) && obj.str("installation_id") == installation)
+                val issued = obj.num("issued_at"); val until = obj.num("current_until")
+                require(issued >= lastIssued && issued <= 9007199254735991L && until > issued && until - issued <= 5000)
+                require(issued != lastIssued || until == currentUntil)
+            }
             require(scopeRoute == null || (scopeRoute == route && scopeEnrollment == enrollment))
             val nextRevision = obj.num("revision")
-            require(nextRevision >= revision)
-            if (nextRevision == revision) { require(candidate == raw); valid = true; return true }
+            require(nextRevision in 0..9007199254740991L && nextRevision >= revision)
+            val content = if (v2) obj - setOf("issued_at", "current_until") else obj
+            if (nextRevision == revision) {
+                require(if (v2) content == contentAtRevision else candidate == raw)
+                if (v2) { lastIssued = obj.num("issued_at"); currentUntil = obj.num("current_until") }
+                raw = candidate; valid = true; return true
+            }
             val nextActive = mutableMapOf<String, Active>()
             val keys = mutableSetOf<Pair<String, String>>()
             val array = obj.array("active"); require(array.size <= 10000)
             for (entry in array) {
-                val o = entry.obj(setOf("channel", "key", "generation", "sha256", "size", "published_at"))
+                val fields = setOf("channel", "key", "generation", "sha256", "size", "published_at")
+                @Suppress("UNCHECKED_CAST") val values = entry as Map<String, Any>
+                val summaryV2 = wireVersion == "earshot-withdrawal.v2" && values["channel"] == "summary"
+                val o = entry.obj(if (summaryV2) fields + "expires_at" else fields)
                 val ident = identity(o); val sha = o.str("sha256"); val size = o.num("size"); val published = o.str("published_at")
                 require(Regex("[0-9a-f]{64}").matches(sha) && size <= 50L * 1024 * 1024)
                 OffsetDateTime.parse(published)
-                val value = Active(ident, sha, size, published)
+                val expiry = if (summaryV2) o.num("expires_at").also { require(it in 1..9007199254740991L) } else null
+                val value = Active(ident, sha, size, published, expiry)
                 require(nextActive.put(ident.generation, value) == null && keys.add(ident.channel to ident.key))
             }
             val nextKnown = known.toMutableMap(); val nextBindings = bindings.toMutableMap()
@@ -79,14 +106,35 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
             known.clear(); known.putAll(nextKnown); bindings.clear(); bindings.putAll(nextBindings)
             retired.clear(); retired.addAll(nextRetired); requests.clear(); requests.putAll(nextRequests)
             scopeRoute = route; scopeEnrollment = enrollment
-            active = nextActive; revision = nextRevision; raw = candidate; valid = true
+            active = nextActive; revision = nextRevision; raw = candidate; contentAtRevision = content
+            if (v2) { lastIssued = obj.num("issued_at"); currentUntil = obj.num("current_until") }
+            valid = true
             return true
         } catch (_: Exception) { valid = false; return false }
     }
 
     @Synchronized fun revoke(ids: Collection<String>) { revoked.addAll(ids) }
     @Synchronized fun invalidate() { valid = false }
-    @Synchronized fun isAvailable(): Boolean = valid
+    @Synchronized fun isAvailable(): Boolean = valid &&
+        (wireVersion != "earshot-withdrawal.v2" || remaining() > 0)
+
+    private fun remaining(expiry: Long? = null): Long {
+        val timed = authority?.readTimedSnapshot() ?: return 0
+        if (timed.raw != raw) return 0
+        return timed.timing.remaining(lastIssued, currentUntil, expiry)
+    }
+
+    @Synchronized internal fun leaseIdentity(): Pair<Long, Long>? =
+        if (wireVersion == "earshot-withdrawal.v2" && revision >= 0) lastIssued to currentUntil else null
+
+    /** Next one-shot wake-up: expired generations are excluded, but an expired lease returns zero. */
+    @Synchronized internal fun nextCheckMillis(): Long? {
+        if (wireVersion != "earshot-withdrawal.v2" || !valid) return null
+        val lease = remaining()
+        if (lease == 0L) return 0
+        return active.values.mapNotNull { it.expiresAt?.let { expiry -> remaining(expiry).takeIf { n -> n > 0 } } }
+            .fold(lease) { a, b -> minOf(a, b) }
+    }
 
     /** Every audio admission rechecks native authority, not just the last page-delivered snapshot. */
     @Synchronized fun refresh(): Boolean {
@@ -98,11 +146,13 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
 
     /** Only after refresh/snapshot on the serialized caller. This never reads the adapter. */
     @Synchronized fun permitsCurrent(generation: AudioGeneration?, bytes: ByteArray, channel: String? = null): Boolean {
-        if (!valid || generation == null || generation.generationId in revoked) return false
+        if (!isAvailable() || generation == null || generation.generationId in revoked) return false
         val a = authority ?: return false
         val current = active[generation.generationId] ?: return false
         val inferred = generation.key.substringBefore('/', "")
-        if (inferred !in setOf("replies", "progress") || current.id.channel != inferred ||
+        val channels = if (wireVersion == "earshot-withdrawal.v2") setOf("replies", "progress", "summary") else setOf("replies", "progress")
+        if (inferred == "summary" && (current.expiresAt == null || remaining(current.expiresAt) == 0L)) return false
+        if (inferred !in channels || current.id.channel != inferred ||
             (channel != null && inferred != channel) ||
             a.routeId != scopeRoute || a.enrollmentId != scopeEnrollment ||
             scopeRoute != generation.routeId || scopeEnrollment != generation.enrollmentId ||
@@ -110,6 +160,10 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
             current.sha != generation.sha256 || current.size != generation.size || bytes.size.toLong() != generation.size) return false
         return sha(bytes) == generation.sha256
     }
+
+    /** Authenticated generation-bound UTC deadline, milliseconds. Never accepts a page deadline. */
+    @Synchronized internal fun expiryMillis(generation: AudioGeneration?): Long? =
+        active[generation?.generationId]?.expiresAt?.takeIf { it <= Long.MAX_VALUE / 1000 }?.times(1000)
 
     @Synchronized fun allows(generation: AudioGeneration?, bytes: ByteArray, channel: String? = null): Boolean =
         refresh() && permitsCurrent(generation, bytes, channel)
