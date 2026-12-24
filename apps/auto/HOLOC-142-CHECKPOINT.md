@@ -1,5 +1,7 @@
 # HOLOC-142 checkpoint disposition
 
+**Current source disposition:** [reviewed source acceptance](HOLOC-142-SOURCE-ACCEPTANCE.md) supersedes the historical incomplete and review-pending statements below. Release/restoration and provisioning remain separate.
+
 ## 2026-12-24 independent-review repair — targeted recheck pending
 
 The reviewer rejected `0333eeeb460ebf237c7380fa77499b6b0c852247` for transient Summary focus and delayed old nonce installation. Leased Summary now uses stop-on-transient-focus-loss; REPLY retains pause/resume. A volatile native document nonce is checked synchronously by `isDigestPageCurrent` both when installing a page nonce and when dispatching a governed Summary lifecycle callback. This does not rely on queued script execution order. Node replays the actual generated replacement installation, delayed old installation, and old callback in that order, plus positive old/new document deliveries; bridge native-fence results are tested separately. A real bridge/host/path/player fake-backend probe checks focus loss releases and terminalizes the old attempt and the successor ends despite old focus, prepare, completion and cancel callbacks. Platform WebView scheduling and actual Android audio remain untested. Parent independent targeted recheck is pending; no release.
