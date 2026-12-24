@@ -12,6 +12,18 @@ rather than permit one fixture or trust page expiry. Basis: `belsky-doctrine`,
 `it-behaves-like-it-looks`, `nothing-parked-only`. No modality/parking gate was
 added. HOLOC-142 still owns the actual Summary lifecycle attempt caller.
 
+## Independent-review P1 repair
+
+Prior candidate `fa16ad48e071a644675c37483ee0c742b73faebb` was independently
+rejected for losing null trust when a successful renewal arrived before the
+output-owner callback dispatched. Implementation/test fix commit:
+`442a519300afe31d4260886d6bb19c57bc95047d`. The handoff update that records this SHA is documentation-only.
+The joined regression first failed against the rejected code; the repaired full
+suite passes 391 native tests, including 15 actual-producer Summary tests, plus
+83 private watcher tests and both required typechecks. Parent re-review and
+main landing remain pending. Receipt/release ownership and all source-only
+boundaries are unchanged.
+
 ## Wire and trust contract
 
 - Default stays **`earshot-withdrawal.v1`**, GET `/v1/withdrawal`. Its exact
@@ -105,6 +117,18 @@ at-most-five-second request-start budget (or the generation deadline, if earlier
 An authenticated refresh can observe earlier invalidation sooner; unavailable or
 malformed refresh closes local trust. No refresh is invented in the background.
 
+Local unavailability is a **sticky output invalidation**, not merely the latest
+snapshot value. The native listener records a process-local failure epoch for
+every null controller transition before coalescing output-owner callbacks.
+On dispatch, `NativeAudioPath.adopt` invalidates the old queue/player attempts
+**before** adopting any newer valid snapshot. Pending admission/relicense grants
+captured before that failure are discarded rather than offered after renewal.
+A valid renewal can authorize an explicit new attempt, but cannot erase the
+failure, resume its old handle, or implicitly replay its old queued clip.
+Coalesced successful renewals without an intervening failure leave a still-valid
+playing attempt untouched. Existing confirmed-release/token/receipt rules below
+apply even when renewal arrives before the output-owner queue dispatches.
+
 `AutoWithdrawalController` arms one cancellable deadline for the earliest
 unexpired Summary or currentness lease. Deadline callbacks use only in-memory
 trust, not network/disk I/O; they notify `NativeAudioPath` on its serialized
@@ -157,7 +181,13 @@ over JVM loopback to `NativeWithdrawalTransport`. Its controlled clocks exercise
 - earlier context invalidation and explicit withdrawal; unconfirmed release
   blocking receipts and same-key reuse; confirmed release before receipt;
 - a prepare job still in flight at expiry: no receipt before its late handle's
-  actual release confirmation.
+  actual release confirmation;
+- failed refresh followed by successful same-content renewal before output-owner
+  dispatch, including a success callback already pending or a failure dispatched
+  separately; failed release retains the exact token and blocks withdrawal
+  receipts/same-key reuse until actual release;
+- queued, preparing and undelivered admission attempts across that transition;
+  unchanged successful-renewal control and explicit-new-attempt-only recovery.
 
 These are actual producer/consumer integration tests with a fake backend, not a
 second admission/player implementation, a generated-audio test or device proof.
@@ -195,3 +225,13 @@ through the parent, not that branch's unfinished integration.
 Parent must independently review this candidate and decide source/main landing
 and any downstream production propagation. That review is not claimed completed
 by the implementer.
+
+## Disclosed pre-provisioning liveness limit
+
+Each distinct V2 lease wire is appended to durable history. The decoder caps that
+history at 10,000 entries, and the ledger also has a 32 MiB size bound. Continuous
+refresh eventually exhausts a bound and fails closed without a migration or
+compaction/recovery path. This is a known nonblocking risk for this inert
+source-only slice, not a solved continuous-runtime availability claim. Size and
+recovery must be addressed before provisioning continuous refresh; the P1
+output-invalidation repair deliberately does not redesign journal history.
