@@ -328,4 +328,106 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         assertEquals(listOf("released", "receipt"), r.producer.events.toList())
         c.close()
     }
+
+    /** Same real producer/controller rig as the expiry tests; only owner-queue dispatch varies. */
+    private fun failedThenRenewed(r: Rig, dispatchFailure: Boolean = false) {
+        r.bridge.offline = true
+        r.controller.maintain()
+        assertNull(r.controller.readSnapshot())
+        if (dispatchFailure) r.main.pump()
+        r.clock.advance(1); r.producer.clock(r.clock.wall) // newly issued, unchanged-content lease
+        r.bridge.offline = false
+        r.controller.maintain()
+        assertNotNull(r.controller.readSnapshot())
+    }
+
+    @Test fun failedThenRenewedBeforeOwnerDispatchHaltsAndRetainsReleaseFence() {
+        for (schedule in listOf("coalesced", "success-already-posted", "failure-dispatched")) {
+            val r = Rig(); val g = r.publish(200); r.play(g)
+            val handle = r.backend.clips.single()
+            val tokens = r.controller.outstandingTokens()
+            r.backend.onReleaseConfirmed = { r.producer.events.add("released") }
+            r.backend.releaseAllowed = false
+            if (schedule == "success-already-posted") r.controller.maintain()
+            failedThenRenewed(r, dispatchFailure = schedule == "failure-dispatched")
+            r.main.pump()
+            assertFalse("$schedule: valid renewal cannot erase failure", r.host.player.playing)
+            assertTrue("$schedule: real handle release attempted", handle.releases.get() > 0)
+            assertEquals(tokens, r.controller.outstandingTokens())
+            assertTrue(r.controller.stuckHandles())
+            assertTrue("no fabricated quiescence or withdrawal receipt", r.producer.events.isEmpty())
+            // A delayed prepared callback and further valid refreshes cannot resurrect the old attempt.
+            handle.reportPrepared()
+            r.controller.maintain(); r.main.pump()
+            assertFalse(r.host.player.playing); assertEquals(1, handle.started.get())
+            r.producer.withdraw(g.key, g.generationId)
+            r.controller.maintain(); r.main.pump()
+            assertTrue("withdrawal still waits for actual release", r.producer.events.isEmpty())
+            assertEquals(tokens, r.controller.outstandingTokens())
+            assertNull(r.producer.publish(g.key, r.bytes, 200))
+            r.backend.releaseAllowed = true
+            r.host.player.retryReleases(); r.main.pump()
+            r.controller.maintain(); r.main.pump()
+            assertEquals(listOf("released", "receipt"), r.producer.events.toList())
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        }
+    }
+
+    @Test fun failedThenRenewedDropsQueuedPreparingAndUndeliveredAttempts() {
+        for (position in listOf("queued", "preparing", "grant-pending")) {
+            val r = Rig(); val g = r.publish(200)
+            if (position == "queued") r.host.arbiter.recordingStarted()
+            if (position == "preparing") r.backend.deferPrepared = true
+            // Deliberately do not dispatch a grant for the last case: it predates the trust failure.
+            r.host.path.summary(g.key, r.bytes, "ogg", g)
+            if (position != "grant-pending") r.main.pump()
+            assertTrue(r.controller.outstandingTokens()!!.isNotEmpty())
+            failedThenRenewed(r)
+            r.main.pump()
+            assertTrue("$position: no old clip survives", r.host.path.fence.audioClips().isEmpty())
+            assertTrue("$position: all old tokens confirmed closed", r.controller.outstandingTokens()!!.isEmpty())
+            if (position == "queued") r.host.arbiter.recordingEnded()
+            r.backend.clips.forEach { it.reportPrepared() }
+            r.main.pump()
+            assertFalse(r.host.player.playing)
+            assertTrue(r.backend.clips.all { it.started.get() == 0 })
+            assertTrue("unavailability is not a producer withdrawal", r.producer.events.isEmpty())
+        }
+    }
+
+    @Test fun renewedTrustRequiresExplicitNewAttemptAfterOldRelease() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        val old = r.backend.clips.single()
+        failedThenRenewed(r)
+        r.main.pump()
+        assertFalse(r.host.player.playing)
+        assertTrue(old.releases.get() > 0)
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        r.controller.maintain(); r.main.pump()
+        assertFalse("successful refresh alone never restarts an invalidated attempt", r.host.player.playing)
+        assertEquals(1, old.started.get())
+        r.host.advance(SpeechArbiter.HALT_DRAIN_MS) // existing arbiter tail-drain, not authority renewal
+        assertFalse(r.host.player.playing)
+        r.play(g) // explicit NEW attempt for the still-authorized generation is allowed
+        assertEquals(2, r.backend.clips.size)
+        assertEquals(1, r.backend.clips.last().started.get())
+        assertEquals(1, old.started.get())
+        assertTrue(r.producer.events.isEmpty())
+    }
+
+    @Test fun coalescedSuccessfulRenewalsPreserveUnchangedPlayingAttempt() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        val handle = r.backend.clips.single()
+        val tokens = r.controller.outstandingTokens()
+        repeat(3) {
+            r.clock.advance(1); r.producer.clock(r.clock.wall)
+            r.controller.maintain()
+        }
+        r.main.pump()
+        assertTrue(r.host.player.playing)
+        assertSame(handle, r.backend.clips.single())
+        assertEquals(1, handle.started.get()); assertEquals(0, handle.releases.get())
+        assertEquals(tokens, r.controller.outstandingTokens())
+        assertTrue(r.producer.events.isEmpty())
+    }
 }

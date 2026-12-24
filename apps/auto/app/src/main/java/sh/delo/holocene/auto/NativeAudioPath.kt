@@ -2,6 +2,7 @@ package sh.delo.holocene.auto
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Every admitted REPLY/PROGRESS/SUMMARY clip goes through this reusable native path.
@@ -38,11 +39,23 @@ internal class NativeAudioPath(
 
     private val adopting = AtomicBoolean(false)
     private val reconciling = AtomicBoolean(false)
-    private val trustChanged: () -> Unit = { if (adopting.compareAndSet(false, true)) post { adopting.set(false); adopt() } }
+    private val trustFailures = AtomicLong()
+    private var observedFailure = 0L // output-owner thread only
+    private val trustChanged: () -> Unit = {
+        // Invoked synchronously for each controller transition. Successes may coalesce,
+        // but a later renewal must never erase an unavailable transition before dispatch.
+        if (controller?.readSnapshot() == null) trustFailures.incrementAndGet()
+        if (adopting.compareAndSet(false, true)) post { adopting.set(false); adopt() }
+    }
     init { controller?.addListener(trustChanged) }
 
     /** Take over what the controller last committed (or lose trust when it has none). */
     fun adopt() {
+        val failure = trustFailures.get()
+        if (observedFailure != failure) {
+            observedFailure = failure
+            fence.invalidate() // cancel old attempts FIRST, even when latest trust is already valid
+        }
         val raw = controller?.readSnapshot()
         if (raw == null) fence.invalidate() else fence.snapshot(raw)
     }
@@ -74,14 +87,16 @@ internal class NativeAudioPath(
         if (c == null || generation == null) { denied?.invoke(UNAVAILABLE); return }
         val mark = stopSeq
         val epoch = resetEpoch
+        val trustEpoch = trustFailures.get()
         c.reserve(generation, clip.bytes, channel) { lease ->
             deliver(lease) { granted ->
                 when {
                     granted == null -> denied?.invoke(UNAVAILABLE)
-                    epoch != resetEpoch || (stopId != null && stoppedSince(mark, stopId)) -> granted.discard()
+                    epoch != resetEpoch || trustEpoch != trustFailures.get() ||
+                        (stopId != null && stoppedSince(mark, stopId)) -> granted.discard()
                     else -> {
                         adopt()
-                        if (!claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }
+                        if (trustEpoch != trustFailures.get() || !claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }
                         else if (!offer(granted)) granted.discard()
                     }
                 }
@@ -167,11 +182,12 @@ internal class NativeAudioPath(
         var remaining = stale.size
         var ok = true
         val epoch = resetEpoch
+        val trustEpoch = trustFailures.get()
         for (clip in stale) {
             c.reserve(clip.generation!!, clip.bytes, channel) { lease ->
                 deliver(lease) { granted ->
                     if (granted == null) ok = false
-                    else if (epoch != resetEpoch || !claim(granted)) { granted.discard(); ok = false }
+                    else if (epoch != resetEpoch || trustEpoch != trustFailures.get() || !claim(granted)) { granted.discard(); ok = false }
                     else clip.lease = granted
                     if (--remaining == 0) { adopt(); then(ok && all.all { permits(it.bytes, it.generation, channel) }) }
                 }
