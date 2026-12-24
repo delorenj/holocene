@@ -85,6 +85,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+// The JVM Summary contract runs the real page controller; invalidate the test task when it changes.
+tasks.withType<Test>().configureEach {
+    inputs.files(
+        file("../../agent-pad/src/wingman-summary.ts"),
+        file("../../agent-pad/tests/wingman-summary-native-probe.mjs"),
+    ).withPropertyName("wingmanSummaryWebContract")
+}
+
 val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
     doLast {
         val missing = listOf(
