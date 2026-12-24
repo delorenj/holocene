@@ -20,6 +20,11 @@ class NativeWithdrawalTransportTest {
             val read = server.takeRequest(1, TimeUnit.SECONDS)!!
             assertEquals("GET", read.method)
             assertEquals("Bearer $token", read.getHeader("Authorization"))
+            server.enqueue(MockResponse().setBody("{\"version\":\"earshot-withdrawal.v2\"}"))
+            assertEquals("{\"version\":\"earshot-withdrawal.v2\"}", client.snapshotV2())
+            val v2 = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("/v2/withdrawal", v2.path)
+            assertEquals("Bearer $token", v2.getHeader("Authorization"))
             server.enqueue(MockResponse().setBody(receipt.wire()))
             assertTrue(client.receipt(receipt))
             val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
@@ -81,6 +86,39 @@ class NativeWithdrawalTransportTest {
             assertTrue(NativeWithdrawalTransport.fixture(endpoint, "car", "device", creds).receipt(receipt))
         }
         // Producer acceptance is synthetic; this test does not establish native quiescence.
+    }
+
+    @Test fun actualSummaryProducerV2IsStrictlyDecodedButStillDenied() {
+        val root = java.io.File("../../..").canonicalFile
+        val p = ProcessBuilder("bwrap", "--unshare-user", "--unshare-net", "--die-with-parent",
+            "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
+            "--ro-bind", root.path, "/source", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/scratch",
+            "--clearenv", "--setenv", "HOME", "/scratch", "--setenv", "TMPDIR", "/scratch",
+            "/usr/bin/python3", "-B", "/source/apps/auto/tests/native_summary_v2_fixture.py").redirectErrorStream(true).start()
+        val lines = p.inputStream.bufferedReader().readLines()
+        assertEquals(lines.joinToString("\n"), 0, p.waitFor()); assertEquals(2, lines.size)
+        fun decode(n: Int) = String(java.util.Base64.getDecoder().decode(lines[n]), Charsets.UTF_8)
+        val active = decode(0); val withdrawn = decode(1)
+        val reader = object : WithdrawalAuthority {
+            override val routeId = "car"; override val enrollmentId = "device"
+            var raw = active
+            override fun readSnapshot() = raw
+        }
+        val legacy = WithdrawalAdmission(reader)
+        assertFalse(legacy.snapshot(active))
+        val gate = WithdrawalAdmission(reader, "earshot-withdrawal.v2")
+        assertTrue(gate.snapshot(active))
+        val obj = StrictJson.parse(active) as Map<*, *>
+        val row = (obj["active"] as List<*>).single() as Map<*, *>
+        val bytes = "synthetic audio".toByteArray()
+        val g = AudioGeneration(row["generation"] as String, row["key"] as String, row["sha256"] as String,
+            bytes.size.toLong(), "car", "device", 0)
+        // V2 parsing alone is not a safe currentness lease or output expiry stop.
+        assertFalse(gate.allows(g, bytes, "summary"))
+        reader.raw = active.replace("\"expires_at\":200", "\"expires_at\":201")
+        assertFalse(gate.snapshot(reader.raw)) // same-revision equivocation
+        reader.raw = withdrawn; assertTrue(gate.snapshot(withdrawn)); assertFalse(gate.allows(g, bytes, "summary"))
+        reader.raw = active; assertFalse(gate.snapshot(active)) // rollback
     }
 
     @Test fun absentCredentialAndUnsafeEndpointsFailClosed() {

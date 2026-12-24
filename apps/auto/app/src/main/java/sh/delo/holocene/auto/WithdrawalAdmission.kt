@@ -16,9 +16,10 @@ data class AudioGeneration(val generationId: String, val key: String, val sha256
                            val size: Long, val routeId: String, val enrollmentId: String, val revision: Long)
 
 /** A process-local admission fence. This does not issue receipts or claim durable suppression. */
-class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
+class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, private val wireVersion: String = "earshot-withdrawal.v1") {
+    init { require(wireVersion == "earshot-withdrawal.v1" || wireVersion == "earshot-withdrawal.v2") }
     private data class Identity(val channel: String, val key: String, val generation: String)
-    private data class Active(val id: Identity, val sha: String, val size: Long, val published: String)
+    private data class Active(val id: Identity, val sha: String, val size: Long, val published: String, val expiresAt: Long?)
     private data class Request(val id: Identity, val request: String)
     private var revision = -1L
     private var scopeRoute: String? = null
@@ -38,7 +39,7 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
             require(candidate.toByteArray(Charsets.UTF_8).size in 1..1024 * 1024)
             require(a.readSnapshot() == candidate)
             val obj = StrictJson.parse(candidate).obj(setOf("version", "route_id", "enrollment_id", "revision", "active", "withdrawals"))
-            require(obj.str("version") == "earshot-withdrawal.v1")
+            require(obj.str("version") == wireVersion)
             val route = a.routeId; val enrollment = a.enrollmentId
             require(obj.str("route_id") == route && obj.str("enrollment_id") == enrollment)
             require(id(route) && id(enrollment))
@@ -50,11 +51,15 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null) {
             val keys = mutableSetOf<Pair<String, String>>()
             val array = obj.array("active"); require(array.size <= 10000)
             for (entry in array) {
-                val o = entry.obj(setOf("channel", "key", "generation", "sha256", "size", "published_at"))
+                val fields = setOf("channel", "key", "generation", "sha256", "size", "published_at")
+                @Suppress("UNCHECKED_CAST") val values = entry as Map<String, Any>
+                val summaryV2 = wireVersion == "earshot-withdrawal.v2" && values["channel"] == "summary"
+                val o = entry.obj(if (summaryV2) fields + "expires_at" else fields)
                 val ident = identity(o); val sha = o.str("sha256"); val size = o.num("size"); val published = o.str("published_at")
                 require(Regex("[0-9a-f]{64}").matches(sha) && size <= 50L * 1024 * 1024)
                 OffsetDateTime.parse(published)
-                val value = Active(ident, sha, size, published)
+                val expiry = if (summaryV2) o.num("expires_at").also { require(it in 1..9007199254740991L) } else null
+                val value = Active(ident, sha, size, published, expiry)
                 require(nextActive.put(ident.generation, value) == null && keys.add(ident.channel to ident.key))
             }
             val nextKnown = known.toMutableMap(); val nextBindings = bindings.toMutableMap()

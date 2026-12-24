@@ -34,6 +34,7 @@ internal class NativeWithdrawalTransport private constructor(
     private val credentials: CredentialResolver, allowLoopback: Boolean,
 ) {
     private val url: String
+    private val v2Url: String
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(5, TimeUnit.SECONDS).build()
 
@@ -45,10 +46,13 @@ internal class NativeWithdrawalTransport private constructor(
         require(uri.host != null && (uri.scheme == "https" ||
             (allowLoopback && uri.scheme == "http" && uri.host == "127.0.0.1")))
         url = uri.toASCIIString()
+        v2Url = url.removeSuffix("/v1/withdrawal") + "/v2/withdrawal"
     }
 
     /** Complete producer response only; WithdrawalAdmission must validate scope and history. */
     fun snapshot(): String? = exchange(null, 1024 * 1024)
+    /** Explicit V2 negotiation; failure is unavailable, never a V1 fallback. */
+    fun snapshotV2(): String? = exchange(null, 1024 * 1024, v2Url)
 
     /** The server must echo the exact semantically equal receipt after its durable commit. */
     fun receipt(receipt: NativeWithdrawalReceipt): Boolean {
@@ -61,11 +65,11 @@ internal class NativeWithdrawalTransport private constructor(
         } catch (_: Exception) { false }
     }
 
-    private fun exchange(payload: String?, limit: Int): String? {
+    private fun exchange(payload: String?, limit: Int, target: String = url): String? {
         var lease: CredentialCall? = null
         return try {
             val admitted = credentials.admit({ true }) { credential ->
-                val builder = Request.Builder().url(url).header("Authorization", "Bearer ${credential.secret}")
+                val builder = Request.Builder().url(target).header("Authorization", "Bearer ${credential.secret}")
                     .header("Cache-Control", "no-store")
                 if (payload != null) builder.post(payload.toRequestBody("application/json".toMediaType()))
                 http.newCall(builder.build())
