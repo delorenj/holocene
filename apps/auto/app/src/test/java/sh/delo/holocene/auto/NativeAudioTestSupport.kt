@@ -185,6 +185,8 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
                     worker: Executor = Executor { it.run() }, wallClock: () -> Long = { System.currentTimeMillis() }) {
     val phases = CopyOnWriteArrayList<String>()
     val denied = CopyOnWriteArrayList<String>()
+    var observeDecision: (SpeechDecision) -> Unit = {}
+    var observePhase: (String, String) -> Unit = { _, _ -> }
     /** The arbiter's clock: only the test moves it, and nothing here schedules a wake-up. */
     @Volatile var now = 0L
     val player = ReplyPlayer(backend, { 0L }, worker, main.post)
@@ -203,7 +205,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             }
             override fun streamDone(u: Utterance, reason: String) { self.player.stop() }
             override fun halt(u: Utterance, reason: String) { self.player.stop() }
-            override fun decision(d: SpeechDecision) { self.path.noteDecision() }
+            override fun decision(d: SpeechDecision) { self.observeDecision(d); self.path.noteDecision() }
         }, wallClock)
         path = NativeAudioPath(arbiter, controller, player, main.post)
         self = this
@@ -225,6 +227,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             return
         }
         if (u == null || u.id != id) return
+        observePhase(id, phase)
         if (phase == "ended" || phase == "error") arbiter.finished(id, if (phase == "error") "error:$detail" else "")
     }
 

@@ -117,6 +117,38 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         }
     }
 
+    @Test fun governedSummaryAttemptUsesProducerAuthorityAndIsolatesLateCallbacks() {
+        val r = Rig(); val first = r.publish(200)
+        val phases = mutableListOf<String>()
+        var allowed = true
+        val owner = GovernedReplyAttempts({ allowed },
+            { id, data, ext, generation, permit, denied -> r.host.path.summary(id, data, ext, generation, permit, denied) },
+            { id -> r.host.path.noteStop(id); r.host.arbiter.cancel(id) },
+            { _, _, handle, phase -> phases.add("$handle:$phase") })
+        r.host.observeDecision = { owner.decision(it) }
+        r.host.observePhase = { id, phase -> owner.phase(id, phase) }
+        fun phase(id: String) = phases.filter { it.startsWith("$id:") }.map { it.substringAfter(':') }
+        val old = owner.offer("old", "same", r.bytes, "ogg", first)!!; r.main.pump()
+        val oldClip = r.backend.clips.single(); assertEquals(1, oldClip.started.get())
+        owner.cancelPage("old"); r.main.pump()
+        assertEquals(listOf("reserved", "started", "cancelled"), phase(old))
+        r.producer.withdraw(first.key, first.generationId); r.controller.maintain(); r.main.pump()
+        val nextGen = r.publish(200); assertNotEquals(first.generationId, nextGen.generationId)
+        r.host.advance(SpeechArbiter.HALT_DRAIN_MS + 1)
+        val next = owner.offer("new", "same", r.bytes, "ogg", nextGen)!!; r.main.pump()
+        assertEquals(next, r.host.arbiter.current?.id)
+        owner.cancel("old", next); owner.cancel("old", old); oldClip.complete(); oldClip.reportPrepared(); r.main.pump()
+        assertEquals(next, r.host.arbiter.current?.id)
+        r.backend.clips.last().complete(); r.main.pump()
+        assertEquals(listOf("reserved", "started", "ended"), phase(next))
+        val stale = owner.offer("new", "stale", r.bytes, "ogg", first)!!; r.main.pump()
+        assertEquals(listOf("reserved", "unavailable"), phase(stale))
+        allowed = false
+        val denied = owner.offer("new", "denied", r.bytes, "ogg", nextGen)!!; r.main.pump()
+        assertEquals(listOf("reserved", "unavailable"), phase(denied))
+        assertTrue(phases.none { it.contains("synthetic audio") || it.contains(first.key) })
+    }
+
     @Test fun realProducerFreshSuccessExactAndLateDeadlineAndV1Deny() {
         val r = Rig(); val g = r.publish()
         r.play(g)

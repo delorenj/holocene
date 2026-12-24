@@ -284,6 +284,11 @@ class AgentPadHost(
                 js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)})window.__hnGovernedReply&&window.__hnGovernedReply(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
             }
         }
+        speech.onGovernedSummaryPhase = { page, request, handle, phase ->
+            if (page == digestPageNonce && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)})window.__hnGovernedSummary&&window.__hnGovernedSummary(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
+            }
+        }
         speech.onDecision = { json -> js("window.__hnSpeech&&window.__hnSpeech($json)") }
     }
     private val prefs = PadPrefs.forContext(activity)
@@ -401,6 +406,7 @@ class AgentPadHost(
         focusPending = false
         capture.cancel("teardown")
         speech.governedAttempts.cancelPage(digestPageNonce)
+        speech.governedSummaryAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -459,6 +465,7 @@ class AgentPadHost(
         speech.clearPrivate()
         focusBridge.interrupt()
         speech.governedAttempts.cancelPage(digestPageNonce)
+        speech.governedSummaryAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -857,6 +864,22 @@ class AgentPadHost(
 
         @JavascriptInterface fun cancelGovernedReply(handle: String, nonce: String) { activity.runOnUiThread {
             if (trustedPage(nonce)) speech.governedAttempts.cancel(nonce, handle)
+        } }
+
+        /** Distinct Summary channel: generation metadata is only a claim checked against native V2 authority. */
+        @JavascriptInterface fun governedSummaryVersion(): Int = 1
+
+        @JavascriptInterface fun offerGovernedSummary(request: String, b64: String, ext: String, generation: String?, nonce: String) {
+            val bytes = if (b64.length <= 3_000_000) try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { null } else null
+            activity.runOnUiThread {
+                if (!trustedPage(nonce)) return@runOnUiThread
+                val usable = bytes?.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 } ?: byteArrayOf()
+                speech.governedSummaryAttempts.offer(nonce, request, usable, ReplyFocus.ext(ext), WithdrawalAdmission.metadata(generation))
+            }
+        }
+
+        @JavascriptInterface fun cancelGovernedSummary(handle: String, nonce: String) { activity.runOnUiThread {
+            if (trustedPage(nonce)) speech.governedSummaryAttempts.cancel(nonce, handle)
         } }
 
         /** Speech queue protocol version; the page feature-detects the calls below with it. */

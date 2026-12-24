@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Every admitted REPLY/PROGRESS/SUMMARY clip goes through this reusable native path.
- * Installing the Summary lifecycle caller in SpeechHost remains HOLOC-142's integration.
+ * Governed Summary attempts use an opaque queue identity and native Summary authority.
  *
  *  1. entry ([reply], [replyChunk], [progress]): a durable output token is reserved on the controller's worker
  *     BEFORE the clip may enter the speech queue; with no controller there is no trust root and everything denies;
@@ -150,6 +150,24 @@ internal class NativeAudioPath(
             arbiter.offer(Utterance("progress:$memoId:$seq", SpeechKind.PROGRESS, listOf(clip),
                 memoId = memoId, seq = seq, maxWaitMs = SpeechArbiter.PROGRESS_WAIT_MS,
                 stillValid = { permits(clip.bytes, clip.generation, "progress") }))
+        }
+    }
+
+    /** Native attempt id is distinct from the authority-owned delivery key. */
+    fun summary(attemptId: String, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+                       allowed: () -> Boolean, denied: (String) -> Unit) {
+        if (generation == null) { denied(UNAVAILABLE); return }
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("summary", clip, attemptId, denied) { lease ->
+            if (!allowed()) { denied("privacy_hold"); false }
+            else {
+                clip.lease = lease
+                arbiter.offer(Utterance(attemptId, SpeechKind.SUMMARY, listOf(clip),
+                    expiresAt = admission.expiryMillis(generation), deferrable = false,
+                    maxWaitMs = SpeechArbiter.SELECT_WAIT_MS,
+                    stillValid = { allowed() && permits(clip.bytes, clip.generation, "summary") })
+                    .also { it.governedAttempt = true })
+            }
         }
     }
 

@@ -1,6 +1,20 @@
 # HOLOC-142 governed native attempt prerequisite (not Summary completion)
 
-## 2026-12-24 integration status (supersedes historical authority gap below)
+## 2026-12-24 implemented candidate (supersedes historical sections)
+
+`governedSummaryVersion=1`, `offerGovernedSummary(request,b64,ext,generation,nonce)` and `cancelGovernedSummary(handle,nonce)` are dedicated Summary bridge operations. The page receives only `(request, opaque native handle, phase)` through `__hnGovernedSummary`; `reserved` is correlation, not admission. The request/handle are not authority. The independently configured native V2 scope validates generation, channel, bytes, deadline and privacy before queueing. `configuredV2` creates a provider only from native supplied enrollment, credentials and existing journal; it neither installs nor provisions. The attempt owner fences callbacks/cancel per handle and page. Recording, privacy loss, page replacement and stop retire attempts before queued work can pump. Existing HOLOC-144 release/receipt fence remains authoritative.
+
+Criterion evidence and remaining limits:
+1. `NativeSummaryAuthorityTest.governedSummaryAttemptUsesProducerAuthorityAndIsolatesLateCallbacks` exercises real producer/adapter/controller/journal and actual `NativeAudioPath.summary` with fake backend. Stub-composed NativeBridge -> actual SpeechHost verifies actual caller. No live provider assumed.
+2. NativeBridge/SpeechHost fixture drives real `pageStarted` on live stub WebView, replacement attempt, stale callback and cancellation. The old emitted script is actually evaluated by Node with the replacement nonce (no callback) and original nonce (one callback). This tests evaluation after the replacement nonce is installed, not a race where an older delayed nonce-installation script runs in the new document; that boundary remains for independent challenge.
+3. Producer fixture withdraws first generation and successfully publishes a distinct same-key generation; old completion, prepared callback and page cancellation leave new attempt unaffected. The composed real host additionally reuses the same generation/key with distinct handles.
+4. Real SpeechHost recording preemption cancels the first attempt and an independent successor completes despite old completion/cancel. No live Android focus or physical audio proof.
+5. Fixture checks synthetic Summary content, authority key and base64 absent from host diagnostic log and lifecycle scripts; stale page callback cannot dispatch to new nonce. This is a bounded synthetic test, not an exhaustive proof of all external diagnostic systems.
+6. Forced offline Android unit suite exit 0 (48 suites, 406 tests, 0 failures/errors/skips), including 17 `NativeSummaryAuthorityTest` tests. `python3 -B apps/auto/tools/check_governed_host.py`, grant-only and full `check_review_boundaries.py` exit 0 on freshly compiled candidate. API/web typechecks exit 0. Grant regression fixture uses held actual TTS cue because a synthetic Say-as-REPLY is denied by native leased-clip dispatch; its reset/expiry assertions and separate reply identity tests remain. No independent review has been done.
+
+Explicit source-only boundary: no real WebView, Android device/focus, live audio, publisher-to-page integration, deployment, provider installation or release was performed. Before any future continuous V2 provisioning, resolve disclosed durable history 10,000 entry/32 MiB liveness and recovery limit. Independent reviewer must review exact `git rev-parse HEAD`; do not land to main until parent decides.
+
+## 2026-12-24 integration status (historical)
 
 Landed HOLOC-144 source from main `4bd5fae1fcf57c24cec693530317ca048a361937` is merged. Its explicit V2 authenticated native authority, deadline and `NativeAudioPath.summary` entry now exist. Its handoff `services/inbox-watcher/HOLOC-144-PARTIAL.md` governs their semantics and preserves the 10,000-entry/32 MiB journal limit as a prerequisite to continuous provisioning. No production provider has been installed. The branch remains **incomplete**: no actual governed Summary attempt caller, no per-attempt Summary generation isolation, no composed page replacement/privacy proof, and no passing full boundary runner. REPLY success does not establish any Summary AC.
 

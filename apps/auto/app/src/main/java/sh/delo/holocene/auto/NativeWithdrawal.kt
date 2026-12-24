@@ -37,6 +37,13 @@ internal object NativeWithdrawal {
             AutoWithdrawalFileStore(journal))
     } catch (_: Exception) { null }
 
+    /** Explicit V2 opt-in from independently trusted native scope; never provisions or installs it. */
+    fun configuredV2(endpoint: String, routeId: String, enrollmentId: String, installationId: String,
+                     credentials: CredentialResolver, journal: File): NativeWithdrawalProvider? = try {
+        fromSource(HttpAutoWithdrawalSource(NativeWithdrawalTransport.configured(endpoint, routeId, enrollmentId, credentials),
+            installationId, "earshot-withdrawal.v2"), AutoWithdrawalFileStore(journal))
+    } catch (_: Exception) { null }
+
     /** Same, for an already built source and store (the unit tests' seam). Never initializes the store. Worker thread only. */
     fun fromSource(source: AutoWithdrawalSource, store: AutoWithdrawalStore): NativeWithdrawalProvider? {
         val controller = AutoWithdrawalController.create(source, store)

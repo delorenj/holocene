@@ -2,7 +2,7 @@ package sh.delo.holocene.auto
 
 import java.util.UUID
 
-/** Main-thread owner of private, generation-bound governed REPLY attempts; not a Summary admission authority. */
+/** Main-thread owner of private, generation-bound governed attempts; not an admission authority. */
 internal class GovernedReplyAttempts(
     private val allowed: () -> Boolean,
     private val reserve: (String, ByteArray, String, AudioGeneration?, () -> Boolean, (String) -> Unit) -> Unit,

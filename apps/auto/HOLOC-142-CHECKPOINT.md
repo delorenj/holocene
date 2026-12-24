@@ -1,6 +1,14 @@
 # HOLOC-142 checkpoint disposition
 
-## 2026-12-24 resumed integration — still incomplete
+## 2026-12-24 implementation candidate — independent review pending
+
+The resumed branch adds a distinct governed Summary bridge and attempt owner, with unique native handles, native V2 admission, page-scoped cancellation, privacy cancellation and recording preemption. `SpeechHost.play` uses the native leased channel path. A source-only explicit `configuredV2` provider constructor is available; it never installs or provisions itself. The historical incomplete sections below are superseded where they say no Summary caller exists. Legacy digest playback remains separate and is not treated as authority. HOLOC-143 owns producer/page publication composition.
+
+Evidence: full forced offline native suite 48 suites/406 tests, zero failures/errors/skips; 17 actual-producer Summary tests. `check_governed_host.py`, grant-only and full review boundary runners exit 0. Both typechecks exit 0. Native authority test exercises producer output, same-key replacement, stale callback/cancel and privacy refusal through the real native path; framework-stub probe exercises actual SpeechHost and NativeBridge, plus old callback script evaluated in Node against replacement and original nonce. Grant fixture now uses real held TTS cue for constructor-owned queued expiry/reset; separate reply identity tests remain intact. See native handoff for boundaries and exact test commands. **Independent review is pending; no main landing or release.**
+
+Limits: tests do not establish Android WebView, focus, audio/device, publication delivery, or installed provider behavior. Evaluation guard is tested after replacement nonce is installed; racing delayed old nonce installation against new-document installation is not proven. V2 journal 10,000-entry/32 MiB liveness and recovery remains prerequisite before continuous provisioning. No live provisioning, audio, deployment or release performed.
+
+## 2026-12-24 resumed integration — historical
 
 Merged landed `origin/main` `4bd5fae1fcf57c24cec693530317ca048a361937` into the retained branch. The single `NativeAudioPath.kt` conflict was resolved by retaining cancellation-before-denial and the V2 trust-failure fence. HOLOC-144 now supplies authenticated V2 Summary expiry/currentness and the native `NativeAudioPath.summary` primitive; the historical missing-authority description below is superseded. This merge does **not** install a Summary lifecycle caller. `SpeechHost.summary` still queues an unlicensed clip, the digest bridge has no authority generation, and `NativeAudioPath.summary` is not the actual delivery caller. All six Summary criteria below remain unmet or unproved. The legacy digest must not be confused with the governed producer.
 

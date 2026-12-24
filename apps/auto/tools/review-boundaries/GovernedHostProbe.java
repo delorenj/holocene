@@ -46,5 +46,45 @@ public class GovernedHostProbe {
     f.complete(old);f.settle();f.current(successor);f.complete(f.clip(1));f.settle();
     check(f.phases(successor).equals("[reserved, started, ended]"),"successor "+f.phases(successor));
   }
-  public static void main(String[] args)throws Exception {stop(true);stop(false);recording();System.out.println("PASS real SpeechHost stop-all grant/denial retry and recording active/queued/pending isolation (stub framework)");}
+  static void summary()throws Exception {
+    android.os.SystemClock.now=1000;
+    Class<?> c=Class.forName("sh.delo.holocene.auto.SummaryHostFixture");
+    var ctor=c.getDeclaredConstructor(android.content.Context.class);ctor.setAccessible(true);
+    Object fixture=ctor.newInstance(new android.content.Context());
+    System.out.println("PASS "+call(fixture,"verify",new Class[]{}));
+  }
+  static void summaryBridge()throws Exception {
+    android.os.SystemClock.now=30000;
+    Class<?> c=Class.forName("sh.delo.holocene.auto.SummaryHostFixture");var ctor=c.getDeclaredConstructor(android.content.Context.class);ctor.setAccessible(true);
+    Object fixture=ctor.newInstance(new android.content.Context());SpeechHost host=(SpeechHost)call(fixture,"getHost",new Class[]{});
+    AgentPadHost pad=ReviewBoundaryProbe.readyPad(host);Object bridge=ReviewBoundaryProbe.bridge(pad);
+    var callback=AgentPadHost.class.getDeclaredMethod("_init_$lambda$23",AgentPadHost.class,String.class,String.class,String.class,String.class);callback.setAccessible(true);
+    put(host,"onGovernedSummaryPhase",(kotlin.jvm.functions.Function4<String,String,String,String,kotlin.Unit>)(page,request,handle,phase)->{try{callback.invoke(null,pad,page,request,handle,phase);}catch(Exception e){throw new RuntimeException(e);}return kotlin.Unit.INSTANCE;});
+    String bytes=(String)call(fixture,"encoded",new Class[]{}), metadata=(String)call(fixture,"metadata",new Class[]{});
+    Class<?>[] offer={String.class,String.class,String.class,String.class,String.class};
+    call(bridge,"offerGovernedSummary",offer,"request",bytes,"ogg",metadata,"fixture-page");call(fixture,"settle",new Class[]{});
+    var web=(android.webkit.WebView)get(pad,"web");check((int)call(fixture,"count",new Class[]{})==1,"bridge did not reach actual host summary");
+    String script=web.scripts.stream().filter(s->s.contains("__hnGovernedSummary")&&s.contains("reserved")).findFirst().orElseThrow();
+    check(script.contains("window.__hnDigestNonce===\"fixture-page\"")&&!script.contains("private-summary-fixture")&&!script.contains("summary/private.ogg")&&!script.contains(bytes),"unsafe lifecycle callback: "+script);
+    // The actual callback script is held by the fake WebView until after its page is replaced.
+    ReviewBoundaryProbe.invoke(pad,"pageStarted",new Class[]{android.webkit.WebView.class},web);String nonce=(String)get(pad,"digestPageNonce");
+    check(!nonce.equals("fixture-page")&&script.contains("===\"fixture-page\""),"old callback lacks evaluation-time document fence");
+    String js="global.window={__hnDigestNonce:process.argv[1],hits:0,__hnGovernedSummary:function(){window.hits++}};eval(process.argv[2]);if(window.hits!==Number(process.argv[3]))process.exit(9)";
+    for(String[] trial:new String[][]{{nonce,"0"},{"fixture-page","1"}}) {
+      Process node=new ProcessBuilder("node","-e",js,trial[0],script,trial[1]).inheritIO().start();
+      check(node.waitFor()==0,"delayed JavaScript evaluation fence failed");
+    }
+    call(fixture,"allow",new Class[]{});android.os.SystemClock.now+=1000;
+    call(bridge,"offerGovernedSummary",offer,"request",bytes,"ogg",metadata,nonce);call(fixture,"settle",new Class[]{});
+    check((int)call(fixture,"count",new Class[]{})==2,"replacement not admitted");
+    int before=web.scripts.size();callback.invoke(null,pad,"fixture-page","request","old-handle","ended");
+    check(web.scripts.size()==before,"stale callback delivered into new page");
+    call(bridge,"cancelGovernedSummary",new Class[]{String.class,String.class},"old-handle","fixture-page");call(fixture,"complete",new Class[]{int.class},0);
+    check(host.getArbiter().getCurrent()!=null,"old cancel/completion altered replacement");
+    call(fixture,"complete",new Class[]{int.class},1);
+    check(web.scripts.stream().noneMatch(s->s.contains("private-summary-fixture")||s.contains("summary/private.ogg")||s.contains(bytes)),"content leaked to callback scripts");
+    check(android.util.Log.lines.stream().noneMatch(s->s.contains("private-summary-fixture")||s.contains("summary/private.ogg")||s.contains(bytes)),"content leaked to diagnostics");
+    System.out.println("PASS actual NativeBridge -> SpeechHost Summary and delayed callback nonce across live document replacement (stub WebView)");
+  }
+  public static void main(String[] args)throws Exception {stop(true);stop(false);recording();summary();summaryBridge();System.out.println("PASS real SpeechHost stop-all grant/denial retry and recording active/queued/pending isolation (stub framework)");}
 }
