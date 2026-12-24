@@ -7,6 +7,63 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+/** Injectable clocks for a single authenticated request and subsequent expiry checks. */
+internal interface WithdrawalClock {
+    fun wallMillis(): Long
+    fun elapsedMillis(): Long
+}
+
+internal object SystemWithdrawalClock : WithdrawalClock {
+    override fun wallMillis() = System.currentTimeMillis()
+    override fun elapsedMillis() = android.os.SystemClock.elapsedRealtime()
+}
+
+/**
+ * Request-local timing evidence. Never persist this object: elapsed time is boot-local and a
+ * persisted response cannot prove when a new authenticated request started. The producer and
+ * device wall clocks must be sufficiently synchronized for the absolute generation deadline.
+ */
+internal class WithdrawalTiming private constructor(
+    private val clock: WithdrawalClock,
+    val startWall: Long,
+    val startElapsed: Long,
+    private var lastWall: Long,
+    private var lastElapsed: Long,
+) {
+    private var invalid = startWall < 0 || startElapsed < 0
+
+    @Synchronized private fun sample(): Pair<Long, Long>? {
+        if (invalid) return null
+        val elapsed = clock.elapsedMillis()
+        val wall = clock.wallMillis()
+        if (elapsed < lastElapsed || wall < lastWall) { invalid = true; return null }
+        lastElapsed = elapsed
+        lastWall = wall
+        return wall to elapsed
+    }
+
+    /** Bound both by wall time and by elapsed time measured from the actual fetch start. */
+    @Synchronized fun current(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long): Boolean {
+        if (issuedAt < 0 || currentUntil <= issuedAt || currentUntil - issuedAt > 5000 ||
+            expiresAtSeconds <= 0 || expiresAtSeconds > Long.MAX_VALUE / 1000) return false
+        val (wall, elapsed) = sample() ?: return false
+        val expiry = expiresAtSeconds * 1000
+        if (issuedAt > wall || wall >= currentUntil || wall >= expiry) return false
+        val budget = minOf(currentUntil - issuedAt, currentUntil - startWall, expiry - startWall)
+        return budget > 0 && elapsed - startElapsed < budget
+    }
+
+    companion object {
+        fun start(clock: WithdrawalClock): WithdrawalTiming {
+            val elapsed = clock.elapsedMillis()
+            val wall = clock.wallMillis()
+            return WithdrawalTiming(clock, wall, elapsed, wall, elapsed)
+        }
+    }
+}
+
+internal data class TimedWithdrawalSnapshot(val raw: String, val timing: WithdrawalTiming)
+
 /** Exact producer receipt. Constructing one is not proof of native output quiescence. */
 internal data class NativeWithdrawalReceipt(
     val routeId: String, val enrollmentId: String, val requestId: String,
@@ -53,6 +110,12 @@ internal class NativeWithdrawalTransport private constructor(
     fun snapshot(): String? = exchange(null, 1024 * 1024)
     /** Explicit V2 negotiation; failure is unavailable, never a V1 fallback. */
     fun snapshotV2(): String? = exchange(null, 1024 * 1024, v2Url)
+    /** Start the envelope before credential admission and network I/O; never recreate it for a cached body. */
+    internal fun timedSnapshotV2(clock: WithdrawalClock = SystemWithdrawalClock): TimedWithdrawalSnapshot? {
+        val timing = WithdrawalTiming.start(clock)
+        val raw = snapshotV2() ?: return null
+        return TimedWithdrawalSnapshot(raw, timing)
+    }
 
     /** The server must echo the exact semantically equal receipt after its durable commit. */
     fun receipt(receipt: NativeWithdrawalReceipt): Boolean {

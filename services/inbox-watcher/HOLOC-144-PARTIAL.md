@@ -1,6 +1,12 @@
 # HOLOC-144 partial authority checkpoint — not an interoperable contract
 
 This remains **incomplete and unreviewed**. Summary must remain denied.
+A standalone request-start wall/elapsed timing envelope and fake-clock unit
+regressions exist in native source; the V2 transport can create that envelope
+before credential admission and the network request. It is not connected to
+journal replay, controller trust, admission, or output expiry. In particular,
+it is not evidence of cross-request clock rollback detection or synchronized
+producer/device clocks. Cached responses must not be given a new envelope.
 The source-only HTTP adapter now explicitly negotiates `GET /v2/withdrawal`;
 the native transport can request it without falling back to V1 and an opt-in
 strict decoder accepts the V2 wire. Neither is installed in the native journal
