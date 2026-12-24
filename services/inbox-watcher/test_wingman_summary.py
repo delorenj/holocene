@@ -65,8 +65,9 @@ class SummaryTests(unittest.TestCase):
         legacy = self.snapshot()
         self.assertEqual(legacy['version'], 'earshot-withdrawal.v1')
         self.assertNotIn('expires_at', legacy['active'][0])
-        v2 = json.loads(self.a.snapshot('car', 'enroll', 'device', version='earshot-withdrawal.v2'))
+        v2 = json.loads(self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2'))
         self.assertEqual(v2['version'], 'earshot-withdrawal.v2')
+        self.assertEqual((v2['installation_id'], v2['issued_at'], v2['current_until']), ('device', 100000, 105000))
         self.assertEqual(v2['active'][0]['generation'], generation)
         self.assertEqual(v2['active'][0]['expires_at'], self.capture.deadline)
         with self.assertRaises(ValueError):
@@ -74,7 +75,7 @@ class SummaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.a.snapshot('car', 'enroll', 'wrong', version='earshot-withdrawal.v2')
         self.now = 200
-        expired = json.loads(self.a.snapshot('car', 'enroll', 'device', version='earshot-withdrawal.v2'))
+        expired = json.loads(self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2'))
         self.assertEqual(expired['active'], [])
         self.assertEqual(expired['withdrawals'][0]['generation'], generation)
 
@@ -83,7 +84,7 @@ class SummaryTests(unittest.TestCase):
         with sqlite3.connect(self.a.path) as c:
             c.execute("UPDATE summary_attempts SET sha=? WHERE attempt=?", ('0'*64, attempt))
         with self.assertRaisesRegex(ValueError, 'deadline binding unavailable'):
-            self.a.snapshot('car', 'enroll', 'device', version='earshot-withdrawal.v2')
+            self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2')
 
     def test_mismatch_and_stale(self):
         with self.assertRaisesRegex(ValueError, 'text mismatch'):

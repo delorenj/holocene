@@ -101,6 +101,7 @@ class NativeWithdrawalTransportTest {
         val active = decode(0); val withdrawn = decode(1)
         val reader = object : WithdrawalAuthority {
             override val routeId = "car"; override val enrollmentId = "device"
+            override val installationId = "installation"
             var raw = active
             override fun readSnapshot() = raw
         }
@@ -115,9 +116,13 @@ class NativeWithdrawalTransportTest {
             bytes.size.toLong(), "car", "device", 0)
         // V2 parsing alone is not a safe currentness lease or output expiry stop.
         assertFalse(gate.allows(g, bytes, "summary"))
-        reader.raw = active.replace("\"expires_at\":200", "\"expires_at\":201")
+        reader.raw = active.replace("\"issued_at\":100000", "\"issued_at\":101000").replace("\"current_until\":105000", "\"current_until\":106000")
+        assertTrue(gate.snapshot(reader.raw)) // renewal retains revision and content
+        reader.raw = active; assertFalse(gate.snapshot(active)) // issued-time rollback
+        reader.raw = active.replace("\"expires_at\":200", "\"expires_at\":201").replace("\"issued_at\":100000", "\"issued_at\":101000").replace("\"current_until\":105000", "\"current_until\":106000")
         assertFalse(gate.snapshot(reader.raw)) // same-revision equivocation
-        reader.raw = withdrawn; assertTrue(gate.snapshot(withdrawn)); assertFalse(gate.allows(g, bytes, "summary"))
+        val newer = withdrawn.replace("\"issued_at\":100000", "\"issued_at\":102000").replace("\"current_until\":105000", "\"current_until\":107000")
+        reader.raw = newer; assertTrue(gate.snapshot(newer)); assertFalse(gate.allows(g, bytes, "summary"))
         reader.raw = active; assertFalse(gate.snapshot(active)) // rollback
     }
 

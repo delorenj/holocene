@@ -8,6 +8,8 @@ import java.time.OffsetDateTime
 interface WithdrawalAuthority {
     val routeId: String
     val enrollmentId: String
+    /** V2 requires an independently configured installation, not page metadata. */
+    val installationId: String? get() = null
     /** Nonblocking read of the latest authenticated complete snapshot; null means unavailable. */
     fun readSnapshot(): String?
 }
@@ -25,6 +27,8 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, pr
     private var scopeRoute: String? = null
     private var scopeEnrollment: String? = null
     private var raw = ""
+    private var contentAtRevision: Map<String, Any>? = null
+    private var lastIssued = -1L
     private var valid = false
     private var active = emptyMap<String, Active>()
     private val known = mutableMapOf<String, Identity>()
@@ -38,15 +42,28 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, pr
             val a = authority ?: error("unconfigured")
             require(candidate.toByteArray(Charsets.UTF_8).size in 1..1024 * 1024)
             require(a.readSnapshot() == candidate)
-            val obj = StrictJson.parse(candidate).obj(setOf("version", "route_id", "enrollment_id", "revision", "active", "withdrawals"))
+            val fields = setOf("version", "route_id", "enrollment_id", "revision", "active", "withdrawals")
+            val v2 = wireVersion == "earshot-withdrawal.v2"
+            val obj = StrictJson.parse(candidate).obj(if (v2) fields + setOf("installation_id", "issued_at", "current_until") else fields)
             require(obj.str("version") == wireVersion)
             val route = a.routeId; val enrollment = a.enrollmentId
             require(obj.str("route_id") == route && obj.str("enrollment_id") == enrollment)
             require(id(route) && id(enrollment))
+            if (v2) {
+                val installation = a.installationId ?: error("installation unconfigured")
+                require(id(installation) && obj.str("installation_id") == installation)
+                val issued = obj.num("issued_at"); val until = obj.num("current_until")
+                require(issued >= lastIssued && issued <= 9007199254735991L && until > issued && until - issued <= 5000)
+            }
             require(scopeRoute == null || (scopeRoute == route && scopeEnrollment == enrollment))
             val nextRevision = obj.num("revision")
-            require(nextRevision >= revision)
-            if (nextRevision == revision) { require(candidate == raw); valid = true; return true }
+            require(nextRevision in 0..9007199254740991L && nextRevision >= revision)
+            val content = if (v2) obj - setOf("issued_at", "current_until") else obj
+            if (nextRevision == revision) {
+                require(if (v2) content == contentAtRevision else candidate == raw)
+                if (v2) lastIssued = obj.num("issued_at")
+                raw = candidate; valid = true; return true
+            }
             val nextActive = mutableMapOf<String, Active>()
             val keys = mutableSetOf<Pair<String, String>>()
             val array = obj.array("active"); require(array.size <= 10000)
@@ -84,7 +101,9 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, pr
             known.clear(); known.putAll(nextKnown); bindings.clear(); bindings.putAll(nextBindings)
             retired.clear(); retired.addAll(nextRetired); requests.clear(); requests.putAll(nextRequests)
             scopeRoute = route; scopeEnrollment = enrollment
-            active = nextActive; revision = nextRevision; raw = candidate; valid = true
+            active = nextActive; revision = nextRevision; raw = candidate; contentAtRevision = content
+            if (v2) lastIssued = obj.num("issued_at")
+            valid = true
             return true
         } catch (_: Exception) { valid = false; return false }
     }

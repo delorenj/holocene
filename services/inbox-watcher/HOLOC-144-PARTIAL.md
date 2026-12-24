@@ -9,6 +9,13 @@ the native decoder and is deliberately denied admission.
 
 The authority has an explicit internal `snapshot(...,
 version='earshot-withdrawal.v2')` option. V1 remains the default and is unchanged.
+V2 requires an authenticated installation binding and adds `installation_id`,
+`issued_at` and `current_until` (Unix milliseconds), with a 5-second interval.
+Lease issue is inside the same authority transaction as the revision and context
+check. A source change after the transaction can remain unseen for the lease's
+bounded lifetime; this is not immediate remote invalidation. Client enforcement
+of this lease is **not implemented**: the new fields are currently parsed only.
+Do not use this wire to admit Summary.
 For each active Summary, V2 reads the captured Unix-second deadline from the
 same transaction as the active generation, requiring an exact attempt match
 for route, generation, channel, key, digest and size and matching current context
