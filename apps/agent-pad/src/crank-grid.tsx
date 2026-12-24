@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { focusTransport } from './focus-transport'
-import { ActionNavigator, normHost, readHost, sayUi, type DrivingAction, type HostInfo } from './driving'
+import { ActionNavigator, NavigationReadback, normHost, readHost, sayUi, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
 import {
   clip, CONFIRM_TTL_MS, initial, readbackMs, selectKey, sendOutcomeText, settled, transition, visiblePanes,
   type CrankEvent, type CrankState, type Pane,
@@ -47,6 +47,7 @@ export function CrankGrid() {
   const summaryLoading = useRef(false)
   const timers = useRef<number[]>([])
   const navigator = useRef(new ActionNavigator())
+  const navigationReadback = useRef(new NavigationReadback()).current
 
   function move(event: CrankEvent) {
     const next = transition(stateRef.current, event)
@@ -227,8 +228,12 @@ export function CrankGrid() {
         later(() => { if (g === crankGen.current && (stateRef.current.phase === 'confirm' || stateRef.current.phase === 'readback')) { move({ type: 'cancel' }); note('Crank expired. Nothing sent.') } }, CONFIRM_TTL_MS)
       } catch { if (g === crankGen.current) { move({ type: 'cancel' }); note('Transcription failed. Nothing sent.') } }
     }
-    w.__hnHost = (h: unknown) => setHost(normHost(h))
-    return () => { for (const k of ['__hnCaptureStarted', '__hnCapturePermission', '__hnCaptureCancelled', '__hnCaptureStopped', '__hnHost']) delete w[k] }
+    w.__hnHost = (h: unknown) => { closeMenu(); setHost(normHost(h)) }
+    w.__hnNavigationState = (token: string, phase: string) => navigationReadback.state(token, phase)
+    return () => {
+      navigationReadback.invalidate()
+      for (const k of ['__hnCaptureStarted', '__hnCapturePermission', '__hnCaptureCancelled', '__hnCaptureStopped', '__hnHost', '__hnNavigationState']) delete w[k]
+    }
   }, [available])
 
   // ---- wheel / rotary / keys ----
@@ -236,25 +241,43 @@ export function CrankGrid() {
     { id: 'summary', label: `Summary for ${p.pmName}`, run: () => void summary(p) },
     { id: 'crank', label: `Crank ${p.pmName}`, run: () => record(p) },
   ] : []
-  function closeMenu() { navigator.current.close(); setMenuOpen(false); emitHost({ t: 'menu_state', reason: 'closed' }); applyPending() }
-  const control = useRef<(action?: string) => void>(() => {})
-  control.current = action => {
+  function closeMenu() { navigationReadback.invalidate(); navigator.current.close(); setMenuOpen(false); emitHost({ t: 'menu_state', reason: 'closed' }); applyPending() }
+  const menuTarget = (p?: Pane) => JSON.stringify([p?.key, p?.pmId, p?.project, p?.pmName, p?.tabName])
+  function announceChoice(p: Pane | undefined, action: DrivingAction | undefined, entering = false) {
+    const text = `${action?.label ?? 'No crank panes'}, ${p?.tabName ?? ''}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
+    if (!navigationReadback.offer(w.__hnDigestNonce, menuTarget(p), action, text, native() ?? {})) {
+      if (!native()) sayUi(text)
+      else sayUi('Menu readback unavailable. Reopen Navigation to retry. Nothing applied.')
+    }
+  }
+  const control = useRef<(action?: string, event?: NavigationConfirm) => void>(() => {})
+  control.current = (action, event = { action }) => {
     const p = paneOf(selectedRef.current)
     const phase = stateRef.current.phase
     const nav = navigator.current
+    if (action === 'navigation_confirm') {
+      const selectedAction = actionsFor(p).find(a => a.id === nav.id)
+      if (nav.open && settled(stateRef.current) &&
+          navigationReadback.take(event, w.__hnDigestNonce, menuTarget(p), selectedAction)) {
+        closeMenu()
+        selectedAction?.run()
+      }
+      return // Never falls through to Record, Stop or Send, even after a queued close/replacement.
+    }
     if (action === 'menu') {
       if (!settled(stateRef.current)) { emitHost({ t: 'refused', reason: 'recording' }); return }
       emitHost({ t: 'menu_state', reason: 'open' }); setMenuOpen(true)
-      sayUi(`${nav.enter(actionsFor(p))?.label ?? 'No crank panes'}. Previous or next chooses, confirm applies, Cancel leaves.`)
+      announceChoice(p, nav.enter(actionsFor(p)), true)
       return
     }
     if (nav.open) {
-      if (action === 'select_next' || action === 'select_prev') sayUi(nav.move(actionsFor(p), action === 'select_next' ? 1 : -1)?.label ?? 'No crank panes')
-      else if (action === 'toggle_record' || action === 'confirm') { const acts = actionsFor(p); const id = nav.id; closeMenu(); const act = acts.find(a => a.id === id); if (act) act.run(); else sayUi('That pane changed. Select it again.') }
+      if (action === 'select_next' || action === 'select_prev') announceChoice(p, nav.move(actionsFor(p), action === 'select_next' ? 1 : -1))
+      else if (!native() && (action === 'toggle_record' || action === 'confirm')) { const acts = actionsFor(p); const id = nav.id; closeMenu(); const act = acts.find(a => a.id === id); if (act) act.run(); else sayUi('That pane changed. Select it again.') }
       else if (action === 'cancel' || action === 'back') { closeMenu(); sayUi('Menu cancelled.') }
       return
     }
     if (action === 'select_next' || action === 'select_prev') {
+      navigationReadback.invalidate()
       if (phase === 'recording') { emitHost({ t: 'refused', reason: 'recording' }); return }
       if (!settled(stateRef.current)) { sayUi('Confirm or cancel the crank first.'); return }
       const key = selectKey(panesRef.current, selectedRef.current, action === 'select_next' ? 1 : -1)
@@ -278,13 +301,14 @@ export function CrankGrid() {
       return
     }
     if (action === 'stop') {
+      closeMenu()
       // Backgrounded: a crank is never sent without its confirm, so a live one is discarded.
       cancelCrank(false)
     }
   }
   useEffect(() => {
     if (!available) return
-    w.__hnControl = (event: { action?: string }) => control.current(event?.action)
+    w.__hnControl = (event: NavigationConfirm) => control.current(event?.action, event)
     return () => { delete w.__hnControl }
   }, [available])
 

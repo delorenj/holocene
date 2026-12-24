@@ -3,6 +3,7 @@
 import argparse, os, pathlib, subprocess, tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--navigation-only', action='store_true', help='Run the isolated HOLOC-145 Activity input probe only')
+parser.add_argument('--navigation-join', action='store_true', help='Join actual Activity scripts and hosted page using isolated fake effects')
 parser.add_argument('--cold-only', action='store_true', help='Run the real-host permission cold TTS admission probe only')
 parser.add_argument('--grant-cues-only', action='store_true', help='Run the independent permission grant reset/focus/expiry probes only')
 parser.add_argument('--classes-dir', type=pathlib.Path, help='Use a separate compiled-classes copy (e.g. for mutation testing)')
@@ -57,6 +58,107 @@ stubs = {
 'android/speech/tts/UtteranceProgressListener.java': 'package android.speech.tts; public abstract class UtteranceProgressListener {public abstract void onStart(String id); public abstract void onDone(String id); public abstract void onError(String id); public void onStop(String id,boolean interrupted){} }',
 'org/json/JSONObject.java': 'package org.json; public class JSONObject {public static String quote(String s){return "\\\""+s+"\\\"";} public JSONObject put(String k,Object v){return this;} public JSONObject put(String k,int v){return this;} public JSONObject put(String k,long v){return this;} }',
 }
+if args.navigation_only or args.navigation_join:
+    # Framework effects ONLY. Activity, menu, pad bridge, SpeechHost and page handlers stay real.
+    # The pre-existing full boundary suite's framework fixture is unchanged.
+    stubs.update({
+    'android/car/Car.java': 'package android.car; public class Car {}',
+    'android/car/drivingstate/CarUxRestrictionsManager.java': 'package android.car.drivingstate; public class CarUxRestrictionsManager {}',
+    'android/content/Context.java': '''package android.content; public class Context {
+      public final android.media.AudioManager fixtureAudio=new android.media.AudioManager();
+      public Context getApplicationContext(){return this;} public <T>T getSystemService(Class<T> c){return c.cast(fixtureAudio);}
+      public java.io.File getCacheDir(){return new java.io.File(System.getenv("TMPDIR"));}
+      public ClassLoader getClassLoader(){return getClass().getClassLoader();}
+      public android.content.pm.PackageManager getPackageManager(){return new android.content.pm.PackageManager();}
+    }''',
+    'android/app/Activity.java': '''package android.app; public class Activity extends android.content.ContextWrapper {
+      public Activity(){super(null);} public int permission=-1,requests,requestCode,permissionReads;
+      protected void onResume(){} protected void onPause(){} protected void onStop(){}
+      public boolean finishing,changing; public boolean isFinishing(){return finishing;}
+      public boolean isChangingConfigurations(){return changing;} public boolean isDestroyed(){return false;}
+      public void onRequestPermissionsResult(int c,String[] p,int[] g){}
+      public java.util.List<Runnable> ui=new java.util.ArrayList<>(); public boolean deferUi;
+      public void runOnUiThread(Runnable r){if(deferUi)ui.add(r);else r.run();}
+      public android.view.View getCurrentFocus(){return null;}
+      public int checkSelfPermission(String p){permissionReads++;return permission;}
+      public void requestPermissions(String[] p,int code){requests++;requestCode=code;}
+      public android.content.pm.ApplicationInfo getApplicationInfo(){return new android.content.pm.ApplicationInfo();}
+      public boolean dispatchKeyEvent(android.view.KeyEvent e){return false;}
+      public boolean dispatchGenericMotionEvent(android.view.MotionEvent e){return false;}
+    }''',
+    'android/content/pm/ApplicationInfo.java': 'package android.content.pm; public class ApplicationInfo {public int flags=0;}',
+    'android/view/View.java': '''package android.view; public class View {
+      public interface OnClickListener {void onClick(View v);} public static final int VISIBLE=0,GONE=8;
+      public int visibility; public CharSequence description; private OnClickListener click;
+      public void setVisibility(int v){visibility=v;} public int getVisibility(){return visibility;}
+      public ViewParent getParent(){return null;} public void setOnClickListener(OnClickListener l){click=l;}
+      public boolean performClick(){if(click==null)return false;click.onClick(this);return true;}
+      public void setContentDescription(CharSequence s){description=s;}
+      public boolean post(Runnable r){r.run();return true;}
+    }''',
+    'android/view/ViewGroup.java': '''package android.view; public class ViewGroup extends View implements ViewParent {
+      public final java.util.List<View> children=new java.util.ArrayList<>();
+      public void removeAllViews(){children.clear();} public void removeView(View v){children.remove(v);}
+      public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);}
+      public View getChildAt(int i){return i<children.size()?children.get(i):null;}
+      public static class LayoutParams {public static final int MATCH_PARENT=-1,WRAP_CONTENT=-2;public LayoutParams(int w,int h){}}
+    }''',
+    'android/widget/FrameLayout.java': 'package android.widget; public class FrameLayout extends android.view.ViewGroup {public FrameLayout(){} public FrameLayout(android.content.Context c){} public static class LayoutParams extends android.view.ViewGroup.LayoutParams {public LayoutParams(int w,int h){super(w,h);}}}',
+    'android/widget/ScrollView.java': 'package android.widget; public class ScrollView extends FrameLayout {public ScrollView(android.content.Context c){super(c);}}',
+    'android/widget/Button.java': 'package android.widget; public class Button extends TextView {public Button(android.content.Context c){super(c);} public void setAllCaps(boolean b){} public void setMinHeight(int n){}}',
+    'android/view/MotionEvent.java': 'package android.view; public class MotionEvent {private float delta;public MotionEvent(float d){delta=d;} public int getAction(){return 8;} public int getSource(){return 0x400000;} public int getDeviceId(){return 0;} public float getAxisValue(int axis){return axis==26?delta:0;}}',
+    'android/webkit/WebSettings.java': '''package android.webkit; public class WebSettings {
+      public void setJavaScriptEnabled(boolean b){} public void setDomStorageEnabled(boolean b){}
+      public void setMediaPlaybackRequiresUserGesture(boolean b){} public void setAllowFileAccess(boolean b){}
+      public void setAllowContentAccess(boolean b){} public void setMixedContentMode(int v){}
+    }''',
+    'android/webkit/WebViewClient.java': '''package android.webkit; public class WebViewClient {
+      public void onPageStarted(WebView v,String u,android.graphics.Bitmap b){} public void onPageFinished(WebView v,String u){}
+      public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return false;}
+      public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){}
+      public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse p){}
+      public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail d){return false;}
+    }''',
+    'android/webkit/WebChromeClient.java': '''package android.webkit; public class WebChromeClient {
+      public void onPermissionRequest(PermissionRequest r){} public void onPermissionRequestCanceled(PermissionRequest r){}
+    }''',
+    'android/webkit/WebView.java': '''package android.webkit; public class WebView extends android.view.ViewGroup {
+      public static final java.util.List<String> wire=new java.util.ArrayList<>(); public final java.util.List<String> scripts=new java.util.ArrayList<>();
+      public String url="https://agent-pad.delo.sh/"; public final java.util.Map<String,Object> bridges=new java.util.HashMap<>();
+      private WebViewClient client; private WebChromeClient chrome; private WebSettings settings=new WebSettings();
+      public WebView(){} public WebView(android.content.Context c){}
+      public void onResume(){} public void onPause(){} public void resumeTimers(){} public void stopLoading(){}
+      public void setBackgroundColor(int c){} public static void setWebContentsDebuggingEnabled(boolean b){}
+      public WebSettings getSettings(){return settings;} public void setWebViewClient(WebViewClient c){client=c;}
+      public void setWebChromeClient(WebChromeClient c){chrome=c;} public void addJavascriptInterface(Object o,String n){bridges.put(n,o);}
+      public void loadUrl(String s){url=s;wire.add("load\\t"+s);if(client!=null){client.onPageStarted(this,s,null);client.onPageFinished(this,s);}}
+      public void destroy(){} public String getUrl(){return url;}
+      public void evaluateJavascript(String s,ValueCallback<String> c){scripts.add(s);wire.add("js\\t"+s);}
+    }''',
+    'android/speech/tts/TextToSpeech.java': '''package android.speech.tts; public class TextToSpeech {
+      public interface OnInitListener {void onInit(int status);} public static TextToSpeech latest; public OnInitListener init;
+      public UtteranceProgressListener listener; public final java.util.List<String> spoken=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
+      public boolean stopped,speaking=true;public TextToSpeech(){latest=this;} public TextToSpeech(android.content.Context c,OnInitListener l){latest=this;init=l;}
+      public void initialized(){init.onInit(0);} public int setLanguage(java.util.Locale l){return 0;}
+      public int setAudioAttributes(android.media.AudioAttributes a){return 0;}
+      public int setOnUtteranceProgressListener(UtteranceProgressListener l){listener=l;return 0;}
+      public int speak(CharSequence t,int q,android.os.Bundle b,String id){spoken.add(t.toString());ids.add(id);return 0;}
+      public boolean isSpeaking(){return speaking;} public int stop(){stopped=true;return 0;} public void shutdown(){}
+    }''',
+    'org/json/JSONObject.java': r'''package org.json; public class JSONObject {
+      private final java.util.Map<String,Object> values=new java.util.LinkedHashMap<>();
+      public JSONObject(){} public JSONObject(String raw){
+        var matcher=java.util.regex.Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(raw);
+        while(matcher.find())values.put(unquote(matcher.group(1)),unquote(matcher.group(2)));
+      }
+      private static String unquote(String s){return s.replace("\\\"","\"").replace("\\n","\n").replace("\\t","\t").replace("\\\\","\\");}
+      public String optString(String k){return String.valueOf(values.getOrDefault(k,""));}
+      public JSONObject put(String k,Object v){values.put(k,v);return this;}
+      public JSONObject put(String k,int v){return put(k,(Object)v);} public JSONObject put(String k,long v){return put(k,(Object)v);}
+      public static String quote(String s){return "\""+s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r").replace("\t","\\t")+"\"";}
+      public String toString(){var j=new java.util.StringJoiner(",","{","}");values.forEach((k,v)->j.add(quote(k)+":"+(v instanceof String?quote((String)v):String.valueOf(v))));return j.toString();}
+    }''',
+    })
 for name, content in stubs.items():
     p=work/name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(content)
 sdk=pathlib.Path(os.environ.get('ANDROID_HOME',str(pathlib.Path.home()/'Android/Sdk')))/'platforms/android-35/android.jar'
@@ -64,7 +166,17 @@ kotlin=next((pathlib.Path.home()/'.gradle/caches/modules-2/files-2.1/org.jetbrai
 classes=args.classes_dir.resolve() if args.classes_dir else root/'apps/auto/app/build/tmp/kotlin-classes/debug'
 cp=os.pathsep.join(map(str,[classes,sdk,kotlin]))
 env={k:os.environ[k] for k in ('PATH','HOME','USER','LANG','TMPDIR','JAVA_HOME') if k in os.environ}
-subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],str(root/'apps/auto/tools/review-boundaries/ReviewBoundaryProbe.java'),str(root/'apps/auto/tools/review-boundaries/PermissionResultProbe.java'),str(root/'apps/auto/tools/review-boundaries/Holoc145NavigationProbe.java')],check=True,env=env)
+probes = ['ReviewBoundaryProbe', 'PermissionResultProbe']
+if args.navigation_only or args.navigation_join:
+    probes += ['Holoc145NavigationProbe', 'Holoc145JoinedProbe']
+subprocess.run(['javac','-J-Djava.io.tmpdir='+str(work),'--release','17','-cp',cp,'-d',str(work),*[str(p) for p in work.rglob('*.java')],*[str(root/f'apps/auto/tools/review-boundaries/{name}.java') for name in probes]],check=True,env=env)
+if args.navigation_join:
+    joined_env = dict(env, HOLOC145_NATIVE_CP=str(work)+os.pathsep+cp, HOLOC145_NATIVE_WORK=str(work))
+    for key in ('PAD_TEST_DIST', 'PLAYWRIGHT_MODULE', 'CHROMIUM_PATH'):
+        if key not in os.environ: raise SystemExit(f'{key} is required for --navigation-join')
+        joined_env[key] = os.environ[key]
+    subprocess.run(['node',str(root/'apps/agent-pad/tests/holoc145-joined.browser.mjs')],check=True,env=joined_env)
+    raise SystemExit(0)
 if args.navigation_only:
     subprocess.run(['java','-Djava.io.tmpdir='+str(work),'-cp',str(work)+os.pathsep+cp,'Holoc145NavigationProbe'],check=True,env=env)
     raise SystemExit(0)

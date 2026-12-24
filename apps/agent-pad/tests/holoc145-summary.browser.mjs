@@ -18,10 +18,12 @@ try {
     return route.fulfill({ body: await readFile(resolve(dist, '.' + path)), contentType: path.endsWith('.js') ? 'text/javascript' : 'text/html' })
   })
   await page.addInitScript(() => {
-    window.__calls = []; window.__events = []; window.__spoken = []; window.__hnDigestNonce = 'fixture'
+    window.__calls = []; window.__events = []; window.__spoken = []; window.__menus = []; window.__hnDigestNonce = 'fixture'
     window.HoloceneNative = {
       hostState: () => JSON.stringify({ driving:true, noText:true, noVideo:true, noKeyboard:true, noSetup:true, maxItems:1, maxLabel:8 }),
       speakUi: text => window.__spoken.push(text),
+      navigationCue: (nonce, token, text) => window.__menus.push({ nonce, token, text }),
+      cancelNavigation: () => {},
       padEvent: raw => window.__events.push(JSON.parse(raw)),
       beginCapture: () => window.__calls.push({ forbidden:'capture' }),
       focusRequest: (id, method, path, raw) => {
@@ -38,8 +40,14 @@ try {
   await page.evaluate(() => window.__hnControl({action:'select_next'}))
   await page.waitForFunction(() => window.__events.some(e => e.t === 'selected' && e.id === 'pane-b'))
   await page.evaluate(() => window.__hnControl({action:'menu'}))
-  await page.waitForFunction(() => window.__spoken.some(s => s.includes('Summary for Beta')))
+  await page.waitForFunction(() => window.__menus.some(s => s.text.includes('Summary for Beta')))
   await page.evaluate(() => window.__hnControl({action:'toggle_record'}))
+  assert.equal((await page.evaluate(() => window.__calls)).filter(c => c.path === '/api/wingman/summary').length, 0)
+  await page.evaluate(() => {
+    const cue = window.__menus.at(-1)
+    window.__hnNavigationState(cue.token, 'heard') // PAGE-ONLY fake completion; the joined fixture uses real SpeechHost.
+    window.__hnControl({ action:'navigation_confirm', token:cue.token, nonce:cue.nonce })
+  })
   await page.waitForFunction(() => window.__calls.some(c => c.path === '/api/wingman/summary'))
   const calls = await page.evaluate(() => window.__calls)
   assert.deepEqual(calls.filter(c => c.path === '/api/wingman/summary'), [{method:'POST',path:'/api/wingman/summary',body:{key:'pane-b'}}])

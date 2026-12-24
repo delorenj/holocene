@@ -15,7 +15,7 @@ import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_W
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
-import { ActionNavigator, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo } from './driving'
+import { ActionNavigator, NavigationReadback, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
 import { rosterDb } from './pad-store'
 import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
@@ -528,11 +528,12 @@ function App() {
   const nativeAttempt = useRef<string | null>(null)
   const cancellingCapture = useRef(false)
   const actionNavigator = useRef(new ActionNavigator()).current
-  const closeActions = () => { actionNavigator.close(); emitHost({ t: 'menu_state', reason: 'closed' }) }
+  const navigationReadback = useRef(new NavigationReadback()).current
+  const closeActions = () => { navigationReadback.invalidate(); actionNavigator.close(); emitHost({ t: 'menu_state', reason: 'closed' }) }
   const discardRef = useRef(false)
   const selectedRef = useRef<Agent | null>(null)
   const recordingRef = useRef(false)
-  const controlRef = useRef<(c: { action?: string; via?: string }) => void>(() => {})
+  const controlRef = useRef<(c: NavigationConfirm & { via?: string }) => void>(() => {})
   const [recording, setRecording] = useState(false)
   const [activitySnapshot, setActivitySnapshot] = useState<ActivitySnapshot | null>(null)
   const [activityClock, setActivityClock] = useState(() => performance.now())
@@ -2185,6 +2186,7 @@ function App() {
     // The memo goes to the agent snapshotted at record start: a tap while the mic is opening or open must not
     // change what the screen and the host say.
     if (recordingRef.current || arming.current) return
+    closeActions()
     setFocused(true)
     setDigest(null)
     setSummaryStatus('')
@@ -2201,6 +2203,7 @@ function App() {
 
   const backToGrid = () => {
     if (recordingRef.current || arming.current) return
+    closeActions()
     focusEpoch.current++
     cancelReplayWait()
     nativeDigest() && (window as any).HoloceneNative?.clearDigest?.(digestNonce.current)
@@ -2216,15 +2219,34 @@ function App() {
   // record start, and a spoken name that does not match the memo would be worse than no switch.
   controlRef.current = (c) => {
     const a = c.action
+    const native = (window as any).HoloceneNative
+    const menuTarget = () => JSON.stringify([selectedRef.current?.id, selectedRef.current?.name, focusRef.current])
+    const announceChoice = (choice: DrivingAction | undefined, entering = false) => {
+      const text = `${choice?.label ?? 'No actions available'} for ${selectedRef.current?.name ?? 'no selected agent'}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
+      if (!navigationReadback.offer((window as any).__hnDigestNonce, menuTarget(), choice, text, native ?? {})) {
+        if (!native) sayUi(text)
+        else sayUi('Menu readback unavailable. Reopen Navigation to retry. Nothing applied.')
+      }
+    }
+    if (a === 'navigation_confirm') {
+      const choice = pageActions.find(action => action.id === actionNavigator.id)
+      if (actionNavigator.open && !recordingRef.current && !arming.current &&
+          navigationReadback.take(c, (window as any).__hnDigestNonce, menuTarget(), choice)) {
+        // All page actions consume the menu, including actions that used to leave it open.
+        closeActions()
+        choice?.run()
+      }
+      return // Must precede audio unlock, and must never become a memo start/send.
+    }
     if (!unlockedRef.current && !(actionNavigator.open && a === 'toggle_record' && actionNavigator.id === 'sound')) void unlockAudio(false) // synchronous play() begins within a real keyboard gesture
     if (a === 'menu' && !recordingRef.current && !arming.current) {
       emitHost({ t: 'menu_state', reason: 'open' })
-      sayUi((actionNavigator.enter(pageActions)?.label ?? 'No actions available') + '. Previous or next chooses, confirm applies, Cancel leaves.')
+      announceChoice(actionNavigator.enter(pageActions), true)
       return
     }
     if (actionNavigator.open) {
-      if (a === 'select_next' || a === 'select_prev') sayUi(actionNavigator.move(pageActions, a === 'select_next' ? 1 : -1)?.label ?? 'No actions available')
-      else if (a === 'toggle_record') { if (!actionNavigator.apply(pageActions)) sayUi('Action changed. Select it again before confirming.') }
+      if (a === 'select_next' || a === 'select_prev') announceChoice(actionNavigator.move(pageActions, a === 'select_next' ? 1 : -1))
+      else if (a === 'toggle_record' && !native) { if (!actionNavigator.apply(pageActions)) sayUi('Action changed. Select it again before confirming.') }
       else if (a === 'cancel') { closeActions(); sayUi('Menu cancelled.') }
       return
     }
@@ -2247,14 +2269,17 @@ function App() {
   }
   useEffect(() => {
     const w = window as any
-    w.__hnControl = (c: { action?: string; via?: string }) => controlRef.current(c)
+    w.__hnControl = (c: NavigationConfirm & { via?: string }) => controlRef.current(c)
+    w.__hnNavigationState = (token: string, phase: string) => navigationReadback.state(token, phase)
     w.__hnHost = (h: unknown) => {
+      closeActions()
       cancelEntry.current()
       nativeDigest() && w.HoloceneNative?.interruptSummary?.(digestNonce.current)
       setHost(normHost(h))
     }
     const hidden = () => {
       if (document.visibilityState !== 'visible') {
+        closeActions()
         cancelEntry.current()
         nativeDigest() && w.HoloceneNative?.interruptSummary?.(digestNonce.current)
       }
@@ -2265,7 +2290,7 @@ function App() {
     }
     document.addEventListener('keydown', key)
     document.addEventListener('visibilitychange', hidden)
-    return () => { document.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', hidden); delete w.__hnControl; delete w.__hnHost }
+    return () => { navigationReadback.invalidate(); document.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', hidden); delete w.__hnControl; delete w.__hnHost; delete w.__hnNavigationState }
   }, [])
 
   // ---- roster: refreshed on start, every 2 minutes and on return to the foreground. A new order is applied only
@@ -2529,6 +2554,9 @@ function App() {
       closeActions(); void sendAnyway()
     } }, { id: 'discard-held', label: 'Discard held silent note', run: () => { setSilentHold(null); sayUi('Held note discarded; not sent.') } }] : []),
   ]
+  // Roster/target/action replacement can happen without a wheel event. An old selection never revives if it returns.
+  const navigationIdentity = JSON.stringify([selected?.id, selected?.name, focused, pageActions.map(a => [a.id, a.label])])
+  useEffect(() => { navigationReadback.invalidate() }, [navigationIdentity])
   return (
     <div className={`pad${host.driving ? ' drive' : ''}${host.noVideo || host.driving ? ' still' : ''}${host.noText ? ' no-text' : ''}`}>
       <style>{CSS}</style>

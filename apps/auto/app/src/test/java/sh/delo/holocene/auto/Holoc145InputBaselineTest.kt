@@ -44,6 +44,10 @@ class Holoc145InputBaselineTest {
         assertTrue(offer.contains("DPAD_RIGHT")); assertTrue(offer.contains("DPAD_LEFT"))
         assertFalse(offer.contains("press MEDIA_NEXT")); assertEquals(before, map.serialize())
         assertTrue(offer.contains("only if your car delivers"))
+        assertTrue(offer.contains("If the host permits app controls, tap Navigation"))
+        assertFalse(offer.contains("press DPAD_RIGHT to choose navigation"))
+        assertEquals(Keys.DPAD_LEFT, map.navigationKeys()!!.previous)
+        assertEquals(Keys.DPAD_RIGHT, map.navigationKeys()!!.next)
     }
 
     @Test fun missingShortSelectionDoesNotPromiseCallbackRoute() {
@@ -57,5 +61,18 @@ class Holoc145InputBaselineTest {
         assertNull(controls.onKeyDown(Keys.MEDIA_PREVIOUS, 1, 1700).action)
         assertNull(controls.onKeyUp(Keys.MEDIA_PREVIOUS, 1800).action)
         assertTrue(controls.locked(1800))
+    }
+
+    @Test fun spokenGuidanceNeverChangesSavedSelectionAndProtectedInputsRemainWithHost() {
+        val map = KeyMapping.DEFAULT
+        val saved = map.serialize()
+        repeat(3) { map.drivingNavigationOffer() }
+        val controls = DriveControls(map).also { it.active = true }
+        assertEquals(DriveAction.SELECT_NEXT, controls.onCommand(Keys.MEDIA_NEXT, 1000).action)
+        assertEquals(DriveAction.SELECT_PREV, controls.onCommand(Keys.MEDIA_PREVIOUS, 2000).action)
+        assertEquals(DriveAction.SELECT_PREV, controls.onScroll(-1f, 3000).action)
+        assertEquals(saved, controls.mapping.serialize())
+        for (key in Keys.PROTECTED) assertFalse(controls.onCommand(key, 4000).consumed)
+        assertFalse(controls.locked(5000))
     }
 }

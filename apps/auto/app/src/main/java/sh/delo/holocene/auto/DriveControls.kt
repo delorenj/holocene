@@ -130,18 +130,25 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         val code = escapeKeys().firstOrNull() ?: return "No mapped navigation route. Restore defaults from Diagnostics."
         return "Hold ${Keys.name(code)}${if (long[code] != null || immediateEscape(code)) " for two seconds" else ""} to open navigation."
     }
-    /** A callback has no duration: this offer uses only existing, explicitly mapped short selections. */
-    fun drivingNavigationOffer(): String? {
+    /** A reversible routing choice, made ONLY by the visible Navigation button, never by hearing a cue. */
+    data class NavigationKeys(val previous: Int, val next: Int)
+    fun navigationKeys(): NavigationKeys? {
         fun select(action: DriveAction, preferred: Int): Int? = short.entries
             .filter { it.key !in Keys.PROTECTED && it.value == action }
             .sortedBy { if (it.key == preferred) 0 else 1 }.firstOrNull()?.key
         val previous = select(DriveAction.SELECT_PREV, Keys.MEDIA_PREVIOUS) ?: return null
         val next = select(DriveAction.SELECT_NEXT, Keys.MEDIA_NEXT) ?: return null
+        return NavigationKeys(previous, next)
+    }
+    /** Durationless callbacks cannot express a hold. Do not promise one, or commandeer selection to offer one. */
+    fun drivingNavigationOffer(): String? {
+        val keys = navigationKeys() ?: return null
         return "Driving destinations are Agent Pad, Wingman and Diagnostics. " +
-            "Driving navigation: press ${Keys.name(next)} to choose navigation, then ${Keys.name(previous)} to open it. " +
-            "In navigation, ${Keys.name(next)} moves and ${Keys.name(previous)} confirms. " +
-            "For page actions, choose a pane, open navigation again, and choose Current page actions. " +
-            "Use your mapped Cancel control to leave. These keys work only if your car delivers them."
+            "If the host permits app controls, tap Navigation to choose two-button navigation. Until then your selections are unchanged. " +
+            "Only in that menu, ${Keys.name(keys.next)} moves and ${Keys.name(keys.previous)} confirms after the readback. " +
+            "Choosing a destination restores normal selection. Tap Navigation again for Current page actions. " +
+            "Your mapped Cancel leaves; Navigation reopens the menu where the host permits it. " +
+            "These keys work only if your car delivers them. Rotary and other bindings keep their selection meanings."
     }
     fun long(code: Int): DriveAction? = long[code]
     val shortEntries: Map<Int, DriveAction> get() = short

@@ -253,13 +253,69 @@ class AgentPadHost(
      * stale "the page reports its menu" never outlives its page (HOLOC-95 R4-MENU-REPORT-NO-RECOMPUTE, R4-MENU-REPORT-TAB-LEAK).
      */
     var onMenuReportChanged: (() -> Unit)? = null
+    private var navigationToken: String? = null
+    private var navigationCueId: String? = null
+    private var navigationHeard = false
+    private var navigationGeneration = 0L
+
+    /** Menu speech is a one-use capability for this exact renderer selection, never generic UI speech. */
+    fun invalidateNavigation() {
+        val token = navigationToken
+        val cue = navigationCueId
+        navigationToken = null
+        navigationCueId = null
+        navigationHeard = false
+        navigationGeneration++
+        if (cue != null) speech.arbiter.cancel(cue, "navigation_changed")
+        if (token != null) js("window.__hnNavigationState&&window.__hnNavigationState(${org.json.JSONObject.quote(token)},'invalidated')")
+    }
+
+    fun onNavigationSpeechDecision(d: SpeechDecision) {
+        if (navigationToken == null) return
+        if ((d.action == "start" && d.id != navigationCueId) ||
+            (d.id == navigationCueId && (d.action in setOf("drop", "halt") ||
+                (d.action == "end" && d.reason.isNotEmpty())))) invalidateNavigation()
+    }
+
+    private fun navigationCue(nonce: String, token: String, text: String) {
+        if (nonce != digestPageNonce || !visible || !AgentPadPolicy.isPadUrl(web?.url, devUrl) ||
+            recordingLive() || token.isBlank() || token.length > 1024 || text.isBlank() || text.length > 2048) return
+        invalidateNavigation()
+        val generation = navigationGeneration
+        val page = web
+        navigationToken = token
+        val id = "page-navigation:${++uiSpeechSeq}:$generation"
+        navigationCueId = id
+        speech.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS,
+            group = "navigation", deferrable = false, replaceCurrentGroup = true, readback = true,
+            stillValid = { visible && web === page && digestPageNonce == nonce &&
+                navigationGeneration == generation && navigationToken == token && !recordingLive() }) {
+            if (visible && web === page && digestPageNonce == nonce && navigationGeneration == generation &&
+                navigationToken == token && navigationCueId == id && !recordingLive()) {
+                navigationHeard = true
+                js("window.__hnNavigationState&&window.__hnNavigationState(${org.json.JSONObject.quote(token)},'heard')")
+            }
+        }
+    }
+
+    fun confirmNavigation() {
+        val token = navigationToken ?: return
+        if (!navigationHeard || !visible || recordingLive() || !AgentPadPolicy.isPadUrl(web?.url, devUrl)) return
+        // Spend before crossing the asynchronous bridge. This command has NO recording or send interpretation.
+        navigationHeard = false
+        navigationToken = null
+        navigationCueId = null
+        navigationGeneration++
+        js("window.__hnControl&&window.__hnControl({action:'navigation_confirm',token:${org.json.JSONObject.quote(token)},nonce:${org.json.JSONObject.quote(digestPageNonce)}})")
+    }
 
     /** The live page reported its menu state (any value): the Wingman page does since HOLOC-95 F-Q5. */
     fun pageReportedMenu() { menuReported = true }
 
     private fun dropMenuReport() {
-        if (!menuReported) return
+        invalidateNavigation()
         menuReported = false
+        // Even an optimistic MENU handoff that never reported "open" belongs to the page being discarded.
         onMenuReportChanged?.invoke()
     }
 
@@ -466,6 +522,7 @@ class AgentPadHost(
     }
 
     fun onPause() {
+        invalidateNavigation()
         val request = microphoneConsent.pending
         consentPaused = visible && !activity.isFinishing && !activity.isChangingConfigurations && request != null &&
             request.code == REQUEST_NATIVE_MIC && sameConsentPage(request) && !announcing && !recorder.active
@@ -582,7 +639,7 @@ class AgentPadHost(
     /** Tell the page which layout to use and which UX restrictions apply (also re-sent when a page finishes loading). */
     fun setHost(mode: PadMode, ux: HostUx) {
         val next = AgentPadPolicy.hostJson(mode, ux)
-        if (next != hostJson) { digestBridge.interrupt(); speech.stopSummary() }
+        if (next != hostJson) { invalidateNavigation(); digestBridge.interrupt(); speech.stopSummary() }
         hostJson = next
         driving = mode == PadMode.DRIVING
         restrictions = ux
@@ -597,6 +654,8 @@ class AgentPadHost(
 
     /** Drive the page's own selection / record controls (steering wheel, rotary). The page stays the source of truth. */
     fun control(action: DriveAction, via: String) {
+        if (action == DriveAction.TOGGLE_RECORD && navigationToken != null) { confirmNavigation(); return }
+        if (action in listOf(DriveAction.SELECT_PREV, DriveAction.SELECT_NEXT, DriveAction.CANCEL, DriveAction.MENU)) invalidateNavigation()
         js("window.__hnControl&&window.__hnControl({action:'${action.js}',via:'$via'})")
     }
 
@@ -782,6 +841,12 @@ class AgentPadHost(
         /** Local interface readback only; never assigns or synthesizes an agent reply voice. */
         @JavascriptInterface fun speakUi(text: String) { activity.runOnUiThread {
             if (visible && AgentPadPolicy.isPadUrl(web?.url, devUrl)) this@AgentPadHost.speakUi(text)
+        } }
+        @JavascriptInterface fun navigationCue(nonce: String, token: String, text: String) { activity.runOnUiThread {
+            this@AgentPadHost.navigationCue(nonce, token, text)
+        } }
+        @JavascriptInterface fun cancelNavigation(nonce: String, token: String) { activity.runOnUiThread {
+            if (nonce == digestPageNonce && token == navigationToken) invalidateNavigation()
         } }
 
         /**

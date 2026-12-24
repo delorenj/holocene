@@ -58,6 +58,51 @@ export class ActionNavigator {
   close() { this.open = false; this.id = '' }
 }
 
+export type NavigationConfirm = { action?: string; token?: string; nonce?: string }
+type NavigationBridge = {
+  navigationCue?(nonce: string, token: string, text: string): void
+  cancelNavigation?(nonce: string, token: string): void
+}
+
+/**
+ * One renderer selection and its strict native readback. A confirm is NEVER Record/Send.
+ * The token binds page instance, menu/selection generation, target identity, action id AND wording.
+ * This is an interaction fence, not Summary/native playback admission authority.
+ */
+export class NavigationReadback {
+  private generation = 0
+  private choice?: { nonce: string; token: string; target: string; action: string; label: string; heard: boolean; bridge: NavigationBridge }
+  offer(nonce: string, target: string, action: DrivingAction | undefined, text: string, bridge: NavigationBridge): boolean {
+    this.invalidate()
+    if (!nonce || !action || !bridge.navigationCue) return false
+    const token = JSON.stringify([nonce, ++this.generation, target, action.id, action.label, text])
+    this.choice = { nonce, token, target, action: action.id, label: action.label, heard: false, bridge }
+    bridge.navigationCue(nonce, token, text)
+    return true
+  }
+  state(token: string, phase: string) {
+    if (this.choice?.token !== token) return
+    if (phase === 'heard') this.choice.heard = true
+    else this.invalidate()
+  }
+  invalidate() {
+    const old = this.choice
+    this.choice = undefined
+    this.generation++
+    if (old) old.bridge.cancelNavigation?.(old.nonce, old.token)
+  }
+  take(event: NavigationConfirm, nonce: string, target: string, action: DrivingAction | undefined): boolean {
+    const c = this.choice
+    // No effect, including speech/capture/unlock, on any stale or ordinary "confirm".
+    if (event.action !== 'navigation_confirm' || !c || !c.heard || event.token !== c.token ||
+        event.nonce !== nonce || c.nonce !== nonce || c.target !== target ||
+        c.action !== action?.id || c.label !== action?.label) return false
+    this.choice = undefined // consume before the action, including a synchronous rerender/reentrant confirm
+    this.generation++
+    return true
+  }
+}
+
 /** Interface speech, not agent replies: native uses the existing single audio arbiter. */
 export function sayUi(text: string) {
   const native = (window as any).HoloceneNative
