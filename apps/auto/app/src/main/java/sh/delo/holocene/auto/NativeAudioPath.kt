@@ -4,7 +4,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Every REPLY (whole or chunked) and PROGRESS clip of one speech host goes through here, and only through here:
+ * Every admitted REPLY/PROGRESS/SUMMARY clip goes through this reusable native path.
+ * Installing the Summary lifecycle caller in SpeechHost remains HOLOC-142's integration.
  *
  *  1. entry ([reply], [replyChunk], [progress]): a durable output token is reserved on the controller's worker
  *     BEFORE the clip may enter the speech queue; with no controller there is no trust root and everything denies;
@@ -122,6 +123,18 @@ internal class NativeAudioPath(
         }
     }
 
+    /** Exact generation authority, not the page's expiry/publication metadata. V1 always denies. */
+    fun summary(id: String, bytes: ByteArray, ext: String, generation: AudioGeneration?,
+                denied: ((String) -> Unit)? = null) {
+        if (generation?.key != id) { denied?.invoke(UNAVAILABLE); return }
+        val clip = SpeechPart.Clip(bytes, ext, generation)
+        admit("summary", clip, id, denied) { lease ->
+            clip.lease = lease
+            arbiter.offer(Utterance(id, SpeechKind.SUMMARY, listOf(clip), expiresAt = admission.expiryMillis(generation),
+                stillValid = { permits(clip.bytes, clip.generation, "summary") }))
+        }
+    }
+
     /** The page (or the driver) stopped [id] (null: every reply): a reservation still in flight must not queue it. */
     fun noteStop(id: String?) {
         stopSeq++
@@ -134,6 +147,7 @@ internal class NativeAudioPath(
     fun channelOf(u: Utterance): String? = when (u.kind) {
         SpeechKind.REPLY -> "replies"
         SpeechKind.PROGRESS -> "progress"
+        SpeechKind.SUMMARY -> "summary"
         else -> null
     }
 
@@ -215,7 +229,7 @@ internal class NativeAudioPath(
     fun reconcile() {
         if (mine.isEmpty()) return
         val live = HashSet<AudioLease>()
-        arbiter.audioClips().forEach { clip -> clip.lease?.let { live.add(it) } }
+        fence.audioClips().forEach { clip -> clip.lease?.let { live.add(it) } }
         for (lease in mine.toList()) {
             if (lease.state() != LeaseState.QUEUED) mine.remove(lease)
             else if (lease !in live) { mine.remove(lease); lease.discard() }

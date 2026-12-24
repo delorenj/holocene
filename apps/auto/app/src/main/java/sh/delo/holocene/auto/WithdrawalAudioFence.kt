@@ -7,14 +7,26 @@ class WithdrawalAudioFence(private val admission: WithdrawalAdmission, private v
     private var scheduled = false
     private var pendingAll = false
 
+    /** The arbiter's legacy audio enumeration covers reply/progress. Include native Summary clips
+     * here without changing the downstream lifecycle/queue owner or treating text as leased audio. */
+    fun audioClips(): List<SpeechPart.Clip> = arbiter.audioClips() +
+        (arbiter.queued + listOfNotNull(arbiter.current)).filter { it.kind == SpeechKind.SUMMARY }
+            .flatMap { it.parts.filterIsInstance<SpeechPart.Clip>() }
+
     private fun captureInvalid() {
         if (!admission.isAvailable()) pendingAll = true
-        arbiter.audioClips().filterTo(pending) { !admission.permitsCurrent(it.generation, it.bytes) }
+        audioClips().filterTo(pending) { !admission.permitsCurrent(it.generation, it.bytes) }
     }
     private fun prune() {
         val captured = pending.toSet()
         val all = pendingAll
         pending.clear(); pendingAll = false
+        // Remove invalid queued summaries BEFORE cancelling current output, which may drain the queue.
+        val summaries = (arbiter.queued + listOfNotNull(arbiter.current)).filter { u ->
+            u.kind == SpeechKind.SUMMARY && u.parts.filterIsInstance<SpeechPart.Clip>()
+                .any { all || it in captured }
+        }
+        summaries.forEach { arbiter.cancel(it.id, "withdrawn") }
         arbiter.invalidateAudio(allAudio = all) { it in captured }
     }
     private fun schedulePrune() {

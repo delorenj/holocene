@@ -8,7 +8,7 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /** Injectable clocks for a single authenticated request and subsequent expiry checks. */
-internal interface WithdrawalClock {
+interface WithdrawalClock {
     fun wallMillis(): Long
     fun elapsedMillis(): Long
 }
@@ -18,12 +18,32 @@ internal object SystemWithdrawalClock : WithdrawalClock {
     override fun elapsedMillis() = android.os.SystemClock.elapsedRealtime()
 }
 
+/** Shared by all fetch envelopes of one source. Observations during playback also fence the
+ * next request, so starting a new envelope cannot erase a clock rollback. Poison is process-local. */
+internal class WithdrawalClockHistory(private val clock: WithdrawalClock) : WithdrawalClock {
+    private var wall = -1L
+    private var elapsed = -1L
+    private var failed = false
+    @Synchronized override fun wallMillis(): Long {
+        val next = clock.wallMillis()
+        if (next < 0 || next < wall) failed = true
+        wall = maxOf(wall, next)
+        return if (failed) -1 else next
+    }
+    @Synchronized override fun elapsedMillis(): Long {
+        val next = clock.elapsedMillis()
+        if (next < 0 || next < elapsed) failed = true
+        elapsed = maxOf(elapsed, next)
+        return if (failed) -1 else next
+    }
+}
+
 /**
  * Request-local timing evidence. Never persist this object: elapsed time is boot-local and a
  * persisted response cannot prove when a new authenticated request started. The producer and
  * device wall clocks must be sufficiently synchronized for the absolute generation deadline.
  */
-internal class WithdrawalTiming private constructor(
+class WithdrawalTiming private constructor(
     private val clock: WithdrawalClock,
     val startWall: Long,
     val startElapsed: Long,
@@ -42,16 +62,24 @@ internal class WithdrawalTiming private constructor(
         return wall to elapsed
     }
 
-    /** Bound both by wall time and by elapsed time measured from the actual fetch start. */
-    @Synchronized fun current(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long): Boolean {
+    /** The last observed clock pair, used to reject rollback between authenticated fetches. */
+    @Synchronized internal fun checkpoint(): Pair<Long, Long>? = sample()
+
+    /** Exclusive remaining budget; request start is NEVER rebuilt from a cached response. */
+    @Synchronized fun remaining(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long? = null): Long {
         if (issuedAt < 0 || currentUntil <= issuedAt || currentUntil - issuedAt > 5000 ||
-            expiresAtSeconds <= 0 || expiresAtSeconds > Long.MAX_VALUE / 1000) return false
-        val (wall, elapsed) = sample() ?: return false
-        val expiry = expiresAtSeconds * 1000
-        if (issuedAt > wall || wall >= currentUntil || wall >= expiry) return false
-        val budget = minOf(currentUntil - issuedAt, currentUntil - startWall, expiry - startWall)
-        return budget > 0 && elapsed - startElapsed < budget
+            (expiresAtSeconds != null && (expiresAtSeconds <= 0 || expiresAtSeconds > Long.MAX_VALUE / 1000))) return 0
+        val (wall, elapsed) = sample() ?: return 0
+        val expiry = expiresAtSeconds?.times(1000) ?: Long.MAX_VALUE
+        if (issuedAt > wall || wall >= currentUntil || wall >= expiry) return 0
+        // Server-relative budgets start conservatively at request start (before issue), so a
+        // slightly slow device wall cannot extend either the lease OR the generation deadline.
+        val budget = minOf(currentUntil - issuedAt, currentUntil - startWall, expiry - startWall, expiry - issuedAt)
+        return minOf(budget - (elapsed - startElapsed), currentUntil - wall, expiry - wall).coerceAtLeast(0)
     }
+
+    fun current(issuedAt: Long, currentUntil: Long, expiresAtSeconds: Long): Boolean =
+        remaining(issuedAt, currentUntil, expiresAtSeconds) > 0
 
     companion object {
         fun start(clock: WithdrawalClock): WithdrawalTiming {
@@ -62,7 +90,7 @@ internal class WithdrawalTiming private constructor(
     }
 }
 
-internal data class TimedWithdrawalSnapshot(val raw: String, val timing: WithdrawalTiming)
+data class TimedWithdrawalSnapshot(val raw: String, val timing: WithdrawalTiming)
 
 /** Exact producer receipt. Constructing one is not proof of native output quiescence. */
 internal data class NativeWithdrawalReceipt(

@@ -1,5 +1,6 @@
 """Disposable actual Summary producer snapshots for the native V2 decoder test."""
 import base64
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -17,6 +18,62 @@ class Store:
     def get(self, route, key): return self.objects[route, key]
     def list(self, route, key):
         return [dict(key=key, size=len(self.get(route, key)), last_modified='2026-12-17T00:00:00.123Z')]
+
+def serve(token):
+    """Controlled-time real producer/adapter, private source-only namespace and tmpfs journal."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        authority = Authority.initialize(root / 'authority.db')
+        now = [100000]
+        authority.clock = lambda: now[0] / 1000
+        authority.add_route('car', kind='car')
+        authority.add_enrollment('car', 'device', 'installation', credential='credential')
+        authority.set_inventory_complete('car', True)
+        coordinator = Coordinator(authority, root, Store())
+        producer = SummaryProducer(coordinator, 'car')
+        revision = 1
+        def capture(deadline):
+            return SummaryCapture('scope', revision, 'pane-session', 'pane', '123', 'start',
+                                  'agent', 'source-' + str(revision), deadline)
+        authority.summary_set_context('car', 'scope', revision, capture(200).binding())
+        adapter = Adapter(authority, root / 'registry', 'car', 'device',
+                          authorizer=lambda path, bearer, reader: Principal('installation', 'credential') if bearer == token else None)
+        for line in sys.stdin:
+            command = json.loads(line)
+            try:
+                op = command['op']
+                if op == 'http':
+                    code, body = adapter.handle(command['method'], command['auth'], base64.b64decode(command['body']),
+                                                version=command.get('version', 'earshot-withdrawal.v1'))
+                    reply = dict(code=str(code), body=base64.b64encode(body).decode())
+                elif op == 'clock':
+                    now[0] = command['millis']
+                    reply = dict(ok='yes')
+                elif op == 'publish':
+                    raw = base64.b64decode(command['audio'])
+                    cap = capture(command['deadline'])
+                    attempt = producer.prepare(cap, 'narration', 'narration', raw, channel='summary', key=command['key'])
+                    generation = producer.publish(attempt, 'narration', raw, channel='summary', key=command['key'])
+                    reply = dict(generation=generation)
+                elif op == 'context':
+                    revision += 1
+                    authority.summary_set_context('car', 'scope', revision, capture(200).binding())
+                    reply = dict(ok='yes')
+                elif op == 'withdraw':
+                    reply = dict(request_id=authority.withdraw('car', 'summary', command['key'], command['generation']))
+                elif op == 'quit':
+                    print(json.dumps(dict(ok='yes')), flush=True)
+                    return
+                else:
+                    raise ValueError('unknown operation')
+            except Exception as error:
+                reply = dict(error=type(error).__name__ + ': ' + str(error))
+            print(json.dumps(reply), flush=True)
+
+
+if len(sys.argv) == 3 and sys.argv[1] == '--serve':
+    serve(sys.argv[2])
+    sys.exit(0)
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

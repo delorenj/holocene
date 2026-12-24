@@ -1,0 +1,331 @@
+package sh.delo.holocene.auto
+
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+
+/** Real SummaryProducer -> authenticated Adapter -> HTTP transport -> journal/controller -> native output. */
+internal class NativeSummaryAuthorityTest : NativeFixture() {
+    private class Clock(var wall: Long = 100000, var elapsed: Long = 1000) : WithdrawalClock {
+        override fun wallMillis() = wall
+        override fun elapsedMillis() = elapsed
+        fun advance(ms: Long) { wall += ms; elapsed += ms }
+    }
+    private class Deadlines(private val clock: Clock) : WithdrawalDeadlineScheduler {
+        private class Job(val at: Long, val run: () -> Unit, var cancelled: Boolean = false)
+        private val jobs = ArrayList<Job>()
+        override fun after(millis: Long, action: () -> Unit): () -> Unit {
+            require(millis > 0)
+            val job = Job(clock.elapsed + millis, action); jobs.add(job)
+            return { job.cancelled = true }
+        }
+        fun fire() {
+            while (true) {
+                val job = jobs.firstOrNull { !it.cancelled && it.at <= clock.elapsed } ?: break
+                job.cancelled = true; job.run()
+            }
+        }
+    }
+    private class Producer : AutoCloseable {
+        private val root = File("../../..").canonicalFile
+        private val process = ProcessBuilder("bwrap", "--unshare-user", "--unshare-net", "--die-with-parent",
+            "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
+            "--ro-bind", root.path, "/source", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/scratch",
+            "--clearenv", "--setenv", "HOME", "/scratch", "--setenv", "TMPDIR", "/scratch",
+            "/usr/bin/python3", "-B", "/source/apps/auto/tests/native_summary_v2_fixture.py", "--serve", Fx.TOKEN)
+            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        private val input = process.outputStream.bufferedWriter()
+        private val output = process.inputStream.bufferedReader()
+        val events = CopyOnWriteArrayList<String>()
+        @Synchronized fun call(command: String): Map<*, *> {
+            input.write(command); input.newLine(); input.flush()
+            return StrictJson.parse(output.readLine() ?: error("producer exited")) as Map<*, *>
+        }
+        fun clock(ms: Long) { assertEquals("yes", call("""{"op":"clock","millis":$ms}""")["ok"]) }
+        fun publish(key: String, bytes: ByteArray, deadline: Long): String? =
+            call("""{"op":"publish","key":"$key","audio":"${Base64.getEncoder().encodeToString(bytes)}","deadline":$deadline}""")["generation"] as? String
+        fun context() { assertEquals("yes", call("""{"op":"context"}""")["ok"]) }
+        fun withdraw(key: String, generation: String) { assertNotNull(call("""{"op":"withdraw","key":"$key","generation":"$generation"}""")["request_id"]) }
+        fun http(method: String, auth: String, body: ByteArray, version: String): Pair<Int, String> {
+            val r = call("""{"op":"http","method":"$method","auth":"$auth","body":"${Base64.getEncoder().encodeToString(body)}","version":"$version"}""")
+            val code = (r["code"] as String).toInt()
+            if (method == "POST" && code == 200) events.add("receipt")
+            return code to String(Base64.getDecoder().decode(r["body"] as String), Charsets.UTF_8)
+        }
+        override fun close() { try { call("""{"op":"quit"}""") } finally { process.destroyForcibly() } }
+    }
+    private class Bridge(val producer: Producer, val clock: Clock) : AutoCloseable {
+        val server = MockWebServer()
+        var offline = false
+        var delay = 0L
+        var cached: String? = null
+        var mutate: (String) -> String = { it }
+        var latest = ""
+        @Volatile var gate: CountDownLatch? = null
+        @Volatile var waiting = false
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(r: RecordedRequest): MockResponse {
+                    if (offline) return MockResponse().setResponseCode(503)
+                    gate?.let { waiting = true; check(it.await(8, TimeUnit.SECONDS)); waiting = false }
+                    val version = if (r.path == "/v2/withdrawal") "earshot-withdrawal.v2" else "earshot-withdrawal.v1"
+                    val (code, wire) = producer.http(r.method!!, r.getHeader("Authorization") ?: "", r.body.readByteArray(), version)
+                    if (r.method == "GET") {
+                        latest = cached ?: wire
+                        clock.advance(delay)
+                        return MockResponse().setResponseCode(code).setBody(mutate(latest))
+                    }
+                    return MockResponse().setResponseCode(code).setBody(wire)
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        }
+        fun source(installation: String = "installation", version: String = "earshot-withdrawal.v2"): AutoWithdrawalSource = HttpAutoWithdrawalSource(
+            NativeWithdrawalTransport.fixture(server.url("/v1/withdrawal").toString().replace("localhost", "127.0.0.1"), "car", "device",
+                CredentialResolver { DeviceCredential.orNull("holocene-auto", Fx.TOKEN) }), installation, version, clock)
+        override fun close() = server.shutdown()
+    }
+    private inner class Rig {
+        val clock = Clock()
+        val deadlines = Deadlines(clock)
+        val producer = own(Producer())
+        val bridge = own(Bridge(producer, clock))
+        val store = AutoWithdrawalFileStore(journalFile())
+        val source = bridge.source()
+        val journal = AutoWithdrawalJournal(source, store)
+        val controller = AutoWithdrawalController(journal, "car", "device", Fx.inline, Fx.inline, deadlines)
+        val main = Main()
+        val backend = FakeBackend()
+        val host = Host(controller, backend, main, wallClock = { clock.wall })
+        val bytes = "synthetic audio".toByteArray()
+        fun publish(deadline: Long = 104, key: String = "summary/a.ogg"): AudioGeneration =
+            Fx.generation(producer.publish(key, bytes, deadline) ?: error("publish refused"), key, bytes)
+        fun play(g: AudioGeneration) { host.path.summary(g.key, bytes, "ogg", g) { host.denied.add(it) }; main.pump() }
+        fun advance(ms: Long, server: Boolean = true) {
+            clock.advance(ms)
+            if (server) producer.clock(clock.wall)
+            deadlines.fire(); main.pump()
+        }
+    }
+
+    @Test fun realProducerFreshSuccessExactAndLateDeadlineAndV1Deny() {
+        val r = Rig(); val g = r.publish()
+        r.play(g)
+        assertEquals(1, r.backend.clips.single().started.get())
+        assertTrue(r.host.path.permits(r.bytes, g, "summary"))
+        r.advance(3999); assertTrue(r.host.player.playing)
+        r.advance(1); assertFalse(r.host.player.playing)
+        assertTrue(r.backend.clips.single().releases.get() > 0)
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        assertFalse(r.host.path.permits(r.bytes, g, "summary"))
+        r.advance(1); r.play(g); r.controller.maintain(); r.main.pump(); assertEquals(1, r.backend.clips.size)
+        assertEquals(listOf("receipt"), r.producer.events.toList())
+
+        val other = Rig(); val legacy = other.publish()
+        val controller = AutoWithdrawalController(AutoWithdrawalJournal(other.bridge.source(version = "earshot-withdrawal.v1"), other.store), "car", "device", Fx.inline, Fx.inline, other.deadlines)
+        val host = Host(controller, FakeBackend(), Main())
+        host.path.summary(legacy.key, other.bytes, "ogg", legacy) { host.denied.add(it) }; host.main.pump()
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), host.denied.toList()); assertTrue(host.backend.clips.isEmpty())
+    }
+
+    @Test fun queuedAndPreparingExpiryUseRealFenceAndLatePreparedHandleCannotStart() {
+        val queued = Rig(); val g = queued.publish()
+        queued.host.arbiter.recordingStarted()
+        queued.play(g)
+        assertTrue(queued.backend.clips.isEmpty())
+        assertEquals(LeaseState.QUEUED, queued.controller.outstandingLeases().single().state())
+        queued.advance(4000)
+        assertTrue(queued.host.path.fence.audioClips().isEmpty()); assertTrue(queued.controller.outstandingTokens()!!.isEmpty())
+        queued.host.arbiter.recordingEnded(); queued.host.arbiter.tick(); queued.main.pump()
+        assertTrue(queued.backend.clips.isEmpty())
+
+        val preparing = Rig(); val p = preparing.publish()
+        preparing.backend.deferPrepared = true
+        preparing.play(p)
+        val handle = preparing.backend.clips.single()
+        assertEquals(0, handle.started.get())
+        preparing.advance(4000)
+        handle.reportPrepared(); preparing.main.pump()
+        assertEquals(0, handle.started.get()); assertTrue(handle.releases.get() > 0)
+        assertTrue(preparing.controller.outstandingTokens()!!.isEmpty())
+    }
+
+    @Test fun missingRefreshAndCachedRefreshNeverRenewLeaseDelayedArrivalDenies() {
+        val r = Rig(); val g = r.publish(200)
+        r.play(g)
+        r.bridge.cached = r.bridge.latest
+        r.advance(4000); r.controller.maintain(); r.main.pump()
+        assertTrue(r.host.player.playing)
+        r.advance(1000)
+        assertFalse(r.host.player.playing)
+        assertFalse(r.host.path.permits(r.bytes, g, "summary"))
+        assertTrue("no invented receipt without producer withdrawal", r.producer.events.isEmpty())
+
+        val missing = Rig(); val m = missing.publish(200); missing.play(m)
+        missing.advance(5000)
+        assertFalse(missing.host.player.playing); assertTrue(missing.controller.outstandingTokens()!!.isEmpty())
+
+        val delayed = Rig(); val d = delayed.publish(200)
+        delayed.bridge.delay = 5000
+        delayed.play(d)
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), delayed.host.denied.toList())
+        assertTrue(delayed.backend.clips.isEmpty()); assertNull(delayed.controller.readSnapshot())
+    }
+
+    @Test fun renewalKeepsContentButEquivocationRollbackAndInstallationMismatchDeny() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        val revision = (StrictJson.parse(r.bridge.latest) as Map<*, *>)["revision"]
+        r.advance(4000); r.controller.maintain(); r.main.pump()
+        assertEquals(revision, (StrictJson.parse(r.bridge.latest) as Map<*, *>)["revision"])
+        r.advance(1001); assertTrue(r.host.player.playing)
+        r.bridge.mutate = { it.replace("\"expires_at\":200", "\"expires_at\":201") }
+        r.controller.maintain(); r.main.pump(); assertFalse(r.host.player.playing)
+        // History still rejects immutable generation mutations even at a later revision.
+        r.bridge.mutate = { Regex("\"revision\":\\d+").replace(it.replace("\"expires_at\":200", "\"expires_at\":201"), "\"revision\":9999") }
+        assertNull(r.journal.refreshed())
+
+        val wrong = Rig(); wrong.publish(200)
+        val journal = AutoWithdrawalJournal(wrong.bridge.source("other"), wrong.store)
+        assertFalse(journal.refresh())
+        val rollback = Rig(); val old = rollback.publish(200); rollback.play(old)
+        rollback.advance(1000); rollback.controller.maintain(); rollback.main.pump()
+        rollback.clock.wall--; rollback.controller.maintain(); rollback.main.pump()
+        assertFalse(rollback.host.player.playing)
+        rollback.clock.wall += 2; assertFalse(rollback.journal.refresh())
+        val mono = Rig(); mono.publish(200); assertTrue(mono.journal.refresh())
+        mono.clock.elapsed--; assertFalse(mono.journal.refresh())
+        mono.clock.elapsed += 2; assertFalse(mono.journal.refresh())
+    }
+
+    @Test fun durableHistorySurvivesRestartButMonotonicLeaseDoesNot() {
+        val r = Rig(); val g = r.publish(200); assertTrue(r.journal.refresh())
+        val restarted = AutoWithdrawalJournal(r.source, r.store)
+        assertNull(restarted.timedCurrent())
+        assertFalse(restarted.reserve("afterRestart", g, r.bytes, "summary"))
+        assertFalse("a cached persisted lease cannot get a new monotonic start", restarted.refresh())
+        r.advance(1)
+        assertTrue(restarted.refresh()); assertTrue(restarted.reserve("freshRequest", g, r.bytes, "summary"))
+        assertTrue(restarted.released("freshRequest", g.generationId))
+        val original = r.bridge.latest
+        r.producer.context(); assertTrue(restarted.refresh())
+        r.bridge.cached = original
+        assertFalse("durable revision/generation rollback", AutoWithdrawalJournal(r.source, r.store).refresh())
+    }
+
+    @Test fun earlierContextAndWithdrawalStopAndReceiptWaitsForConfirmedReleaseBeforeSameKeyReplacement() {
+        for (context in listOf(true, false)) {
+            val r = Rig(); val g = r.publish(200); r.play(g)
+            r.backend.onReleaseConfirmed = { r.producer.events.add("released") }
+            r.backend.releaseAllowed = false
+            if (context) r.producer.context() else r.producer.withdraw(g.key, g.generationId)
+            r.controller.maintain(); r.main.pump()
+            assertFalse(r.host.player.playing)
+            assertTrue(r.controller.outstandingTokens()!!.isNotEmpty())
+            assertTrue("release refused: no quiescence receipt", r.producer.events.isEmpty())
+            assertNull("same-key blocked before receipt", r.producer.publish(g.key, r.bytes, 200))
+            r.backend.releaseAllowed = true
+            r.host.player.retryReleases(); r.main.pump(); r.controller.maintain(); r.main.pump()
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+            assertEquals(listOf("released", "receipt"), r.producer.events.toList())
+            val replacement = r.publish(200)
+            assertNotEquals(g.generationId, replacement.generationId)
+            r.play(replacement)
+            assertEquals(1, r.backend.clips.last().started.get())
+            assertFalse(r.host.path.permits(r.bytes, g, "summary"))
+        }
+    }
+
+    @Test fun prepareStillInFlightAtExpiryRetainsTokenUntilLateHandleIsConfirmedReleased() {
+        val r = Rig(); val g = r.publish()
+        val jobs = ArrayDeque<Runnable>()
+        val host = Host(r.controller, r.backend, r.main, Executor { jobs.add(it) }, wallClock = { r.clock.wall })
+        r.backend.onReleaseConfirmed = { r.producer.events.add("released") }
+        host.path.summary(g.key, r.bytes, "ogg", g); r.main.pump()
+        assertTrue(r.backend.clips.isEmpty())
+        assertEquals(LeaseState.HANDED, r.controller.outstandingLeases().single().state())
+        r.advance(4000); r.controller.maintain(); r.main.pump()
+        assertTrue(r.producer.events.isEmpty()); assertTrue(r.controller.outstandingTokens()!!.isNotEmpty())
+        jobs.removeFirst().run() // delayed prepare finally returns its cancelled handle
+        assertEquals(0, r.backend.clips.single().started.get())
+        assertTrue(r.producer.events.isEmpty()) // a release JOB is still not release confirmation
+        jobs.removeFirst().run(); r.main.pump()
+        assertEquals(listOf("released", "receipt"), r.producer.events.toList())
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+    }
+
+    @Test fun unavailabilityAndStrictMalformedOrMismatchedWireCloseLiveOutput() {
+        val mutations: List<(String) -> String> = listOf(
+            { it.replace("\"installation_id\":\"installation\",", "") },
+            { it.replace("\"version\":\"earshot-withdrawal.v2\"", "\"version\":\"earshot-withdrawal.v1\"") },
+            { it.replace("\"route_id\":\"car\"", "\"route_id\":\"other\"") },
+            { it.replace("\"enrollment_id\":\"device\"", "\"enrollment_id\":\"other\"") },
+            { it.replace("\"expires_at\":200", "\"expires_at\":\"200\"") },
+            { it.replace("\"expires_at\":200", "\"expires_at\":200,\"expires_at\":200") },
+        )
+        for (mutation in mutations) {
+            val r = Rig(); val g = r.publish(200); r.play(g)
+            assertTrue(r.host.player.playing)
+            r.bridge.mutate = mutation
+            r.controller.maintain(); r.main.pump()
+            assertNull(r.controller.readSnapshot()); assertFalse(r.host.player.playing)
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty()); assertTrue(r.producer.events.isEmpty())
+        }
+        val r = Rig(); val g = r.publish(200); r.play(g); r.bridge.offline = true
+        r.controller.maintain(); r.main.pump()
+        assertFalse(r.host.player.playing); assertNull(r.controller.readSnapshot())
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+    }
+
+    @Test fun playbackClockObservationCannotBeErasedByANewFetchEnvelope() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        r.advance(3000)
+        assertTrue(r.host.path.permits(r.bytes, g, "summary")) // shared clock high-water mark
+        r.clock.wall -= 1000
+        r.controller.maintain(); r.main.pump()
+        assertFalse(r.host.player.playing); assertFalse(r.journal.refresh())
+    }
+
+    @Test fun identicalLeaseRetainsOriginalEnvelopeEvenIfWallClockStalls() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        val timing = r.journal.timedCurrent()!!.timing
+        r.clock.elapsed += 4000 // no rollback, but wall time does not advance
+        r.controller.maintain(); r.main.pump()
+        assertSame("same authority stamp must never re-anchor", timing, r.journal.timedCurrent()!!.timing)
+        r.clock.elapsed += 1000; r.deadlines.fire(); r.main.pump()
+        assertFalse(r.host.player.playing); assertFalse(r.journal.refresh())
+    }
+
+    @Test fun inflightRefreshCannotDelayDeadlineReleaseOrMintQuiescenceEarly() {
+        val r = Rig(); val g = r.publish()
+        val lane = pool("summary-refresh")
+        val c = AutoWithdrawalController(r.journal, "car", "device", lane, Fx.inline, r.deadlines)
+        val host = Host(c, r.backend, r.main, wallClock = { r.clock.wall })
+        r.backend.onReleaseConfirmed = { r.producer.events.add("released") }
+        host.path.summary(g.key, r.bytes, "ogg", g)
+        awaitTrue("fresh native Summary starts") { r.main.pump(); r.backend.clips.singleOrNull()?.started?.get() == 1 }
+        drain(lane)
+        val gate = CountDownLatch(1); r.bridge.gate = gate
+        c.maintain()
+        awaitTrue("refresh in flight") { r.bridge.waiting }
+        try {
+            r.advance(4000)
+            assertFalse(host.player.playing)
+            assertEquals(listOf("released"), r.producer.events.toList())
+            assertTrue("release journal flush still queued behind network", c.outstandingTokens()!!.isNotEmpty())
+        } finally { r.bridge.gate = null; gate.countDown() }
+        drain(lane); r.main.pump()
+        c.maintain(); drain(lane); r.main.pump(); drain(lane)
+        assertTrue(c.outstandingTokens()!!.isEmpty())
+        assertEquals(listOf("released", "receipt"), r.producer.events.toList())
+        c.close()
+    }
+}

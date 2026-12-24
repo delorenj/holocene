@@ -88,7 +88,7 @@ class NativeWithdrawalTransportTest {
         // Producer acceptance is synthetic; this test does not establish native quiescence.
     }
 
-    @Test fun actualSummaryProducerV2IsStrictlyDecodedButStillDenied() {
+    @Test fun actualSummaryProducerV2RequiresTimingNotJustDecoding() {
         val root = java.io.File("../../..").canonicalFile
         val p = ProcessBuilder("bwrap", "--unshare-user", "--unshare-net", "--die-with-parent",
             "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64",
