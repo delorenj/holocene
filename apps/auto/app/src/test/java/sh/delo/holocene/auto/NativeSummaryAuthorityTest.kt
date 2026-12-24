@@ -430,4 +430,44 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         assertEquals(tokens, r.controller.outstandingTokens())
         assertTrue(r.producer.events.isEmpty())
     }
+
+    @Test fun pendingSummaryTrustDenialIsOnceCancellationSilentAndRetryIndependent() {
+        for (mode in listOf("trust-failure", "explicit-stop", "explicit-reset", "successful-renewal")) {
+            val r = Rig(); val g = r.publish(200)
+            val denied = ArrayList<String>()
+            r.host.path.summary(g.key, r.bytes, "ogg", g) { denied.add(it) }
+            val old = r.controller.outstandingLeases().single()
+            assertEquals(LeaseState.RESERVED, old.state())
+            if (mode == "successful-renewal") {
+                r.clock.advance(1); r.producer.clock(r.clock.wall); r.controller.maintain()
+                r.main.pump()
+                assertTrue(denied.isEmpty()); assertEquals(1, r.backend.clips.single().started.get())
+                assertEquals(setOf(old.token), r.controller.outstandingTokens()!!.keys)
+                r.backend.clips.single().complete(); r.main.pump()
+                assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+                continue
+            }
+            failedThenRenewed(r)
+            if (mode == "explicit-stop") r.host.path.noteStop(g.key)
+            if (mode == "explicit-reset") r.host.reset()
+            r.main.pump()
+            val expected = if (mode == "trust-failure") listOf(NativeAudioPath.UNAVAILABLE) else emptyList()
+            assertEquals("$mode: exactly the appropriate terminal callback", expected, denied)
+            assertTrue(r.backend.clips.isEmpty()); assertTrue(r.host.phases.isEmpty())
+            assertNull(r.host.arbiter.current); assertTrue(r.host.arbiter.queued.isEmpty())
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty()); assertTrue(r.producer.events.isEmpty())
+            assertEquals(LeaseState.CLOSED, old.state()); assertFalse(old.discard())
+            r.main.pump(); r.controller.maintain(); r.main.pump()
+            assertEquals(expected, denied)
+
+            val retried = ArrayList<String>()
+            r.host.path.summary(g.key, r.bytes, "ogg", g) { retried.add(it) }
+            r.main.pump()
+            assertTrue(retried.isEmpty()); assertEquals(expected, denied)
+            assertEquals(1, r.backend.clips.single().started.get())
+            assertNotEquals(old.token, r.controller.outstandingTokens()!!.keys.single())
+            r.backend.clips.single().complete(); r.main.pump()
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        }
+    }
 }

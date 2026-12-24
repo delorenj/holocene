@@ -92,8 +92,8 @@ internal class NativeAudioPath(
             deliver(lease) { granted ->
                 when {
                     granted == null -> denied?.invoke(UNAVAILABLE)
-                    epoch != resetEpoch || trustEpoch != trustFailures.get() ||
-                        (stopId != null && stoppedSince(mark, stopId)) -> granted.discard()
+                    epoch != resetEpoch || (stopId != null && stoppedSince(mark, stopId)) -> granted.discard()
+                    trustEpoch != trustFailures.get() -> { granted.discard(); denied?.invoke(UNAVAILABLE) }
                     else -> {
                         adopt()
                         if (trustEpoch != trustFailures.get() || !claim(granted) || !permits(clip.bytes, generation, channel)) { granted.discard(); denied?.invoke(UNAVAILABLE) }

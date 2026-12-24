@@ -18,11 +18,24 @@ Prior candidate `fa16ad48e071a644675c37483ee0c742b73faebb` was independently
 rejected for losing null trust when a successful renewal arrived before the
 output-owner callback dispatched. Implementation/test fix commit:
 `442a519300afe31d4260886d6bb19c57bc95047d`. The handoff update that records this SHA is documentation-only.
-The joined regression first failed against the rejected code; the repaired full
-suite passes 391 native tests, including 15 actual-producer Summary tests, plus
-83 private watcher tests and both required typechecks. Parent re-review and
-main landing remain pending. Receipt/release ownership and all source-only
-boundaries are unchanged.
+That repair's joined regression first failed against the rejected code; its
+historical full suite passed 391 native tests, including 15 actual-producer
+Summary tests, plus 83 private watcher tests and both required typechecks.
+Subsequent independent review of `84eb785b70e14b7207ceeca059215cc446f76859`
+confirmed the original playing-output P1 fixed but rejected a separate missing
+denial callback for pending grants invalidated by trust failure.
+
+The current narrow follow-up separates trust failure from explicit stop/reset:
+an invalidated live pending grant is discarded and reports `UNAVAILABLE` exactly
+once; intentional stop/reset remains silent, and later chunks still suppress
+per-chunk denial as before. Whole V1 replies, first/later V1 chunks and actual
+producer Summary requests have callback-count, zero-output, token-cleanup,
+successful-renewal and independent-retry regressions. Parent final targeted
+verification and main landing remain pending. Receipt/release ownership and all
+source-only boundaries are unchanged.
+Current checks pass: 35 focused V1/Summary tests; 395 full native tests in 46
+suites (including 16 joined Summary tests); 83 private watcher tests; both API
+and web typechecks.
 
 ## Wire and trust contract
 
@@ -123,6 +136,11 @@ every null controller transition before coalescing output-owner callbacks.
 On dispatch, `NativeAudioPath.adopt` invalidates the old queue/player attempts
 **before** adopting any newer valid snapshot. Pending admission/relicense grants
 captured before that failure are discarded rather than offered after renewal.
+For a live pending admission, that trust-failure discard invokes its existing
+`UNAVAILABLE` denial callback once: no arbiter/player phase will follow for an
+attempt that never queued. Explicit stop/reset takes precedence and stays
+intentionally silent; `replyChunk` still forwards denial only for its first
+chunk. A later retry is a separate request and never duplicates the old callback.
 A valid renewal can authorize an explicit new attempt, but cannot erase the
 failure, resume its old handle, or implicitly replay its old queued clip.
 Coalesced successful renewals without an intervening failure leave a still-valid
@@ -188,6 +206,10 @@ over JVM loopback to `NativeWithdrawalTransport`. Its controlled clocks exercise
   receipts/same-key reuse until actual release;
 - queued, preparing and undelivered admission attempts across that transition;
   unchanged successful-renewal control and explicit-new-attempt-only recovery.
+- V1 whole/first-chunk pending denial exactly once, later-chunk suppression,
+  stop/reset silence before/after trust failure, and successful pending refresh;
+  actual-producer Summary pending denial/cancellation and independent retries,
+  with zero old output, closed tokens and no fabricated withdrawal receipt.
 
 These are actual producer/consumer integration tests with a fake backend, not a
 second admission/player implementation, a generated-audio test or device proof.
