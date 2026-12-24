@@ -1,5 +1,11 @@
 # HOLOC-142 checkpoint disposition
 
+## 2026-12-24 resumed integration — still incomplete
+
+Merged landed `origin/main` `4bd5fae1fcf57c24cec693530317ca048a361937` into the retained branch. The single `NativeAudioPath.kt` conflict was resolved by retaining cancellation-before-denial and the V2 trust-failure fence. HOLOC-144 now supplies authenticated V2 Summary expiry/currentness and the native `NativeAudioPath.summary` primitive; the historical missing-authority description below is superseded. This merge does **not** install a Summary lifecycle caller. `SpeechHost.summary` still queues an unlicensed clip, the digest bridge has no authority generation, and `NativeAudioPath.summary` is not the actual delivery caller. All six Summary criteria below remain unmet or unproved. The legacy digest must not be confused with the governed producer.
+
+On the integrated merge, API and web typechecks, full offline native suite, focused actual-producer `NativeSummaryAuthorityTest` (16 tests), and `check_governed_host.py` pass. Grant-only and full `check_review_boundaries.py` both still fail at `grant not queued behind reply` on freshly compiled classes; no coverage was removed. See `HOLOC-142-NATIVE-HANDOFF.md` for continuation and the implementation report in the root runtime directory for exact commands. No source acceptance, device proof, provider installation, journal provisioning, release or speech restoration is implied. The 10,000-entry/32 MiB V2 journal exhaustion and recovery prerequisite remains before continuous provisioning.
+
 Holocene PM (`holocene-pm`), 2026-12-23. **Incomplete; not accepted for main, deployment, release or speech restoration.**
 
 ## Preserved source and ownership

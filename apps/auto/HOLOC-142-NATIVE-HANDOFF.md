@@ -1,5 +1,11 @@
 # HOLOC-142 governed native attempt prerequisite (not Summary completion)
 
+## 2026-12-24 integration status (supersedes historical authority gap below)
+
+Landed HOLOC-144 source from main `4bd5fae1fcf57c24cec693530317ca048a361937` is merged. Its explicit V2 authenticated native authority, deadline and `NativeAudioPath.summary` entry now exist. Its handoff `services/inbox-watcher/HOLOC-144-PARTIAL.md` governs their semantics and preserves the 10,000-entry/32 MiB journal limit as a prerequisite to continuous provisioning. No production provider has been installed. The branch remains **incomplete**: no actual governed Summary attempt caller, no per-attempt Summary generation isolation, no composed page replacement/privacy proof, and no passing full boundary runner. REPLY success does not establish any Summary AC.
+
+The current `SpeechHost.play` dispatches `audio.channelOf`/`start`; however, existing `SpeechHost.summary` constructs an unlicensed clip without generation, and `PadDigestBridge`'s legacy fetch has no native authority binding. Do not treat that legacy caller as a delivered governed Summary or infer authority from its expiry. Design and test a dedicated Summary attempt caller using the trusted native V2 provider and unique native queue handles, plus actual host and delayed bridge evaluation tests. Preserve replacement and same-key isolation and independently test preemption outcomes. Never install or provision runtime services in this source slice. Fix the red grant fixture/policy mismatch without deleting coverage. The exact merge candidate and verification results are in `runtime/holoc-142-resume-implementation.md` in the root checkout.
+
 ## Fresh producer contract — supersedes older missing-producer statements
 
 Fetched and merged `origin/main` at `dbf0d740b28ddc402a6d3f234d7c79f1c90de3b0`, including accepted HOLOC-141 producer `63fe99b` and repair `764b604`; see `services/inbox-watcher/HOLOC-141-EVIDENCE.md` and `HOLOC-141-CHECKPOINT.md`. The Summary producer and dedicated `summary` channel now exist in source. They are not yet composed with the Wingman API or deployed. The native missing-contract issue below is narrower than missing producer and is not fixed by fixture provisioning.
