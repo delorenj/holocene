@@ -816,7 +816,9 @@ class Authority:
                 raise ValueError('unknown obligation')
             c.execute('COMMIT')
 
-    def snapshot(self, route, enrollment, device, *, installation=None):
+    def snapshot(self, route, enrollment, device, *, installation=None, version=VERSION):
+        if version not in (VERSION, 'earshot-withdrawal.v2'):
+            raise ValueError('unsupported snapshot version')
         _identity(route); _identity(enrollment); _identity(device)
         if installation is not None:
             _identity(installation)
@@ -841,10 +843,24 @@ class Authority:
                 raise UnresolvedPublication('wire revision exhausted; migration required')
             active = [dict(zip(("channel", "key", "generation", "sha256", "size", "published_at"), r)) for r in
                       c.execute("SELECT channel,key,generation,sha,size,published_at FROM generations WHERE route=? AND active=1 ORDER BY generation", (route,))]
+            if version == 'earshot-withdrawal.v2':
+                self._summary_schema(c)
+                for row in active:
+                    if row['channel'] != 'summary':
+                        continue
+                    matches = c.execute('''SELECT a.deadline FROM summary_attempts a
+                        JOIN summary_contexts x ON x.route=a.route AND x.scope=a.scope
+                        WHERE a.route=? AND a.generation=? AND a.state='active'
+                          AND a.channel=? AND a.key=? AND a.sha=? AND a.size=?
+                          AND a.revision=x.revision AND a.binding=x.binding''',
+                        (route, row['generation'], row['channel'], row['key'], row['sha256'], row['size'])).fetchall()
+                    if len(matches) != 1 or type(matches[0][0]) is not int or not 0 < matches[0][0] <= _MAX_WIRE_REVISION:
+                        raise ValueError('summary deadline binding unavailable')
+                    row['expires_at'] = matches[0][0]
             withdrawals = [dict(zip(("request_id", "channel", "key", "generation"), r)) for r in
                            c.execute("SELECT w.request,g.channel,g.key,g.generation FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? ORDER BY w.request", (route,))]
             c.execute("COMMIT")
-        raw = json.dumps(dict(version=VERSION, route_id=route, enrollment_id=enrollment, revision=revision,
+        raw = json.dumps(dict(version=version, route_id=route, enrollment_id=enrollment, revision=revision,
                               active=active, withdrawals=withdrawals), separators=(",", ":"), ensure_ascii=True).encode()
         if len(raw) > 1024 * 1024 or len(active) > 10000 or len(withdrawals) > 10000:
             raise ValueError("snapshot exceeds consumer limits")
