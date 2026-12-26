@@ -60,7 +60,9 @@ async function fixture(overrides: Partial<WingmanDeps> = {}, runOverride?: Run) 
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     fetches.push({ url, body: init?.body });
     if (url.endsWith("/chat/completions")) return new Response(JSON.stringify({ model: "gpt-6.1-terra", choices: [{ message: { content: "Grolf here: login bug fixed and pushed." } }] }), { headers: { "x-automaticai-route": "automaticai/personal/terra-6.1" } });
-    if (url.endsWith("/synthesize-url")) return new Response(JSON.stringify({ audio_url: "https://vox/audio.ogg" }));
+    if (url.endsWith("/synthesize-url")) return new Response(JSON.stringify({
+      audio_url: "https://vox/audio.ogg", engine: "voxcpm", voice_source: "registered", bytes: 4, format: "ogg_opus",
+    }));
     if (url === "https://vox/audio.ogg") return new Response(new Uint8Array([79, 103, 103, 83]));
     if (url.endsWith("/v1/audio/transcriptions")) return new Response(JSON.stringify({ text: " Ship it\nnow. " }));
     return new Response("nope", { status: 404 });
@@ -86,8 +88,12 @@ test("pure helpers", () => {
   assert.equal(humanPrompt("fix it"), true);
   assert.equal(registryName("a-pm:\n  display_name: A PM\nb-pm:\n  display_name: B\n", "b-pm"), "B");
   assert.equal(registryName("a-pm:\n  role: pm\n", "a-pm"), undefined);
-  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n  voice: flat\n"), "kurz");
+  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n  voice: flat\n"), "flat");
   assert.equal(profileVoice("tts:\n  provider: x\n  voice: flat\n"), "flat");
+  assert.equal(profileVoice("tts:\n  vox:\n    voice: kurz\n"), "kurz");
+  assert.equal(profileVoice("tts:\n  voice: [invalid]\n  vox:\n    voice: kurz\n"), "kurz");
+  assert.equal(profileVoice("other:\n  vox:\n    voice: not-a-tts-voice\n"), undefined);
+  assert.equal(profileVoice("tts: [malformed"), undefined);
   const joined = joinCrankPanes(panes.panes, cranks);
   assert.deepEqual(joined.map(p => p.pid), [100, 200], "pane order wins, only enabled live cranks");
 });
@@ -140,13 +146,167 @@ test("summary: router fast model, Grolf's voice, OGG back", async () => {
   assert.equal(body.ok, true);
   assert.equal(body.text, "Grolf here: login bug fixed and pushed.");
   assert.equal(body.audio_b64, Buffer.from("OggS").toString("base64"));
+  assert.equal(body.audio_status, "rendered_admission_unavailable");
+  assert.equal(body.spoken_text, body.text);
+  assert.equal(body.engine, "voxcpm");
+  assert.equal(body.voice_source, "registered");
+  assert.equal(body.generation, undefined, "a render must never pretend to be an authoritative publication");
   const llm = JSON.parse(String(fetches.find(f => f.url.endsWith("/chat/completions"))!.body));
   assert.equal(llm.model, "automaticai/auto/fast");
   assert.match(llm.messages[1].content, /please fix the login bug/u);
   assert.doesNotMatch(llm.messages[1].content, /old work/u);
-  assert.equal(JSON.parse(String(fetches.find(f => f.url.endsWith("/synthesize-url"))!.body)).voice, "kurzgesagt");
+  assert.equal(JSON.parse(String(fetches.find(f => f.url.endsWith("/synthesize-url"))!.body)).voice, "other", "flat rendered assignment wins");
   const gone = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:9:9" } });
   assert.equal(gone.statusCode, 404);
+});
+
+test("summary sends the whole displayed text to Vox, not a silent 450-character prefix", async () => {
+  const text = "The project made progress, and this sentence must be read in full. ".repeat(14);
+  let synthesis: any;
+  const { app } = await fixture({
+    fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/chat/completions")) return Response.json({ model: "gpt", choices: [{ message: { content: text } }] });
+      if (url.endsWith("/synthesize-url")) {
+        synthesis = JSON.parse(String(init?.body));
+        return Response.json({ audio_url: "https://vox/audio.ogg", engine: "vibevoice", voice_source: "registered", bytes: 4, format: "ogg_opus" });
+      }
+      return new Response("OggS");
+    }) as typeof fetch,
+  });
+  const body = (await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } })).json();
+  assert.ok(body.text.length > 450);
+  assert.equal(synthesis.text, body.text);
+  assert.equal(body.spoken_text, body.text);
+  assert.deepEqual(synthesis.engines, ["voxcpm", "vibevoice"]);
+  assert.ok(body.audio_b64);
+});
+
+for (const failure of ["missing", "elevenlabs", "stock", "truncated", "not_ogg", "download"] as const) {
+  test(`summary retains valid text when Vox delivery fails: ${failure}`, async () => {
+    const { app } = await fixture({
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith("/chat/completions")) return Response.json({ model: "gpt", choices: [{ message: { content: "The summary is here." } }] });
+        if (url.endsWith("/synthesize-url")) {
+          if (failure === "missing") return new Response("offline", { status: 503 });
+          return Response.json({
+            audio_url: "https://vox/audio.ogg", engine: failure === "elevenlabs" ? "elevenlabs" : "voxcpm",
+            voice_source: failure === "stock" ? "stock" : "registered", bytes: failure === "truncated" ? 40 : 4, format: "ogg_opus",
+          });
+        }
+        return new Response(failure === "not_ogg" ? "xxxx" : "OggS", { status: failure === "download" ? 404 : 200 });
+      }) as typeof fetch,
+    });
+    const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().ok, true);
+    assert.equal(res.json().text, "The summary is here.");
+    assert.equal(res.json().audio_b64, null);
+    assert.notEqual(res.json().audio_status, "rendered_admission_unavailable");
+  });
+}
+
+test("a missing configured Grolf profile does not invent a replacement voice", async () => {
+  const { app, deps, fetches } = await fixture();
+  await writeFile(path.join(deps.home, ".hermes/profiles/33god-pm/config.yaml"), "tts: {}\n");
+  const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(res.json().ok, true);
+  assert.equal(res.json().audio_status, "voice_unavailable");
+  assert.equal(res.json().audio_b64, null);
+  assert.equal(fetches.filter(f => f.url.endsWith("/synthesize-url")).length, 0);
+});
+
+for (const stage of ["auth", "render", "metadata", "download", "body"] as const) {
+  test(`bounded audio ${stage} returns valid text before the native total deadline and fences its late result`, async () => {
+    // Scale the real 90s boundary to 90ms; simulate pane resolution 30 + chat 45 on the injected elapsed clock.
+    let elapsed = 0, entered = false, downloads = 0, renders = 0;
+    let release!: (value: any) => void;
+    const blocked = new Promise<any>(resolve => { release = resolve; });
+    const { app, deps } = await fixture({
+      summaryTiming: { now: () => elapsed, audioMs: 30, responseMs: 85 },
+    });
+    const originalRun = deps.run;
+    deps.run = async (...args) => {
+      const result = await originalRun(...args);
+      if (args[1][0] === "info") elapsed = 30;
+      return result;
+    };
+    deps.env.WINGMAN_LLM_KEY = "fixture-llm";
+    delete deps.env.VOX_API_KEY;
+    deps.env.VOX_API_KEY_REF = "op://DeLoSecrets/test-only/credential";
+    deps.secrets = async () => {
+      if (stage === "auth") { entered = true; return blocked; }
+      return "fixture-vox";
+    };
+    const meta = { audio_url: "https://vox/audio.ogg", engine: "voxcpm", voice_source: "registered", bytes: 4, format: "ogg_opus" };
+    let signal: AbortSignal | undefined;
+    deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/chat/completions")) {
+        elapsed = 75;
+        return Response.json({ model: "gpt", choices: [{ message: { content: "Keep this valid generated text." } }] });
+      }
+      signal = init?.signal ?? undefined;
+      if (url.endsWith("/synthesize-url")) {
+        renders++;
+        if (stage === "render") { entered = true; return blocked; } // deliberately ignores AbortSignal
+        if (stage === "metadata") return { ok: true, json: () => { entered = true; return blocked; } } as unknown as Response;
+        return Response.json(meta);
+      }
+      downloads++;
+      if (stage === "download") { entered = true; return blocked; }
+      if (stage === "body") return { ok: true, arrayBuffer: () => { entered = true; return blocked; } } as unknown as Response;
+      return new Response("OggS");
+    }) as typeof fetch;
+    let deadline: ReturnType<typeof setTimeout>;
+    const nativeDeadline = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new Error("native total deadline expired before text arrived")), 90);
+    });
+    const pending = app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+    try {
+      const response = await Promise.race([pending, nativeDeadline]);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json().ok, true);
+      assert.equal(response.json().text, "Keep this valid generated text.");
+      assert.equal(response.json().audio_b64, null);
+      assert.equal(response.json().audio_status, "audio_timeout");
+      assert.ok(entered, `must actually block in ${stage}`);
+      if (signal) assert.equal(signal.aborted, true);
+      const frozen = response.body;
+      release(stage === "auth" ? "late-credential" : stage === "metadata" ? meta
+        : stage === "body" ? Uint8Array.from([79, 103, 103, 83]).buffer
+        : stage === "render" ? Response.json(meta) : new Response("OggS"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(response.body, frozen, "late completion must not mutate the returned text/audio decision");
+      if (["auth", "render", "metadata"].includes(stage)) assert.equal(downloads, 0, "late prior stage must not start a download");
+      if (stage === "auth") assert.equal(renders, 0, "late credential must not start synthesis");
+    } finally {
+      clearTimeout(deadline!);
+      // Also release a failed baseline's deliberately non-cooperating transport so the test leaves no work hanging.
+      release(stage === "auth" ? "late-credential" : stage === "metadata" ? meta
+        : stage === "body" ? Uint8Array.from([79, 103, 103, 83]).buffer
+        : stage === "render" ? Response.json(meta) : new Response("OggS"));
+      await pending;
+      await app.close();
+    }
+  });
+}
+
+test("text ready after the response target skips audio instead of adding another full stage budget", async () => {
+  let elapsed = 0, synthesis = 0;
+  const { app, deps } = await fixture({ summaryTiming: { now: () => elapsed, audioMs: 30, responseMs: 85 } });
+  const originalFetch = deps.fetchImpl;
+  deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+    const result = await originalFetch(url, init);
+    if (url.endsWith("/chat/completions")) elapsed = 100;
+    if (url.endsWith("/synthesize-url")) synthesis++;
+    return result;
+  }) as typeof fetch;
+  const response = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+  assert.equal(response.json().ok, true);
+  assert.equal(response.json().text, "Grolf here: login bug fixed and pushed.");
+  assert.equal(response.json().audio_status, "audio_timeout");
+  assert.equal(response.json().audio_b64, null);
+  assert.equal(synthesis, 0);
+  await app.close();
 });
 
 test("summary refuses an Anthropic-served answer", async () => {
