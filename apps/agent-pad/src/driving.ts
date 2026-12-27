@@ -59,6 +59,11 @@ export class ActionNavigator {
 }
 
 export type NavigationConfirm = { action?: string; token?: string; nonce?: string }
+/** Root remains the legacy protocol. A versioned request never silently downgrades. */
+export function navigationProtocol(search: string): 'legacy' | 'strict-v1' | 'unsupported' {
+  const values = new URLSearchParams(search).getAll('nav')
+  return !values.length ? 'legacy' : values.length === 1 && values[0] === '1' ? 'strict-v1' : 'unsupported'
+}
 type NavigationBridge = {
   navigationCue?(nonce: string, token: string, text: string): void
   cancelNavigation?(nonce: string, token: string): void

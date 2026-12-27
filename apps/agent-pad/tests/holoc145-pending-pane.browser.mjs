@@ -39,7 +39,7 @@ try {
     }
   })
   async function start() {
-    await page.goto('http://fixture.invalid/?surface=wingman')
+    await page.goto('http://fixture.invalid/?nav=1&surface=wingman')
     await page.waitForFunction(() => typeof window.__hnControl === 'function' && typeof window.__poll === 'function' && window.__calls.some(c => c.path === '/api/wingman/panes'))
     await page.evaluate(() => { window.__hnControl({ action: 'select_next' }); window.__hnControl({ action: 'menu' }) })
     await page.waitForFunction(() => window.__cues.length > 0)

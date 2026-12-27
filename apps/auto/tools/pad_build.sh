@@ -28,5 +28,8 @@ if ! in_sync; then
   echo "pad deps: node_modules does not match package-lock.json; running npm ci"
   npm ci --no-audit --no-fund
 fi
-npx vite build
-echo "deployed: https://agent-pad.delo.sh/ now serves apps/agent-pad/dist"
+# Keep content-addressed assets from prior shells: a WebView can still hold an old
+# revalidated document, and rollback must not strand a previously loaded shell.
+# PAD_BUILD_OUT_DIR permits an isolated proof; the default is the served directory.
+npx vite build --outDir "${PAD_BUILD_OUT_DIR:-dist}" --no-emptyOutDir
+echo "built Agent Pad at ${PAD_BUILD_OUT_DIR:-dist}"

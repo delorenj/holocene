@@ -25,12 +25,12 @@ try {
       },
     }
   })
-  await page.goto('http://fixture.invalid/?surface=wingman')
+  await page.goto('http://fixture.invalid/?nav=1&surface=wingman')
   await page.waitForFunction(() => typeof window.__hnControl === 'function' && window.__calls.some(c => c.path.endsWith('/panes')))
   await page.evaluate(() => { window.__hnControl({ action: 'menu' }); window.__hnControl({ action: 'toggle_record' }) })
   const result = await page.evaluate(() => ({ calls: window.__calls, spoken: window.__spoken, captures: window.__captures }))
   assert.equal(result.calls.filter(c => c.path === '/api/wingman/summary').length, 0)
   assert.deepEqual(result.captures, [])
-  assert.ok(result.spoken.some(s => s.includes('Update the app') && !s.includes('Reopen Navigation')))
-  console.log('PASS old-host fail-closed negative control; menu compatibility remains blocked and rollout must not replace old page')
+  assert.ok(result.spoken.some(s => s.includes('Menu readback unavailable') && s.includes('Nothing applied')))
+  console.log('PASS old-host strict-v1 mismatch fails closed; this is not legacy compatibility proof')
 } finally { await browser.close() }

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { focusTransport } from './focus-transport'
-import { ActionNavigator, NavigationReadback, normHost, readHost, sayUi, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
+import { ActionNavigator, NavigationReadback, navigationProtocol, normHost, readHost, sayUi, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
 import { getOperatorObserver } from './operator'
 import { WingmanSummary } from './wingman-summary'
 import {
@@ -49,6 +49,7 @@ export function CrankGrid() {
   const timers = useRef<number[]>([])
   const navigator = useRef(new ActionNavigator())
   const navigationReadback = useRef(new NavigationReadback()).current
+  const protocol = useRef(navigationProtocol(location.search)).current
   const [summaryPlayer] = useState(() => new WingmanSummary({
     host: w,
     // Delay observer startup until mounted; it owns the shared policy, not this surface.
@@ -264,9 +265,9 @@ export function CrankGrid() {
       return
     }
     const text = `${action?.label ?? 'No crank panes'}, ${p?.tabName ?? ''}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
-    if (!navigationReadback.offer(w.__hnDigestNonce, menuTarget(p), action, text, native() ?? {})) {
-      if (!native()) sayUi(text)
-      else sayUi('Menu readback unavailable on this version of Holocene Auto. Update the app to use menu actions. Nothing applied.')
+    if (protocol === 'legacy') { sayUi(`${action?.label ?? 'No crank panes'}. ${entering ? 'Previous or next chooses, confirm applies, Cancel leaves.' : ''}`); return }
+    if (protocol !== 'strict-v1' || !navigationReadback.offer(w.__hnDigestNonce, menuTarget(p), action, text, native() ?? {})) {
+      sayUi('Menu readback unavailable. Nothing applied.')
     }
   }
   const control = useRef<(action?: string, event?: NavigationConfirm) => void>(() => {})
@@ -292,7 +293,11 @@ export function CrankGrid() {
     }
     if (nav.open) {
       if (action === 'select_next' || action === 'select_prev') announceChoice(p, nav.move(actionsFor(p), action === 'select_next' ? 1 : -1))
-      else if (!native() && (action === 'toggle_record' || action === 'confirm')) { const acts = actionsFor(p); const id = nav.id; closeMenu(); const act = acts.find(a => a.id === id); if (act) act.run(); else sayUi('That pane changed. Select it again.') }
+      else if (protocol === 'legacy' && (action === 'toggle_record' || action === 'confirm')) {
+        const acts = actionsFor(p); const act = acts.find(a => a.id === nav.id)
+        if (!currentPane(pendingPanes.current ?? panesRef.current, p)) { sayUi('That pane changed. Cancel and select it again.'); return }
+        closeMenu(); if (act) act.run(); else sayUi('That pane changed. Select it again.')
+      }
       else if (action === 'cancel' || action === 'back') { closeMenu(); sayUi('Menu cancelled.') }
       return
     }

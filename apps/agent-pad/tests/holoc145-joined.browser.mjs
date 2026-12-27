@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
 const native = spawn('java', ['-Djava.io.tmpdir=' + process.env.HOLOC145_NATIVE_WORK,
-  '-cp', process.env.HOLOC145_NATIVE_CP, 'Holoc145JoinedProbe'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  '-cp', process.env.HOLOC145_NATIVE_CP, 'Holoc145JoinedProbe', ...(process.env.HOLOC145_OLD_HOST ? ['old'] : [])], { stdio: ['pipe', 'pipe', 'pipe'] })
 let nativeError = ''
 native.stderr.on('data', b => { nativeError += b.toString() })
 const lines = createInterface({ input: native.stdout })[Symbol.asyncIterator]()
@@ -39,7 +39,7 @@ try {
   const context = await browser.newContext()
   const page = await context.newPage()
   const blocked = [], pageErrors = [], emitted = []
-  let loaded = false
+  let loaded = false, legacyLoad = false, strictRollback = false
   page.on('pageerror', e => pageErrors.push(String(e)))
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
@@ -49,8 +49,9 @@ try {
     if (path !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(path)) {
       blocked.push(u.href); return route.abort()
     }
+    const dist = legacyLoad && process.env.PAD_TEST_LEGACY_DIST ? process.env.PAD_TEST_LEGACY_DIST : process.env.PAD_TEST_DIST
     return route.fulfill({
-      body: await readFile(resolve(process.env.PAD_TEST_DIST, '.' + path)),
+      body: await readFile(resolve(dist, '.' + path)),
       contentType: path.endsWith('.js') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html',
     })
   })
@@ -90,6 +91,7 @@ try {
       window.speechSynthesis.speak = forbidden('browser-speech')
       window.Audio = function () { window.__effects.forbidden.push({ kind: 'browser-audio' }) }
     }, { nonce: snapshot[1], host: snapshot[2] })
+    assert.equal(u.searchParams.get('nav'), legacyLoad && !strictRollback ? null : '1')
     await page.goto('http://fixture.invalid/' + u.search)
     await page.waitForFunction(() => typeof window.__hnControl === 'function' &&
       window.__effects.requests.some(r => r.path === '/api/wingman/panes'))
@@ -129,6 +131,19 @@ try {
   const summaries = async () => (await page.evaluate(() => window.__effects.requests))
     .filter(r => r.path === '/api/wingman/summary')
 
+  // Compile this fixture against the real pre-v1 host classes when HOLOC145_OLD_HOST is set.
+  if (process.env.HOLOC145_OLD_HOST) {
+    legacyLoad = true
+    await act('legacyPage')
+    await act('oldOpen')
+    const confirmation = await act('oldConfirm')
+    assert.ok(confirmation.records.some(s => s.includes("action:'toggle_record'")))
+    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
+    assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
+    console.log('PASS compiled old Activity -> actual WebView scripts -> current compatible page: one fake pane-a Summary; no private effects')
+  } else {
   // Cold UNKNOWN Activity. Only its production button listener opts into two-button routing.
   await act('tap'); await act('previous') // early confirm is a no-op
   await act('complete'); await act('next')
@@ -165,8 +180,32 @@ try {
   assert.deepEqual(pageErrors, [])
   assert.deepEqual(blocked, [])
   assert.ok(emitted.some(s => s.includes("action:'navigation_confirm'")))
-  await context.close()
+  // Same actual Activity on an explicitly old URL: native menu routing remains compatible.
+  legacyLoad = true
+  await act('legacyPage')
+  await page.evaluate(() => window.__effects.requests.splice(0))
+  await openPageActions()
+  const legacyConfirm = await act('previous')
+  assert.ok(legacyConfirm.records.some(s => s.includes("action:'toggle_record'")))
+  await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+  assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+  assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
+  assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
+  console.log('PASS actual new Activity + explicit legacy page: native menu routes legacy confirm to exactly one fake Summary')
+  if (process.env.PAD_TEST_LEGACY_DIST) {
+    // A rollback to a pre-v1 document at the v1 URL must never silently downgrade confirmation.
+    strictRollback = true
+    await act('strictPage') // legacyLoad intentionally keeps serving old document/assets
+    await page.evaluate(() => window.__effects.requests.splice(0))
+    await openPageActions(); const refused = await act('previous')
+    assert.ok(!refused.records.some(s => s.includes("action:'toggle_record'")))
+    assert.deepEqual(await summaries(), [])
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
+    console.log('PASS rollback negative: old document at strict v1 URL cannot turn menu confirm into Record/Send')
+  }
   console.log('PASS joined actual Activity/WheelSession/showView scripts -> built Wingman handler -> exactly one fake Summary for pane-b; strict fake speech, original mapped confirm, unrelated speech, queued Cancel/replay; zero capture/memo/Crank/audio. NOT Honda/installed/audio acceptance.')
+  }
+  await context.close()
 } finally {
   native.stdin.end()
   native.kill()

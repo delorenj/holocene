@@ -175,6 +175,8 @@ if args.navigation_join:
     for key in ('PAD_TEST_DIST', 'PLAYWRIGHT_MODULE', 'CHROMIUM_PATH'):
         if key not in os.environ: raise SystemExit(f'{key} is required for --navigation-join')
         joined_env[key] = os.environ[key]
+    if 'PAD_TEST_LEGACY_DIST' in os.environ: joined_env['PAD_TEST_LEGACY_DIST'] = os.environ['PAD_TEST_LEGACY_DIST']
+    if 'HOLOC145_OLD_HOST' in os.environ: joined_env['HOLOC145_OLD_HOST'] = os.environ['HOLOC145_OLD_HOST']
     subprocess.run(['node',str(root/'apps/agent-pad/tests/holoc145-joined.browser.mjs')],check=True,env=joined_env)
     raise SystemExit(0)
 if args.navigation_only:

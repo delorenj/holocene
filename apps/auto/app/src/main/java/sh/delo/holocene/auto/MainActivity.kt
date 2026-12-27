@@ -1151,7 +1151,7 @@ class MainActivity : Activity() {
             }
             if (!showingPad) { openDiagnostics(); return }
             if (pageMenu && action == DriveAction.TOGGLE_RECORD) {
-                pad.confirmNavigation() // Distinct, one-use command. A stale page can never reinterpret this as Record/Send.
+                pad.confirmPageMenu() // Strict v1 uses a one-use confirm; explicit legacy pages retain their old menu protocol.
                 return
             }
             if (action == DriveAction.TOGGLE_RECORD && tab == PadTab.WINGMAN &&

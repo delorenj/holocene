@@ -39,7 +39,7 @@ try {
     }
   }, { a, b })
   async function start() {
-    await page.goto('http://fixture.invalid/?surface=wingman')
+    await page.goto('http://fixture.invalid/?nav=1&surface=wingman')
     await page.waitForFunction(() => window.__poll && window.__hnControl && window.__calls.some(c => c.path.endsWith('/panes')))
     await page.evaluate(() => { window.__hnControl({ action: 'select_next' }); window.__hnControl({ action: 'menu' }) })
     await page.waitForFunction(() => window.__cues.length > 0)

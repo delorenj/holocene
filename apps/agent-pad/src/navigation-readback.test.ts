@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { NavigationReadback, type NavigationConfirm } from './driving.ts'
+import { NavigationReadback, navigationProtocol, type NavigationConfirm } from './driving.ts'
+
+test('version selector never downgrades unknown or duplicate protocol', () => {
+  assert.equal(navigationProtocol('?surface=wingman'), 'legacy')
+  assert.equal(navigationProtocol('?nav=1&surface=wingman'), 'strict-v1')
+  for (const q of ['?nav=', '?nav=2', '?nav=1&nav=1', '?%6eav=bogus']) assert.equal(navigationProtocol(q), 'unsupported')
+})
 
 function fixture() {
   const readback = new NavigationReadback()

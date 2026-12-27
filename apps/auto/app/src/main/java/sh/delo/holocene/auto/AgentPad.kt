@@ -33,16 +33,19 @@ object AgentPadPolicy {
     /** The Wingman surface of the pad app: the same origin, selected by one `?surface=` parameter. */
     const val SURFACE_WINGMAN = "wingman"
 
-    /**
-     * The pad URL for a surface ([surface] "" is the pad itself): the surface rides as one `?surface=`
-     * query parameter on the production URL or the validated dev URL. The query belongs to the surface
-     * selector, so an existing one is replaced, never stacked ([devPadUrlOrNull] already rejects a dev
-     * URL with a query, so in practice there is never one).
-     */
+    /** Root query selects strict v1 without changing the origin, shell, or hashed-asset paths. */
     fun padUrl(devUrl: String?, surface: String): String {
-        val base = devUrl ?: URL
-        if (surface.isEmpty()) return base
-        return "${base.substringBefore('?')}?surface=$surface"
+        val base = (devUrl ?: URL).substringBefore('?')
+        val selector = if (surface.isEmpty()) "" else "&surface=$surface"
+        return "$base?nav=1$selector"
+    }
+
+    /** Explicit legacy URL only; a missing/unknown strict handshake never downgrades. */
+    fun isLegacyPage(url: String?): Boolean {
+        val uri = try { URI(url ?: return false) } catch (_: Exception) { return false }
+        return uri.rawQuery?.split('&')?.none {
+            try { java.net.URLDecoder.decode(it.substringBefore('='), "UTF-8") == "nav" } catch (_: Exception) { false }
+        } ?: true
     }
 
     private val DEV_URL = Regex("""^http://(localhost|127\.0\.0\.1):([0-9]{1,5})/?$""")
@@ -667,6 +670,13 @@ class AgentPadHost(
             js("if(window.HoloceneNative&&window.HoloceneNative.isDigestPageCurrent($nonce))window.__hnDigestNonce=$nonce")
         }
         js("window.__hnHost&&window.__hnHost($hostJson)")
+    }
+
+    /** Legacy pages retain their pre-v1 menu routing only when explicitly loaded without nav. */
+    fun confirmPageMenu() {
+        if (AgentPadPolicy.isPadUrl(web?.url, devUrl) && AgentPadPolicy.isLegacyPage(web?.url)) {
+            control(DriveAction.TOGGLE_RECORD, "wheel")
+        } else confirmNavigation()
     }
 
     /** Drive the page's own selection / record controls (steering wheel, rotary). The page stays the source of truth. */

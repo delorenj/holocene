@@ -31,15 +31,19 @@ class WingmanTabTest {
 /** The Wingman surface URL: one `?surface=wingman` parameter on the production or the dev pad URL. */
 class WingmanSurfaceUrlTest {
     @Test fun wingmanSurfaceRidesAsOneQueryParameter() {
-        assertEquals("https://agent-pad.delo.sh/?surface=wingman", AgentPadPolicy.padUrl(null, AgentPadPolicy.SURFACE_WINGMAN))
-        assertEquals("http://localhost:5190/?surface=wingman", AgentPadPolicy.padUrl("http://localhost:5190/", AgentPadPolicy.SURFACE_WINGMAN))
-        assertEquals("http://127.0.0.1:5190/?surface=wingman", AgentPadPolicy.padUrl("http://127.0.0.1:5190/", AgentPadPolicy.SURFACE_WINGMAN))
+        assertEquals("https://agent-pad.delo.sh/?nav=1&surface=wingman", AgentPadPolicy.padUrl(null, AgentPadPolicy.SURFACE_WINGMAN))
+        assertEquals("http://localhost:5190/?nav=1&surface=wingman", AgentPadPolicy.padUrl("http://localhost:5190/", AgentPadPolicy.SURFACE_WINGMAN))
+        assertEquals("http://127.0.0.1:5190/?nav=1&surface=wingman", AgentPadPolicy.padUrl("http://127.0.0.1:5190/", AgentPadPolicy.SURFACE_WINGMAN))
     }
 
-    @Test fun emptySurfaceIsThePadUrlUnchanged() {
-        assertEquals(AgentPadPolicy.URL, AgentPadPolicy.padUrl(null, ""))
+    @Test fun emptySurfaceUsesStrictQuery() {
+        assertEquals("https://agent-pad.delo.sh/?nav=1", AgentPadPolicy.padUrl(null, ""))
         val dev = "http://localhost:5190/"
-        assertEquals(dev, AgentPadPolicy.padUrl(dev, ""))
+        assertEquals("${dev}?nav=1", AgentPadPolicy.padUrl(dev, ""))
+        assertTrue(AgentPadPolicy.isLegacyPage("https://agent-pad.delo.sh/?surface=wingman"))
+        assertFalse(AgentPadPolicy.isLegacyPage(AgentPadPolicy.padUrl(null, "")))
+        for (url in listOf("https://agent-pad.delo.sh/?nav=unknown", "https://agent-pad.delo.sh/?%6eav=1", "https://agent-pad.delo.sh/?nav=1&nav=1")) assertFalse(AgentPadPolicy.isLegacyPage(url))
+        assertFalse(AgentPadPolicy.isLegacyPage(null))
     }
 
     @Test fun theQueryIsNeverStackedOrDuplicated() {

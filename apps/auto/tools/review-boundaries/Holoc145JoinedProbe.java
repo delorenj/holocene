@@ -17,6 +17,7 @@ public class Holoc145JoinedProbe {
   static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
   static final Class<?>[] NONE=new Class<?>[0];
   static final class Fixture {
+    final boolean oldHost;
     final SpeechHost voice=new SpeechHost(new android.content.Context(),null);
     final AgentPadHost pad;
     final MainActivity activity;
@@ -25,7 +26,9 @@ public class Holoc145JoinedProbe {
     final android.media.session.MediaSession.Callback wheel;
     final Object host;
     int spoken;
-    Fixture()throws Exception {
+    Fixture()throws Exception { this(false); }
+    Fixture(boolean oldHost)throws Exception {
+      this.oldHost=oldHost;
       android.os.SystemClock.now=20000;
       pad=ReviewBoundaryProbe.readyPad(voice);
       activity=ReviewBoundaryProbe.activity(voice,pad);
@@ -55,8 +58,10 @@ public class Holoc145JoinedProbe {
       pad.setOnPadEvent(e->{try{call(activity,"onPadEvent",new Class[]{PadEvent.class},e);}
         catch(Exception x){throw new RuntimeException(x);}return Unit.INSTANCE;});
       call(activity,"bindPadMenuReport",NONE);
-      button=(android.widget.Button)call(activity,"makeNavigationButton",NONE);
-      put(activity,"navigationButton",button);
+      if(oldHost) button=null; else {
+        button=(android.widget.Button)call(activity,"makeNavigationButton",NONE);
+        put(activity,"navigationButton",button);
+      }
       host=call(activity,"createCarHost",NONE);
       var session=new WheelSession(activity,(code,action,repeat,event)->{
         try{return (boolean)call(activity,"sessionKey",new Class[]{int.class,int.class,int.class,android.view.KeyEvent.class},code,action,repeat,event);}
@@ -152,7 +157,7 @@ public class Holoc145JoinedProbe {
   static String b64(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
   static String unb64(String s){return new String(Base64.getDecoder().decode(s),StandardCharsets.UTF_8);}
   public static void main(String[] args)throws Exception {
-    Fixture f=new Fixture();
+    Fixture f=new Fixture(args.length>0 && args[0].equals("old"));
     android.webkit.WebView.wire.clear();
     System.out.println("READY");System.out.flush();
     try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
@@ -160,6 +165,10 @@ public class Holoc145JoinedProbe {
         String[] encoded=line.split("\t",-1);String[] a=new String[encoded.length];
         a[0]=encoded[0];for(int i=1;i<a.length;i++)a[i]=unb64(encoded[i]);
         switch(a[0]){
+          case "legacyPage" -> { if(f.oldHost) put(f.activity,"tab",PadTab.WINGMAN); ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?surface=wingman"); }
+          case "oldOpen" -> call(f.activity,"executeAction",new Class[]{String.class},"page");
+          case "oldConfirm" -> call(f.activity,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.TOGGLE_RECORD,null));
+          case "strictPage" -> ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?nav=1&surface=wingman");
           case "tap" -> f.tap(); case "next" -> f.next(); case "previous" -> f.previous();
           case "play" -> f.play(); case "stop" -> f.stop(); case "complete" -> f.complete();
           case "key" -> f.key(Integer.parseInt(a[1]));case "rotary" -> f.rotary(Float.parseFloat(a[1]));

@@ -15,7 +15,7 @@ import { type Claim, type ClaimAction, type ClaimAnswer, CLAIM_RENEW_MS, CLAIM_W
 import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive, holding, noteCall, noteCallRefusal, onCallStart, parseCall, progressToCut, recheckDue, requeueHead } from './callhold'
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
-import { ActionNavigator, NavigationReadback, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
+import { ActionNavigator, NavigationReadback, navigationProtocol, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
 import { rosterDb } from './pad-store'
 import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
@@ -529,6 +529,7 @@ function App() {
   const cancellingCapture = useRef(false)
   const actionNavigator = useRef(new ActionNavigator()).current
   const navigationReadback = useRef(new NavigationReadback()).current
+  const protocol = useRef(navigationProtocol(location.search)).current
   const closeActions = () => { navigationReadback.invalidate(); actionNavigator.close(); emitHost({ t: 'menu_state', reason: 'closed' }) }
   const discardRef = useRef(false)
   const selectedRef = useRef<Agent | null>(null)
@@ -2223,9 +2224,9 @@ function App() {
     const menuTarget = () => JSON.stringify([selectedRef.current?.id, selectedRef.current?.name, focusRef.current])
     const announceChoice = (choice: DrivingAction | undefined, entering = false) => {
       const text = `${choice?.label ?? 'No actions available'} for ${selectedRef.current?.name ?? 'no selected agent'}. ${entering ? 'Next chooses, navigation confirm applies after the readback, Cancel leaves.' : ''}`
-      if (!navigationReadback.offer((window as any).__hnDigestNonce, menuTarget(), choice, text, native ?? {})) {
-        if (!native) sayUi(text)
-        else sayUi('Menu readback unavailable on this version of Holocene Auto. Update the app to use menu actions. Nothing applied.')
+      if (protocol === 'legacy') { sayUi((choice?.label ?? 'No actions available') + (entering ? '. Previous or next chooses, confirm applies, Cancel leaves.' : '')); return }
+      if (protocol !== 'strict-v1' || !navigationReadback.offer((window as any).__hnDigestNonce, menuTarget(), choice, text, native ?? {})) {
+        sayUi('Menu readback unavailable. Nothing applied.')
       }
     }
     if (a === 'navigation_confirm') {
@@ -2246,7 +2247,7 @@ function App() {
     }
     if (actionNavigator.open) {
       if (a === 'select_next' || a === 'select_prev') announceChoice(actionNavigator.move(pageActions, a === 'select_next' ? 1 : -1))
-      else if (a === 'toggle_record' && !native) { if (!actionNavigator.apply(pageActions)) sayUi('Action changed. Select it again before confirming.') }
+      else if (a === 'toggle_record' && protocol === 'legacy') { if (!actionNavigator.apply(pageActions)) sayUi('Action changed. Select it again before confirming.') }
       else if (a === 'cancel') { closeActions(); sayUi('Menu cancelled.') }
       return
     }

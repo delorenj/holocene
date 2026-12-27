@@ -13,6 +13,8 @@ try {
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
     if (u.origin !== 'http://fixture.invalid') { denied.push(u.href); return route.abort() }
+    if (u.pathname === '/upload/operator' && route.request().method() === 'GET') return route.fulfill({ json: {} })
+    if (u.pathname === '/upload/events' && route.request().method() === 'GET') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' })
     const path = u.pathname === '/' ? '/index.html' : u.pathname
     if (path !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(path)) { denied.push(u.href); return route.abort() }
     return route.fulfill({ body: await readFile(resolve(dist, '.' + path)), contentType: path.endsWith('.js') ? 'text/javascript' : 'text/html' })
@@ -34,7 +36,7 @@ try {
       },
     }
   })
-  await page.goto('http://fixture.invalid/?surface=wingman')
+  await page.goto('http://fixture.invalid/?nav=1&surface=wingman')
   await page.waitForFunction(() => typeof window.__hnControl === 'function' && window.__calls.some(c => c.path === '/api/wingman/panes'))
   await page.waitForTimeout(100)
   await page.evaluate(() => window.__hnControl({action:'select_next'}))
