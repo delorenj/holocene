@@ -44,6 +44,7 @@ try {
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
     if (u.origin !== 'http://fixture.invalid') { blocked.push(u.href); return route.abort() }
+    if (u.pathname === '/upload/operator') return route.fulfill({ json: {} })
     const path = u.pathname === '/' ? '/index.html' : u.pathname
     if (path !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(path)) {
       blocked.push(u.href); return route.abort()
@@ -60,11 +61,13 @@ try {
     const snapshot = (await rpc('snapshot')).records.find(s => s.startsWith('snapshot\t')).split('\t')
     await page.addInitScript(({ nonce, host }) => {
       window.__hnDigestNonce = nonce
+      window.EventSource = undefined
       window.__bridgeOut = []; window.__effects = { requests: [], forbidden: [] }
       const out = (...args) => window.__bridgeOut.push(args)
       const forbidden = kind => (...args) => window.__effects.forbidden.push({ kind, args })
       window.HoloceneNative = {
         hostState: () => host,
+        isDigestPageCurrent: page => page === nonce,
         padEvent: raw => out('event', raw),
         navigationCue: (nonce, token, text) => out('cue', nonce, token, text),
         cancelNavigation: (nonce, token) => out('cancelCue', nonce, token),

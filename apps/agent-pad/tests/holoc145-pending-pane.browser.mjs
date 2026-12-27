@@ -13,6 +13,7 @@ try {
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
     const p = u.pathname === '/' ? '/index.html' : u.pathname
+    if (u.origin === 'http://fixture.invalid' && p === '/upload/operator') return route.fulfill({ json: {} })
     if (u.origin !== 'http://fixture.invalid' || (p !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(p))) {
       blocked.push(u.href); return route.abort()
     }
@@ -20,6 +21,7 @@ try {
       contentType: p.endsWith('.js') ? 'text/javascript' : 'text/html' })
   })
   await page.addInitScript(() => {
+    window.EventSource = undefined
     window.__calls = []; window.__cues = []; window.__captures = []; window.__events = []
     window.__panes = [{ key: 'pane-a', pmName: 'Alpha', tabName: 'One' }, { key: 'pane-b', pmName: 'Beta', tabName: 'Two', pmId: 'owner', project: 'one' }]
     window.__hnDigestNonce = 'fixture-page'
