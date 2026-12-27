@@ -22,7 +22,7 @@ public class ReviewBoundaryProbe {
   static Object invoke(Object o,String n,Class<?>[] t,Object...a)throws Exception{var m=o.getClass().getDeclaredMethod(n,t);m.setAccessible(true);return m.invoke(o,a);}
   static void check(boolean condition,String message){if(!condition)throw new AssertionError(message);}
   static SpeechHost voice()throws Exception {
-    SpeechHost v=(SpeechHost)alloc(SpeechHost.class);
+    SpeechHost v=new SpeechHost(new android.content.Context());
     SpeechArbiter.Output out=(SpeechArbiter.Output)Proxy.newProxyInstance(ReviewBoundaryProbe.class.getClassLoader(),new Class[]{SpeechArbiter.Output.class},(p,m,a)->null);
     SpeechArbiter arbiter=new SpeechArbiter(()->android.os.SystemClock.now,out,()->android.os.SystemClock.now);
     put(v,"arbiter",arbiter);put(v,"heardCallbacks",new HashMap<String,Object>());put(v,"main",new android.os.Handler());put(v,"privateAdmission",new PrivateAdmission());
@@ -639,12 +639,15 @@ public class ReviewBoundaryProbe {
     for(String scenario:List.of("reset-halt","reset-drop","expiry","focus-denied")) {
       android.os.SystemClock.now=700000;
       RealGrantFixture f=new RealGrantFixture();SpeechArbiter arb=f.voice.getArbiter();
-      Utterance reply=new Utterance("real-long-reply",SpeechKind.REPLY,List.of(new SpeechPart.Say("Long reply")));
+      // The real host correctly refuses a synthetic REPLY made of Say parts: REPLY is leased clip-only.
+      // A real held TTS cue keeps the constructor-owned output busy for reset/expiry coverage;
+      // separate long-reply probes below exercise reply identity and its preservation.
+      Utterance reply=new Utterance("real-long-output",SpeechKind.CUE,List.of(new SpeechPart.Say("Long output")));
       if(scenario.equals("reset-drop")||scenario.equals("expiry"))arb.offer(reply);
       if(scenario.equals("focus-denied"))f.context.fixtureAudio.requestResult=0;
       String id=f.offer();
       if(scenario.equals("reset-halt")){check(arb.getCurrent()!=null&&arb.getCurrent().getId().equals(id),"grant did not start");f.voice.reset();f.terminal(id,"halt","reset");}
-      if(scenario.equals("reset-drop")){check(arb.getCurrent()==reply&&arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"grant not queued behind reply");f.voice.reset();f.terminal(id,"drop","reset");}
+      if(scenario.equals("reset-drop")){check(arb.getCurrent()==reply&&arb.getQueued().stream().anyMatch(u->u.getId().equals(id)),"grant not queued behind reply: current="+arb.getCurrent()+" queued="+arb.getQueued()+" decisions="+f.decisions);f.voice.reset();f.terminal(id,"drop","reset");}
       if(scenario.equals("expiry")){check(arb.getCurrent()==reply,"reply not playing");android.os.SystemClock.now+=SpeechArbiter.CUE_WAIT_MS+1;arb.finished(reply.getId(),"");f.terminal(id,"drop","expired");}
       if(scenario.equals("focus-denied")){check(f.context.fixtureAudio.requests>=1&&f.tts.spoken.isEmpty(),"real focus request not denied: requests="+f.context.fixtureAudio.requests+" spoken="+f.tts.spoken);f.terminal(id,"end","error:readback_incomplete");}
       check(f.activity.requests==0&&!f.pad.recordingLive(),"probe requested permission or opened mic");

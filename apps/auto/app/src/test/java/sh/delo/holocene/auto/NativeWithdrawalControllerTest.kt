@@ -367,4 +367,88 @@ internal class NativeWithdrawalControllerTest : NativeFixture() {
         assertEquals("every admission is an online freshness check", listOf(NativeAudioPath.UNAVAILABLE), w.host.denied.toList())
         assertNull(w.controller.readSnapshot()); assertTrue(w.backend.clips.isEmpty()); assertTrue(w.tokens().isEmpty())
     }
+
+    private fun World.failThenRecoverWithoutDispatch() {
+        bridge.offline = true; controller.maintain()
+        assertNull(controller.readSnapshot())
+        bridge.offline = false; controller.maintain()
+        assertNotNull(controller.readSnapshot())
+    }
+
+    private fun World.pendingReply(kind: String, bytes: ByteArray, generation: AudioGeneration, denied: (String) -> Unit) {
+        if (kind == "reply") host.path.reply(key, bytes, "ogg", generation, denied = denied)
+        else host.path.replyChunk("stream", if (kind == "first-chunk") 1 else 2, 3,
+            bytes, "ogg", generation, denied = denied)
+    }
+
+    @Test fun pendingV1TrustFailureReportsDenialOnceAndRetryIsIndependent() {
+        for (kind in listOf("reply", "first-chunk", "later-chunk")) {
+            val w = world(); val bytes = Fx.audio("pending")
+            val generation = Fx.generation(w.producer.publish("replies", key, bytes), key, bytes)
+            val denied = ArrayList<String>()
+            w.pendingReply(kind, bytes, generation) { denied.add(it) }
+            val old = w.controller.outstandingLeases().single()
+            assertEquals(LeaseState.RESERVED, old.state())
+            w.failThenRecoverWithoutDispatch()
+            w.main.pump()
+            val expected = if (kind == "later-chunk") emptyList() else listOf(NativeAudioPath.UNAVAILABLE)
+            assertEquals("$kind: every live first/whole attempt terminates once", expected, denied)
+            assertTrue(w.backend.clips.isEmpty()); assertTrue(w.host.phases.isEmpty())
+            assertNull(w.host.arbiter.current); assertTrue(w.host.arbiter.queued.isEmpty())
+            assertTrue(w.tokens().isEmpty()); assertTrue(w.bridge.posts.isEmpty())
+            assertEquals(LeaseState.CLOSED, old.state()); assertFalse(old.discard())
+            w.main.pump(); w.controller.maintain(); w.main.pump()
+            assertEquals(expected, denied) // no duplicate denial on dispatch/retry work
+
+            val retried = ArrayList<String>()
+            if (kind == "reply") w.host.path.reply(key, bytes, "ogg", generation, denied = { retried.add(it) })
+            else w.host.path.replyChunk("retry", 1, 2, bytes, "ogg", generation, denied = { retried.add(it) })
+            w.main.pump()
+            assertTrue(retried.isEmpty()); assertEquals(expected, denied)
+            assertEquals(1, w.backend.clips.single().started.get())
+            assertNotEquals(old.token, w.tokens().keys.single())
+            w.backend.clips.single().complete(); w.main.pump()
+            assertTrue(w.tokens().isEmpty())
+        }
+    }
+
+    @Test fun pendingV1ExplicitStopOrResetRemainsSilentEvenAcrossTrustFailure() {
+        for (kind in listOf("reply", "first-chunk")) {
+            for (cancel in listOf("stop-before", "stop-after", "reset-before", "reset-after")) {
+                val w = world(); val bytes = Fx.audio("cancelled")
+                val generation = Fx.generation(w.producer.publish("replies", key, bytes), key, bytes)
+                val denied = ArrayList<String>()
+                w.pendingReply(kind, bytes, generation) { denied.add(it) }
+                val old = w.controller.outstandingLeases().single()
+                fun cancel() {
+                    if (cancel.startsWith("stop")) w.host.path.noteStop(if (kind == "reply") key else "stream")
+                    else w.host.reset()
+                }
+                if (cancel.endsWith("before")) cancel()
+                w.failThenRecoverWithoutDispatch()
+                if (cancel.endsWith("after")) cancel()
+                w.main.pump(); w.main.pump()
+                assertTrue("$kind/$cancel: intentional cancellation stays silent", denied.isEmpty())
+                assertTrue(w.host.phases.isEmpty()); assertTrue(w.backend.clips.isEmpty())
+                assertTrue(w.tokens().isEmpty()); assertTrue(w.bridge.posts.isEmpty())
+                assertEquals(LeaseState.CLOSED, old.state()); assertFalse(old.discard())
+            }
+        }
+    }
+
+    @Test fun pendingV1SuccessfulRefreshDoesNotDenyOrDiscardGrant() {
+        for (kind in listOf("reply", "first-chunk")) {
+            val w = world(); val bytes = Fx.audio("renewed")
+            val generation = Fx.generation(w.producer.publish("replies", key, bytes), key, bytes)
+            val denied = ArrayList<String>()
+            w.pendingReply(kind, bytes, generation) { denied.add(it) }
+            val old = w.controller.outstandingLeases().single()
+            repeat(2) { w.controller.maintain() }
+            w.main.pump()
+            assertTrue(denied.isEmpty()); assertEquals(1, w.backend.clips.single().started.get())
+            assertEquals(setOf(old.token), w.tokens().keys)
+            w.backend.clips.single().complete(); w.main.pump()
+            assertTrue(w.tokens().isEmpty())
+        }
+    }
 }

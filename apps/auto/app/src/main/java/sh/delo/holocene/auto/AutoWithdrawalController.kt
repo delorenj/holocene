@@ -111,8 +111,8 @@ internal class AudioLease internal constructor(
  *
  * Threading: [reserve], [maintain] and every journal/network call run on [io], never on the caller. The
  * player-release retries run on [blocking]. Nothing here waits on either, so a blocked network, disk or player
- * can delay a receipt but never the UI, stop or destroy. There is no timer: work happens on events
- * (an admission, [maintain], a confirmed release) and on explicit retry.
+ * can delay a receipt but never the UI, stop or destroy. V2 has a cancellable one-shot deadline:
+ * expiry notifies the output fence without network/disk work or automatic lease renewal.
  */
 internal class AutoWithdrawalController(
     private val journal: AutoWithdrawalJournal,
@@ -120,16 +120,25 @@ internal class AutoWithdrawalController(
     override val enrollmentId: String,
     private val io: Executor,
     private val blocking: Executor,
+    private val deadlines: WithdrawalDeadlineScheduler = NativeWithdrawalDeadlines,
 ) : WithdrawalAuthority {
+    override val wireVersion get() = journal.wireVersion
+    override val installationId get() = journal.installationId
     private val leases = ConcurrentHashMap<String, AudioLease>()
     private val unflushed = ConcurrentHashMap.newKeySet<AudioLease>()
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val maintenance = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     @Volatile private var trusted: String? = null
+    @Volatile private var timed: TimedWithdrawalSnapshot? = null
+    private val trustLock = Any()
+    private val deadlineGate = WithdrawalAdmission(this)
+    private var cancelDeadline: (() -> Unit)? = null
+    private var deadlineEpoch = 0L
 
     /** Nonblocking: the latest snapshot that was fetched AND durably committed, or null (deny). */
     override fun readSnapshot(): String? = trusted
+    override fun readTimedSnapshot(): TimedWithdrawalSnapshot? = timed
 
     /** Called on the io worker after every refresh outcome, trusted or not. Listeners must hop threads themselves. */
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -200,8 +209,23 @@ internal class AutoWithdrawalController(
         }
     }
 
-    private fun setTrust(raw: String?) {
-        trusted = raw
+    private fun setTrust(raw: String?): Unit = synchronized(trustLock) {
+        cancelDeadline?.invoke(); cancelDeadline = null
+        val epoch = ++deadlineEpoch
+        trusted = if (closed.get()) null else raw
+        timed = if (trusted == null) null else journal.timedCurrent()
+        if (trusted == null) deadlineGate.invalidate() else if (!deadlineGate.snapshot(trusted!!)) {
+            trusted = null; timed = null
+        }
+        val wait = deadlineGate.nextCheckMillis()
+        if (wait == 0L) { trusted = null; timed = null; deadlineGate.invalidate() }
+        else if (wait != null) {
+            cancelDeadline = deadlines.after(wait) {
+                synchronized(trustLock) {
+                    if (epoch == deadlineEpoch && !closed.get()) setTrust(trusted)
+                }
+            }
+        }
         for (listener in listeners) try { listener() } catch (_: Throwable) { }
     }
 
@@ -226,7 +250,7 @@ internal class AutoWithdrawalController(
     /** Tokens still durably outstanding for this scope (includes ones minted by an earlier process). */
     fun outstandingTokens(): Map<String, String>? = journal.outstanding()
 
-    fun close() { closed.set(true) }
+    fun close() { closed.set(true); setTrust(null) }
 
     companion object {
         fun create(source: AutoWithdrawalSource, store: AutoWithdrawalStore): AutoWithdrawalController {

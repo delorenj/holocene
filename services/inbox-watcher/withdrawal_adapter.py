@@ -62,18 +62,20 @@ class Adapter:
         self.authority, self.registry_path = authority, registry_path
         self.route, self.enrollment, self.reader, self.authorizer = route, enrollment, reader, authorizer
 
-    def handle(self, method, header, body=b''):
+    def handle(self, method, header, body=b'', *, version='earshot-withdrawal.v1'):
         try:
             # The same registry lock used by registry mutation fences revocation
             # through the durable receipt commit (not across socket I/O).
             path = Path(self.registry_path)
             with open(path.with_name(path.name + '.lock'), 'a+b') as lock:
                 fcntl.flock(lock, fcntl.LOCK_SH)
-                return self._handle(method, header, body)
+                return self._handle(method, header, body, version=version)
         except Exception:
             return 503, b''
 
-    def _handle(self, method, header, body=b''):
+    def _handle(self, method, header, body=b'', *, version='earshot-withdrawal.v1'):
+        if version not in ('earshot-withdrawal.v1', 'earshot-withdrawal.v2'):
+            return 406, b''
         if not isinstance(header, str) or len(header) > 4096 or not header.startswith('Bearer '):
             return 401, b''
         try:
@@ -85,8 +87,11 @@ class Adapter:
             if method == 'GET':
                 if body:
                     return 400, b''
+                if version == 'earshot-withdrawal.v1':
+                    return 200, self.authority.snapshot(self.route, self.enrollment, principal.credential,
+                                                        installation=principal.installation)
                 return 200, self.authority.snapshot(self.route, self.enrollment, principal.credential,
-                                                    installation=principal.installation)
+                                                    installation=principal.installation, version=version)
             if method != 'POST':
                 return 405, b''
             if not isinstance(body, bytes) or not 0 < len(body) <= MAX_BODY:

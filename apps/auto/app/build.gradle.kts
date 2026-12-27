@@ -85,6 +85,15 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+// The JVM Summary integration test executes the real page controller. JS edits must invalidate
+// Gradle's test cache just like Kotlin edits, or a green cached run would not cover the candidate.
+tasks.withType<Test>().configureEach {
+    inputs.files(
+        file("../../agent-pad/src/wingman-summary.ts"),
+        file("../../agent-pad/tests/wingman-summary-native-probe.mjs"),
+    ).withPropertyName("wingmanSummaryWebContract")
+}
+
 val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
     doLast {
         val missing = listOf(

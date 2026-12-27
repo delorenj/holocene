@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { focusTransport } from './focus-transport'
 import { ActionNavigator, NavigationReadback, normHost, readHost, sayUi, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
+import { getOperatorObserver } from './operator'
+import { WingmanSummary } from './wingman-summary'
 import {
   clip, CONFIRM_TTL_MS, initial, readbackMs, selectKey, sendOutcomeText, settled, transition, visiblePanes,
   type CrankEvent, type CrankState, type Pane,
@@ -43,11 +45,22 @@ export function CrankGrid() {
   const pendingPanes = useRef<Pane[] | null>(null)
   const capture = useRef('')
   const crankGen = useRef(0)
-  const summaryGen = useRef(0)
   const summaryLoading = useRef(false)
   const timers = useRef<number[]>([])
   const navigator = useRef(new ActionNavigator())
   const navigationReadback = useRef(new NavigationReadback()).current
+  const [summaryPlayer] = useState(() => new WingmanSummary({
+    host: w,
+    // Delay observer startup until mounted; it owns the shared policy, not this surface.
+    observer: {
+      admission: () => getOperatorObserver().admission(),
+      subscribe: listener => getOperatorObserver().subscribe(listener),
+    },
+    request: key => request('/api/wingman/summary', { key }, SUMMARY_TIMEOUT_MS),
+    text: (key, text) => { setSummaries(old => ({ ...old, [key]: text })); show(text) },
+    status: text => note(text),
+    busy: key => { summaryLoading.current = !!key; setSummaryKey(key); if (!key) applyPending() },
+  }))
 
   function move(event: CrankEvent) {
     const next = transition(stateRef.current, event)
@@ -68,6 +81,7 @@ export function CrankGrid() {
   const frozen = () => !settled(stateRef.current) || navigator.current.open || summaryLoading.current
 
   function applyList(list: Pane[]) {
+    if (summaryLoading.current && !list.some(p => p.key === selectedRef.current)) stopSummary()
     setPanes(list); panesRef.current = list
     const keep = list.some(p => p.key === selectedRef.current) ? selectedRef.current : list[0]?.key
     selectedRef.current = keep; setSelected(keep)
@@ -90,6 +104,11 @@ export function CrankGrid() {
 
   // ---- pane list ----
   useEffect(() => {
+    if (!available) return
+    summaryPlayer.open()
+    return () => summaryPlayer.close()
+  }, [available, summaryPlayer])
+  useEffect(() => {
     if (!available) return () => transport.close()
     let alive = true
     const poll = async () => {
@@ -100,12 +119,12 @@ export function CrankGrid() {
         if (status !== 200 || !Array.isArray(data?.panes)) { show(status === 401 ? 'Wingman is not enrolled on this device.' : 'Crank panes unavailable.'); return }
         setLoaded(true)
         const list = data.panes as Pane[]
-        // The visible order may be frozen, but a known removal/replacement immediately
-        // invalidates its heard choice. A later return must not revive the old token.
+        // Invalidate heard navigation before cancellation can unfreeze the pending list.
         if (navigator.current.open && !currentPane(list, paneOf(selectedRef.current))) {
           navigationReadback.invalidate()
         }
         pendingPanes.current = list
+        if (summaryLoading.current && !list.some(p => p.key === selectedRef.current)) stopSummary()
         applyPending()
       } catch { if (alive) show('Crank panes unavailable.') }
     }
@@ -115,7 +134,7 @@ export function CrankGrid() {
     document.addEventListener('visibilitychange', visible)
     return () => {
       alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', visible)
-      crankGen.current++; summaryGen.current++; clearTimers()
+      crankGen.current++; clearTimers()
       if (capture.current) native()?.cancelCapture?.(capture.current)
       transport.close()
     }
@@ -124,27 +143,12 @@ export function CrankGrid() {
   // ---- summary ----
   async function summary(p: Pane) {
     if (!settled(stateRef.current) || summaryLoading.current) return
-    const g = ++summaryGen.current
-    summaryLoading.current = true; setSummaryKey(p.key)
+    selectedRef.current = p.key; setSelected(p.key)
     note(`Summary for ${p.pmName}, ${p.tabName}. One moment.`)
-    try {
-      const { status, data } = await request('/api/wingman/summary', { key: p.key }, SUMMARY_TIMEOUT_MS)
-      if (g !== summaryGen.current) return
-      if (status !== 200 || !data?.ok) { note(status === 404 ? `${p.tabName} is no longer a crank pane.` : `Summary unavailable${data?.reason ? `: ${String(data.reason).replace(/_/g, ' ')}` : ''}.`); return }
-      const text = typeof data.text === 'string' ? data.text : ''
-      setSummaries(old => ({ ...old, [p.key]: text }))
-      show(text)
-      if (data.audio_b64 && typeof native()?.playReply === 'function') native().playReply(`wingman-summary-${g}`, data.audio_b64, data.ext || 'ogg')
-      else if (text) sayUi(text)
-    } catch { if (g === summaryGen.current) note('Summary unavailable. Try again.') }
-    finally {
-      if (g === summaryGen.current) { summaryLoading.current = false; setSummaryKey(undefined); applyPending() }
-    }
+    await summaryPlayer.run(p.key)
   }
   function stopSummary() {
-    summaryGen.current++
-    summaryLoading.current = false; setSummaryKey(undefined)
-    native()?.stopReply?.()
+    summaryPlayer.cancel()
   }
 
   // ---- crank ----
@@ -297,6 +301,7 @@ export function CrankGrid() {
       if (phase === 'recording') { emitHost({ t: 'refused', reason: 'recording' }); return }
       if (!settled(stateRef.current)) { sayUi('Confirm or cancel the crank first.'); return }
       const key = selectKey(panesRef.current, selectedRef.current, action === 'select_next' ? 1 : -1)
+      if (key !== selectedRef.current) stopSummary()
       selectedRef.current = key; setSelected(key)
       const next = paneOf(key)
       if (next) emitHost({ t: 'selected', id: next.key, name: `${next.pmName}, ${next.tabName}` })
@@ -320,6 +325,7 @@ export function CrankGrid() {
       closeMenu()
       // Backgrounded: a crank is never sent without its confirm, so a live one is discarded.
       cancelCrank(false)
+      stopSummary()
     }
   }
   useEffect(() => {
@@ -342,7 +348,7 @@ export function CrankGrid() {
         const isSel = selected === p.key
         const mine = state.key === p.key
         return <section key={p.key} style={{ ...S.tile, borderColor: isSel ? '#4f8cff' : '#2a3140' }}
-          onClick={() => { if (settled(stateRef.current) && !navigator.current.open) { selectedRef.current = p.key; setSelected(p.key) } }}>
+          onClick={() => { if (settled(stateRef.current) && !navigator.current.open) { if (p.key !== selectedRef.current) stopSummary(); selectedRef.current = p.key; setSelected(p.key) } }}>
           <div style={S.head}>
             <span style={{ ...S.avatar, background: p.color || '#4f8cff' }}>
               {p.avatar && !broken[p.key] ? <img src={p.avatar} alt="" style={S.img} onError={() => setBroken(old => ({ ...old, [p.key]: true }))} /> : (p.pmName || '?').charAt(0)}

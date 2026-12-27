@@ -144,12 +144,17 @@ internal class FakeBackend : ReplyBackend {
         override fun start() { started.incrementAndGet() }
         override fun pause() = Unit
         override fun durationSeconds() = 1.0
-        override fun release(): Boolean { releases.incrementAndGet(); releaseGate?.await(30, TimeUnit.SECONDS); return releaseAllowed }
+        override fun release(): Boolean {
+            releases.incrementAndGet(); releaseGate?.await(30, TimeUnit.SECONDS)
+            if (releaseAllowed) onReleaseConfirmed?.invoke()
+            return releaseAllowed
+        }
         fun reportPrepared() = prepared(this)
         fun complete() = completed(this)
     }
     val clips = CopyOnWriteArrayList<Clip>()
     @Volatile var releaseAllowed = true
+    var onReleaseConfirmed: (() -> Unit)? = null
     @Volatile var releaseGate: CountDownLatch? = null
     /** prepare() throws (after discarding its own partial state, as the contract demands): no handle exists. */
     @Volatile var failPrepare = false
@@ -157,7 +162,8 @@ internal class FakeBackend : ReplyBackend {
     @Volatile var deferPrepared = false
     @Volatile var prepareGate: CountDownLatch? = null
     val prepareEntered = AtomicInteger()
-    override fun acquireFocus(onChange: (Int) -> Unit) = true
+    var focusCallback: ((Int) -> Unit)? = null
+    override fun acquireFocus(onChange: (Int) -> Unit): Boolean { focusCallback = onChange; return true }
     override fun abandonFocus() = Unit
     override fun prepare(bytes: ByteArray, ext: String, prepared: (ReplyBackend.Clip) -> Unit,
                          completed: (ReplyBackend.Clip) -> Unit, error: (ReplyBackend.Clip, String) -> Unit): ReplyBackend.Clip {
@@ -177,9 +183,11 @@ internal class FakeBackend : ReplyBackend {
  * (`start`, `startChunk`, `noteDecision`, `afterReset`, `destroy`), which this host calls identically.
  */
 internal class Host(val controller: AutoWithdrawalController?, val backend: FakeBackend, val main: Main,
-                    worker: Executor = Executor { it.run() }) {
+                    worker: Executor = Executor { it.run() }, wallClock: () -> Long = { System.currentTimeMillis() }) {
     val phases = CopyOnWriteArrayList<String>()
     val denied = CopyOnWriteArrayList<String>()
+    var observeDecision: (SpeechDecision) -> Unit = {}
+    var observePhase: (String, String) -> Unit = { _, _ -> }
     /** The arbiter's clock: only the test moves it, and nothing here schedules a wake-up. */
     @Volatile var now = 0L
     val player = ReplyPlayer(backend, { 0L }, worker, main.post)
@@ -198,8 +206,8 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             }
             override fun streamDone(u: Utterance, reason: String) { self.player.stop() }
             override fun halt(u: Utterance, reason: String) { self.player.stop() }
-            override fun decision(d: SpeechDecision) { self.path.noteDecision() }
-        })
+            override fun decision(d: SpeechDecision) { self.observeDecision(d); self.path.noteDecision() }
+        }, wallClock)
         path = NativeAudioPath(arbiter, controller, player, main.post)
         self = this
         player.onPhase = { id, phase, detail -> onClip(id, phase, detail) }
@@ -220,6 +228,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             return
         }
         if (u == null || u.id != id) return
+        observePhase(id, phase)
         if (phase == "ended" || phase == "error") arbiter.finished(id, if (phase == "error") "error:$detail" else "")
     }
 

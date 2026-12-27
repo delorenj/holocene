@@ -194,7 +194,7 @@ class AgentPadHost(
     private val digestWorker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(2), java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
     private var digestFocused = false
-    private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
+    @Volatile private var digestPageNonce: String = java.util.UUID.randomUUID().toString()
     private var summaryAgent = ""
     private val focusClient = SessionFocusClient.production(activity.applicationContext)
     // A pool, not one thread: a slow Wingman summary must not hold up the pane list or a send behind it.
@@ -335,6 +335,16 @@ class AgentPadHost(
     init {
         speech.onPrivatePhase = { id, phase -> js("window.__hnPrivateUi&&window.__hnPrivateUi(${org.json.JSONObject.quote(id)},${org.json.JSONObject.quote(phase)})") }
         speech.onReplyPhase = { id, phase, detail -> js("window.__hnPlayback&&window.__hnPlayback(${org.json.JSONObject.quote(id)},'$phase',${org.json.JSONObject.quote(detail)})") }
+        speech.onGovernedPhase = { page, request, handle, phase ->
+            if (page == digestPageNonce && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)})window.__hnGovernedReply&&window.__hnGovernedReply(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
+            }
+        }
+        speech.onGovernedSummaryPhase = { page, request, handle, phase ->
+            if (page == digestPageNonce && visible && web != null && AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+                js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(page)}&&window.HoloceneNative&&window.HoloceneNative.isDigestPageCurrent(${org.json.JSONObject.quote(page)}))window.__hnGovernedSummary&&window.__hnGovernedSummary(${org.json.JSONObject.quote(request)},${org.json.JSONObject.quote(handle)},${org.json.JSONObject.quote(phase)})")
+            }
+        }
         speech.onDecision = { json -> js("window.__hnSpeech&&window.__hnSpeech($json)") }
     }
     private val prefs = PadPrefs.forContext(activity)
@@ -451,6 +461,8 @@ class AgentPadHost(
         focusBridge.interrupt()
         focusPending = false
         capture.cancel("teardown")
+        speech.governedAttempts.cancelPage(digestPageNonce)
+        speech.governedSummaryAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -508,6 +520,8 @@ class AgentPadHost(
         digestFocused = false
         speech.clearPrivate()
         focusBridge.interrupt()
+        speech.governedAttempts.cancelPage(digestPageNonce)
+        speech.governedSummaryAttempts.cancelPage(digestPageNonce)
         digestPageNonce = java.util.UUID.randomUUID().toString()
         digestBridge.interrupt()
         speech.stopSummary()
@@ -648,7 +662,10 @@ class AgentPadHost(
     }
 
     private fun pushHost() {
-        if (AgentPadPolicy.isPadUrl(web?.url, devUrl)) js("window.__hnDigestNonce=${org.json.JSONObject.quote(digestPageNonce)}")
+        if (AgentPadPolicy.isPadUrl(web?.url, devUrl)) {
+            val nonce = org.json.JSONObject.quote(digestPageNonce)
+            js("if(window.HoloceneNative&&window.HoloceneNative.isDigestPageCurrent($nonce))window.__hnDigestNonce=$nonce")
+        }
         js("window.__hnHost&&window.__hnHost($hostJson)")
     }
 
@@ -759,6 +776,8 @@ class AgentPadHost(
     }
 
     private inner class NativeBridge {
+        /** Synchronous, read-only fence for scripts that execute after a navigation has rotated native ownership. */
+        @JavascriptInterface fun isDigestPageCurrent(nonce: String): Boolean = nonce == digestPageNonce
         @JavascriptInterface fun beginWebCapture(attempt: String) {
             if (attempt.isNotEmpty() && attempt.length <= 120) webCaptureAttempt = attempt
         }
@@ -899,6 +918,39 @@ class AgentPadHost(
         @JavascriptInterface fun stopReply() {
             activity.runOnUiThread { speech.stopReply(null) }
         }
+
+        /** Versioned, handle-correlated governed REPLY protocol; it does not authorize SUMMARY audio. */
+        @JavascriptInterface fun governedReplyVersion(): Int = 1
+
+        @JavascriptInterface fun offerGovernedReply(request: String, b64: String, ext: String, generation: String?, nonce: String) {
+            val bytes = if (b64.length <= 3_000_000) try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { null } else null
+            activity.runOnUiThread {
+                if (!trustedPage(nonce)) return@runOnUiThread
+                val metadata = WithdrawalAdmission.metadata(generation)
+                val usable = bytes?.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 } ?: byteArrayOf()
+                speech.governedAttempts.offer(nonce, request, usable, ReplyFocus.ext(ext), metadata)
+            }
+        }
+
+        @JavascriptInterface fun cancelGovernedReply(handle: String, nonce: String) { activity.runOnUiThread {
+            if (trustedPage(nonce)) speech.governedAttempts.cancel(nonce, handle)
+        } }
+
+        /** Distinct Summary channel: generation metadata is only a claim checked against native V2 authority. */
+        @JavascriptInterface fun governedSummaryVersion(): Int = 1
+
+        @JavascriptInterface fun offerGovernedSummary(request: String, b64: String, ext: String, generation: String?, nonce: String) {
+            val bytes = if (b64.length <= 3_000_000) try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { null } else null
+            activity.runOnUiThread {
+                if (!trustedPage(nonce)) return@runOnUiThread
+                val usable = bytes?.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 } ?: byteArrayOf()
+                speech.governedSummaryAttempts.offer(nonce, request, usable, ReplyFocus.ext(ext), WithdrawalAdmission.metadata(generation))
+            }
+        }
+
+        @JavascriptInterface fun cancelGovernedSummary(handle: String, nonce: String) { activity.runOnUiThread {
+            if (trustedPage(nonce)) speech.governedSummaryAttempts.cancel(nonce, handle)
+        } }
 
         /** Speech queue protocol version; the page feature-detects the calls below with it. */
         /** 2: playReplyChunk (chunked replies). */

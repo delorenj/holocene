@@ -43,14 +43,30 @@ private const val MAX_LEDGER = 32 * 1024 * 1024
 internal interface AutoWithdrawalSource {
     val routeId: String
     val enrollmentId: String
+    val wireVersion: String get() = "earshot-withdrawal.v1"
+    val installationId: String? get() = null
     fun snapshot(): String?
+    /** V2 implementers must capture timing before I/O. A cached read returns its ORIGINAL envelope. */
+    fun timedSnapshot(): TimedWithdrawalSnapshot? = null
     fun receipt(value: NativeWithdrawalReceipt): Boolean
 }
 
-internal class HttpAutoWithdrawalSource(private val transport: NativeWithdrawalTransport) : AutoWithdrawalSource {
+internal class HttpAutoWithdrawalSource(
+    private val transport: NativeWithdrawalTransport,
+    override val installationId: String? = null,
+    override val wireVersion: String = "earshot-withdrawal.v1",
+    clock: WithdrawalClock = SystemWithdrawalClock,
+) : AutoWithdrawalSource {
+    private val clock = WithdrawalClockHistory(clock)
+    init {
+        require(wireVersion in setOf("earshot-withdrawal.v1", "earshot-withdrawal.v2"))
+        require(wireVersion != "earshot-withdrawal.v2" ||
+            (installationId != null && Regex("[A-Za-z0-9_-]{1,128}").matches(installationId)))
+    }
     override val routeId get() = transport.routeId
     override val enrollmentId get() = transport.enrollmentId
-    override fun snapshot() = transport.snapshot()
+    override fun snapshot() = if (wireVersion == "earshot-withdrawal.v1") transport.snapshot() else null
+    override fun timedSnapshot() = if (wireVersion == "earshot-withdrawal.v2") transport.timedSnapshotV2(clock) else null
     override fun receipt(value: NativeWithdrawalReceipt) = transport.receipt(value)
 }
 
@@ -65,8 +81,20 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
     private val route = source.routeId
     private val enrollment = source.enrollmentId
     private val mutex = locks.computeIfAbsent(store.coordinationKey) { Any() }
+    val wireVersion get() = source.wireVersion
+    val installationId get() = source.installationId
+    @Volatile private var live: TimedWithdrawalSnapshot? = null
+    private var lastClock: Pair<Long, Long>? = null
+    private var lastTiming: WithdrawalTiming? = null
+    private var clockFailed = false
+    private var leaseStamp: Pair<Long, Long>? = null
+    private var leaseTiming: WithdrawalTiming? = null
 
-    private class Reader(override val routeId: String, override val enrollmentId: String) : WithdrawalAuthority {
+    fun timedCurrent(): TimedWithdrawalSnapshot? = live
+    private class Reader(override val routeId: String, override val enrollmentId: String,
+                         override val installationId: String?, override val wireVersion: String) : WithdrawalAuthority {
+        var timed: TimedWithdrawalSnapshot? = null
+        override fun readTimedSnapshot() = timed
         var raw = ""
         override fun readSnapshot() = raw
     }
@@ -74,7 +102,7 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
                                 val requests: Map<String, NativeWithdrawalReceipt>)
 
     private fun replay(ledger: AutoLedger): Replayed {
-        val reader = Reader(route, enrollment)
+        val reader = Reader(route, enrollment, installationId, wireVersion)
         val gate = WithdrawalAdmission(reader)
         val observed = mutableSetOf<String>()
         val requests = mutableMapOf<String, NativeWithdrawalReceipt>()
@@ -90,6 +118,8 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
                 require(requests.put(value.requestId, value).let { it == null || it == value })
             }
         }
+        // History establishes identity/revision facts ONLY. No monotonic validity survives reconstruction.
+        reader.timed = live?.takeIf { it.raw == ledger.history.lastOrNull() }
         require(ledger.outputs.values.all { it in observed })
         require(ledger.echoed.all { it in requests })
         return Replayed(gate, observed, requests)
@@ -101,16 +131,52 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
      * committed snapshot, or null (offline, unknown scope, regression, corrupt or missing store: all deny).
      */
     fun refreshed(): String? {
-        val raw = try { source.snapshot() } catch (_: Exception) { null } ?: return null
+        val timed: TimedWithdrawalSnapshot?
+        val raw: String?
+        try {
+            timed = if (wireVersion == "earshot-withdrawal.v2") source.timedSnapshot() else null
+            raw = if (wireVersion == "earshot-withdrawal.v2") timed?.raw else source.snapshot()
+        } catch (_: Exception) { live = null; return null }
+        if (raw == null) { live = null; return null }
         return synchronized(mutex) {
             try {
+                if (timed != null) {
+                    require(!clockFailed)
+                    val before = lastClock
+                    if (before != null && timed.timing !== lastTiming &&
+                        (timed.timing.startWall < before.first || timed.timing.startElapsed < before.second)) {
+                        clockFailed = true
+                        error("clock rollback between requests")
+                    }
+                    val now = timed.timing.checkpoint() ?: run { clockFailed = true; error("clock rollback") }
+                    if (before != null && (now.first < before.first || now.second < before.second)) {
+                        clockFailed = true
+                        error("clock rollback between responses")
+                    }
+                    lastTiming = timed.timing; lastClock = now
+                }
                 val old = decode(store.load())
                 val history = if (old.history.lastOrNull() == raw) old.history else old.history + raw
                 val next = old.copy(history = history)
-                replay(next)
+                val validated = replay(next) // durable anti-rollback, immutability and semantic equivalence
+                val stamp = validated.gate.leaseIdentity()
+                val originalTiming = if (stamp != null && timed != null) {
+                    if (stamp == leaseStamp) requireNotNull(leaseTiming)
+                    else {
+                        // A restart cannot revive the last persisted lease from another boot/process.
+                        // Obtain a newly ISSUED authenticated lease; never re-anchor old cached wire.
+                        val persisted = replay(old).gate.leaseIdentity()
+                        require(persisted == null || stamp.first > persisted.first)
+                        timed.timing
+                    }
+                } else null
+                live = originalTiming?.let { TimedWithdrawalSnapshot(raw, it) }
+                val gate = replay(next).gate
+                require(gate.isAvailable()) // delayed arrival cannot acquire a lease
                 if (history !== old.history) store.save(encode(next))
+                leaseStamp = stamp; leaseTiming = originalTiming
                 raw
-            } catch (_: Exception) { null }
+            } catch (_: Exception) { live = null; null }
         }
     }
     fun refresh(): Boolean = refreshed() != null

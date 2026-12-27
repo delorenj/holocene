@@ -60,6 +60,32 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(snap['withdrawals'][0]['generation'], g)
         self.assertEqual(self.p.cancel(a), 'withdrawn')
         with self.assertRaises(ValueError): self.publish(a)
+    def test_opt_in_v2_snapshot_binds_expiry_without_changing_v1(self):
+        attempt = self.prepare(); generation = self.publish(attempt)
+        legacy = self.snapshot()
+        self.assertEqual(legacy['version'], 'earshot-withdrawal.v1')
+        self.assertNotIn('expires_at', legacy['active'][0])
+        v2 = json.loads(self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2'))
+        self.assertEqual(v2['version'], 'earshot-withdrawal.v2')
+        self.assertEqual((v2['installation_id'], v2['issued_at'], v2['current_until']), ('device', 100000, 105000))
+        self.assertEqual(v2['active'][0]['generation'], generation)
+        self.assertEqual(v2['active'][0]['expires_at'], self.capture.deadline)
+        with self.assertRaises(ValueError):
+            self.a.snapshot('car', 'enroll', 'device', version='earshot-withdrawal.v3')
+        with self.assertRaises(ValueError):
+            self.a.snapshot('car', 'enroll', 'wrong', version='earshot-withdrawal.v2')
+        self.now = 200
+        expired = json.loads(self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2'))
+        self.assertEqual(expired['active'], [])
+        self.assertEqual(expired['withdrawals'][0]['generation'], generation)
+
+    def test_v2_rejects_inconsistent_summary_binding(self):
+        attempt = self.prepare(); self.publish(attempt)
+        with sqlite3.connect(self.a.path) as c:
+            c.execute("UPDATE summary_attempts SET sha=? WHERE attempt=?", ('0'*64, attempt))
+        with self.assertRaisesRegex(ValueError, 'deadline binding unavailable'):
+            self.a.snapshot('car', 'enroll', 'device', installation='device', version='earshot-withdrawal.v2')
+
     def test_mismatch_and_stale(self):
         with self.assertRaisesRegex(ValueError, 'text mismatch'):
             self.p.prepare(self.capture, 'entire narration', 'prefix', b'bytes', channel='summary', key='summary/a.ogg')

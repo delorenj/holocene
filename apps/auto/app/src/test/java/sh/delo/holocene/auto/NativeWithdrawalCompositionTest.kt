@@ -112,7 +112,7 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         assertEquals(bytes.toList(), file.readBytes().toList())
     }
 
-    @Test fun sourceHasNoClockNoParkedOnlyGateNoPageTrustAndNoProductionEnablement() {
+    @Test fun sourceHasNoPollingNoParkedOnlyGateNoPageTrustAndNoProductionEnablement() {
         val dir = File("src/main/java/sh/delo/holocene/auto")
         val native = listOf("AutoWithdrawalController.kt", "NativeAudioPath.kt", "NativeWithdrawal.kt", "AutoWithdrawalJournal.kt")
         val clocks = listOf("schedule(", "scheduleAtFixedRate", "scheduleWithFixedDelay", "newScheduled", "SystemClock.sleep", "LockSupport.park", "timer(", "fixedRateTimer", "Choreographer")
@@ -123,7 +123,9 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         }
         for (name in native) {
             val text = File(dir, name).readText()
-            for (token in listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(", "Looper", "Handler(") + clocks) {
+            // V2 controller uses an injected one-shot output deadline. It must never poll or auto-renew.
+            val prohibited = listOf("postDelayed", "Timer", "ScheduledExecutor", "AlarmManager", "WorkManager", "Thread.sleep", "delay(", "Looper", "Handler(") + clocks
+            for (token in prohibited) {
                 assertFalse("$name must not schedule anything ($token)", text.contains(token))
             }
             for (token in listOf("PadMode", "isDriving", "DRIVING", "parked")) {

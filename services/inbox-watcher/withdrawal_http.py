@@ -19,8 +19,10 @@ def server(adapter, host='127.0.0.1', port=0):
             pass
 
         def _run(self, method):
-            if self.path != '/v1/withdrawal' or len(self.headers.get_all('Authorization', [])) != 1:
+            if self.path not in ('/v1/withdrawal', '/v2/withdrawal') or len(self.headers.get_all('Authorization', [])) != 1:
                 return self._reply(400, b'')
+            if self.path == '/v2/withdrawal' and method != 'GET':
+                return self._reply(405, b'')
             if self.headers.get_all('Transfer-Encoding'):
                 self.close_connection = True
                 return self._reply(400, b'')
@@ -48,7 +50,10 @@ def server(adapter, host='127.0.0.1', port=0):
             if len(body) != n:
                 self.close_connection = True
                 return
-            code, result = adapter.handle(method, self.headers['Authorization'], body)
+            if self.path == '/v2/withdrawal':
+                code, result = adapter.handle(method, self.headers['Authorization'], body, version='earshot-withdrawal.v2')
+            else:
+                code, result = adapter.handle(method, self.headers['Authorization'], body)
             self._reply(code, result)
 
         def _reply(self, code, body):

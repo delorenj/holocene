@@ -87,6 +87,8 @@ data class Utterance @JvmOverloads constructor(
     /** Rechecked immediately before queued playback, for state-bound one-shot cues. */
     val stillValid: (() -> Boolean)? = null,
 ) {
+    /** Internal routing tag; never inferred from a page-controlled utterance id. */
+    internal var governedAttempt: Boolean = false
     /** Queue admission time, retained when the host waits for its TTS engine. */
     internal var admittedAt: Long = 0L
 }
