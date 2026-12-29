@@ -23,6 +23,11 @@ class InvalidProjection extends Error {}
 const record = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const timestamp = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
+function hasPrivateEvaluationContent(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasPrivateEvaluationContent);
+  if (!record(value)) return false;
+  return Object.entries(value).some(([key, child]) => /^(?:prompt|prompt_text|reply|reply_text|model_inputs?|request|content|rationale|instructions|error_message|raw|definitions)$/i.test(key) || hasPrivateEvaluationContent(child));
+}
 /** [prefix, upper) covering every string that starts with `prefix` under SQLite's binary collation. */
 export function typeRange(prefix: string): [string, string] | null {
   if (!prefix) return null;
@@ -122,6 +127,7 @@ export class EventStore {
     try {
       const parsed: unknown = JSON.parse(new TextDecoder().decode(delivery.data));
       if (!record(parsed) || typeof parsed.id !== "string" || !parsed.id || typeof parsed.type !== "string") throw new Error("invalid_envelope");
+      if (parsed.type.startsWith("bloodbank.evaluation.") && hasPrivateEvaluationContent(parsed)) throw new Error("invalid_envelope");
       event = parsed as BloodbankEvent;
     } catch { rejection = "invalid_envelope"; }
     this.db.exec("BEGIN IMMEDIATE");
@@ -393,7 +399,10 @@ export class EventStore {
   }
   events(filter: EventFilter = {}): CollectedEvent[] {
     const terms = ["cursor>?"]; const args: SQLInputValue[] = [filter.after ?? 0];
-    for (const key of ["type", "subject", "source"] as const) if (filter[key]) { terms.push(`${key}=?`); args.push(filter[key]!); }
+    for (const key of ["type", "subject", "source"] as const) if (filter[key]) {
+      if (key === "type" && filter.type!.endsWith(".")) { const range = typeRange(filter.type!)!; terms.push("type>=? AND type<?"); args.push(...range); }
+      else { terms.push(`${key}=?`); args.push(filter[key]!); }
+    }
     const result: CollectedEvent[] = []; let bytes = 0;
     const rows = this.db.prepare(`SELECT * FROM events WHERE ${terms.join(" AND ")} ORDER BY cursor LIMIT ?`).iterate(...args, Math.min(filter.limit ?? 100, 500));
     for (const row of rows) {

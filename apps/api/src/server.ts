@@ -39,6 +39,7 @@ import { registerMobileDeployHubRoutes } from "./mobile-deploy-hub.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
 import { registerWingmanRoutes } from "./wingman.js";
+import { registerEvaluationRoutes } from "./evaluations.js";
 import { registerHttpPolicy } from "./http-policy.js";
 import { enrollmentSafeRequestLog } from "./auto-enrollment-log.js";
 import { registerConfiguredAutoEnrollment } from "./auto-enrollment-config.js";
@@ -74,6 +75,7 @@ registerCandybarRoutes(app, { steward: stewardFeedOf(eventCollector) });
 registerProjectListRoute(app);
 registerAgentVoiceRoutes(app);
 registerProductsRoutes(app, createProductsDirectory(defaultProductsDeps(getRegisteredProjects)));
+registerEvaluationRoutes(app);
 registerGatewayRoutes(app);
 registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityDeps({ projects: getProjectActivityProjects, store: eventCollector.store, collection: () => eventCollector.status() })));
 // The registered device farm, read-only from the hub's own snapshot CLI (HOLOC-25).

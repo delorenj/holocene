@@ -33,7 +33,9 @@ click and each through `bb-emit`:
    or unknown run is refused locally (409/404) without publishing.
 
 It never publishes domain events, and no other command producer may be added
-without a further amendment here.
+without a further amendment here. An explicit operator assessment click is relayed
+to the platform evaluation inspector; the inspector owns persistence, outbox and
+publication. Holocene does not publish evaluation events.
 
 Separately from those three Bloodbank commands, Holocene performs **one operator
 action that is not a Bloodbank command** (Jarad, 2026-12-17): the Holocene Auto
