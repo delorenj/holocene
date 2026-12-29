@@ -1,48 +1,83 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
 import { Brand, ThemeToggle, useTheme } from "../hub/hub-app";
 import { HubShell } from "../hub/hub-shell";
 import { subscribeLiveStream, type StreamStatus } from "../hub/live-stream";
-import { operatorSignIn, readGenesisPrivate, submitEvaluationAssessment } from "../operator-auth/operator-auth";
-import { apiSearch, defaultFilters, filterSearch, matches, mergeRuns, parseFilters, runFromFrame, wording, type Filters, type Run } from "./model";
+import { apiSearch, defaultFilters, filterSearch, matches, mergeRuns, parseFilters, pendingRuns, runFromFrame, stamp, wording, type Filters, type Run } from "./model";
+import { LogTable } from "./log-table";
+import { Inspector } from "./inspector";
+import { Coverage, Summary, type Overview } from "./summary-coverage";
 
-type Obj = Record<string, any>;
-type Overview = { list: { evaluations: Run[]; next: string | null } | null; summary: Obj | null; configured: { evaluators: Obj[] } | null; errors: Obj[] };
-const stamp = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString() : "unknown";
-const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "unknown";
-const pct = (v: number | null) => v == null ? "unknown" : `${num(v * 100)}%`;
-function RunFacts({ run }: { run: Run }) { return <><p>{stamp(run.timing.admitted_at)} · {run.source.project_id ?? "project unknown"} · {run.source.carrier ?? "agent unknown"} · {run.trigger.event_type ?? "trigger unknown"}</p><p><strong>{wording(run.status)}</strong> · {run.reason ? wording(run.reason) : "No reason reported"}{run.retrying ? " · retrying" : ""}</p><ul>{run.results.map(b => <li key={b.bucket_id}>{b.bucket_id}: {wording(b.disposition)} · {pct(b.probability)} against {pct(b.threshold)}{b.reason ? ` · ${wording(b.reason)}` : ""}</li>)}</ul><p>{num(run.usage.attempts)} requests · input {num(run.usage.input_tokens)} / output {num(run.usage.output_tokens)} tokens · {num(run.usage.latency_ms_total)} ms request time</p></>; }
 export function EvaluationsApp() {
-  const [theme, toggle] = useTheme();
+  const [theme, toggleTheme] = useTheme();
   const [filters, setFilters] = useState<Filters>(defaultFilters);
-  const [overview, setOverview] = useState<Overview>(); const [rows, setRows] = useState<Run[]>([]); const [queue, setQueue] = useState<Run[]>([]);
-  const [paused, setPaused] = useState(false); const pausedRef = useRef(false); const [status, setStatus] = useState<StreamStatus>("connecting"); const [detail, setDetail] = useState(""); const [last, setLast] = useState<string>(); const [error, setError] = useState(false); const [selected, setSelected] = useState<Run>();
+  const [overview, setOverview] = useState<Overview>();
+  const [rows, setRows] = useState<Run[]>([]); const rowsRef = useRef<Run[]>([]);
+  const [queue, setQueue] = useState<Run[]>([]); const queueRef = useRef<Run[]>([]);
+  const [paused, setPaused] = useState(false); const pausedRef = useRef(false);
+  const [status, setStatus] = useState<StreamStatus>("connecting"); const [detail, setDetail] = useState("");
+  const [last, setLast] = useState<string>(); const [error, setError] = useState(false); const [selected, setSelected] = useState<Run>();
+  const [next, setNext] = useState<string | null>(null); const [loadingMore, setLoadingMore] = useState(false);
+  const queryRef = useRef(""); const generation = useRef(0); const paginated = useRef(false); const timer = useRef<ReturnType<typeof setTimeout>>();
+  const setVisible = (value: Run[]) => { rowsRef.current = value; setRows(value); };
+  const setPending = (value: Run[]) => { queueRef.current = value; setQueue(value); };
+  const accept = useCallback((incoming: Run[]) => {
+    if (pausedRef.current) setPending(pendingRuns(rowsRef.current, queueRef.current, incoming));
+    else setVisible(mergeRuns(rowsRef.current, incoming));
+  }, []);
   useEffect(() => { const sync = () => setFilters(parseFilters(location.search)); sync(); window.addEventListener("popstate", sync); return () => window.removeEventListener("popstate", sync); }, []);
-  const change = (key: keyof Filters, value: string) => { const next = { ...filters, [key]: value }; setFilters(next); history.replaceState(null, "", `?${filterSearch(next)}`); };
-  const reload = useCallback(async () => { try { const res = await fetch(`/api/modules/evaluations/overview?${apiSearch(filters)}`, { cache: "no-store" }); if (!res.ok) throw new Error(); const data = await res.json() as Overview; setOverview(data); if (data.list) { if (pausedRef.current) setQueue(old => mergeRuns(old, data.list!.evaluations)); else setRows(old => mergeRuns(data.list!.evaluations, old)); } setError(false); } catch { setError(true); } }, [filters]);
-  useEffect(() => { void reload(); }, [reload]);
-  useEffect(() => subscribeLiveStream({ url: "/api/events/stream?type=bloodbank.evaluation.", events: ["ready", "reset", "bloodbank-event"], onStatus: (s, d) => { setStatus(s); setDetail(d ?? ""); if (s === "live") void reload(); }, onEvent: (name, data) => { if (name === "reset") { void reload(); return; } if (name !== "bloodbank-event") return; setLast(new Date().toISOString()); const run = runFromFrame(data); if (run) { if (pausedRef.current) setQueue(q => mergeRuns(q, [run])); else setRows(r => mergeRuns(r, [run])); } void reload(); } }), [reload]);
-  const togglePause = () => { if (pausedRef.current) { setRows(r => mergeRuns(r, queue)); setQueue([]); } pausedRef.current = !pausedRef.current; setPaused(pausedRef.current); };
-  const shown = rows.filter(r => matches(r, filters)); const summary = overview?.summary; const usage = summary?.usage; const cycles = summary?.cycles;
-  return <div className="hub-root" data-theme={theme}><HubShell current="evaluations"><Brand /><div className="hub-header-end"><span>{status}{detail ? ` · ${detail}` : ""}</span><ThemeToggle theme={theme} onToggle={toggle} /></div></HubShell><main className="hub-body ev-body" id="hub-content" tabIndex={-1}><div className="hub-lede"><h1>Evaluation journal</h1><p>Every recorded classifier cycle, including gaps and negative results.</p><p role="status">Feed: {status}{detail ? ` · ${detail}` : ""} · last event {stamp(last)}{paused ? ` · paused, ${queue.length} cycles waiting` : ""}</p>{error && <p role="alert">Overview unavailable. Showing any previously received rows as stale.</p>}{overview?.errors?.map((e, i) => <p role="status" key={i}>{e.part}: unavailable ({e.code})</p>)}</div>
-  <div className="ev-filters"><label>Window<select value={filters.window} onChange={e => change("window", e.target.value)}><option value="1h">1 hour</option><option value="24h">24 hours</option><option value="7d">7 days</option><option value="31d">31 days</option></select></label>{([['project','Project'],['cli','Agent'],['bucket','Bucket']] as const).map(([k,l]) => <label key={k}>{l}<input value={filters[k]} onChange={e => change(k,e.target.value)} placeholder="All" /></label>)}<label>Status<select value={filters.status} onChange={e => change("status",e.target.value)}><option value="">All</option>{["waiting","completed","partial","failed","excluded","gap","rejected","invalidated"].map(s => <option value={s} key={s}>{wording(s)}</option>)}</select></label><button className="hub-btn" onClick={togglePause}>{paused ? "Resume" : "Pause"}</button><button className="hub-btn" onClick={() => void reload()}>Refresh</button></div>
-  <section aria-label="Window summary" className="ev-summary"><div><strong>{num(cycles?.total)}</strong><span>cycles</span></div><div><strong>{num(cycles?.evaluated)}</strong><span>evaluated</span></div><div><strong>{num(cycles?.per_minute)}</strong><span>per minute</span></div><div><strong>{num(summary?.attempts?.total)}</strong><span>requests</span></div><div><strong>{usage?.input_tokens != null && usage?.output_tokens != null && cycles?.evaluated ? num((usage.input_tokens + usage.output_tokens) / cycles.evaluated) : "unknown"}</strong><span>tokens / evaluated cycle · reported by {num(usage?.attempts_with_tokens)} of {num(usage?.attempts)} requests</span></div><div><strong>{usage?.cost_usd == null ? "not reported" : `$${num(usage.cost_usd)}`}</strong><span>reported cost</span></div><div><strong>{num(summary?.latency_ms?.p50)} / {num(summary?.latency_ms?.p95)} ms</strong><span>latency p50 / p95</span></div></section>
-  <section><h2>Live log</h2>{!overview && !rows.length ? <p>Loading evaluations…</p> : !shown.length ? <p>No cycles match this window and filters.</p> : <ol className="ev-log">{shown.map(run => <li key={run.evaluation_id}><button className="ev-row" onClick={() => setSelected(run)}><RunFacts run={run} /></button></li>)}</ol>}{overview?.list?.next && <p>More history is available; narrow the window to see it.</p>}</section>
-  <Coverage summary={summary} configured={overview?.configured} /><Inspector run={selected} onClose={() => setSelected(undefined)} onChanged={() => void reload()} />
-  </main></div>;
-}
-function Coverage({ summary, configured }: { summary: Obj | null | undefined; configured: Overview['configured'] | undefined }) { const coverage: Obj[] = summary?.coverage ?? []; const sources: Obj[] = configured?.evaluators?.flatMap(e => e.sources ?? []) ?? []; const names = [...new Set([...coverage.map(c => c.cli), ...sources.map(s => s.carrier)])].filter(Boolean); return <section><h2>Agent coverage</h2><p>Configured support and observed activity are different; silence does not mean an agent is covered.</p>{!summary && <p>Observed coverage unavailable.</p>}{!configured && <p>Configured coverage unavailable.</p>}<div className="ev-table"><table><thead><tr><th>Agent</th><th>Configured</th><th>Observed started / completed</th><th>Eligible</th><th>Evaluated</th><th>Last observed</th><th>Last evaluated</th></tr></thead><tbody>{names.map(name => { const c = coverage.find(x => x.cli === name); const support = sources.filter(x => x.carrier === name).map(x => x.support).join(", "); const eligible = c && [c.admitted,c.excluded,c.gap,c.rejected].every(x => typeof x === "number") ? c.admitted - c.excluded - c.gap - c.rejected : null; return <tr key={name}><th>{name}</th><td>{support || "unknown"}</td><td>{num(c?.observed_started)} / {num(c?.observed_completed)}</td><td>{num(eligible)}</td><td>{num(c?.evaluated)}</td><td>{stamp(c?.last_observed_at)}</td><td>{stamp(c?.last_evaluated_at)}</td></tr>; })}</tbody></table></div></section>; }
-function Inspector({ run, onClose, onChanged }: { run?: Run; onClose: () => void; onChanged: () => void }) {
-  const [token, setToken] = useState<string>(); const [data, setData] = useState<Obj>(); const [error, setError] = useState(""); const button = useRef<HTMLDivElement>(null); const clientId = process.env.NEXT_PUBLIC_HOLOCENE_AUTO_GOOGLE_AUDIENCE ?? "";
-  useEffect(() => { if (!run || token || !clientId || !button.current) return; const controller = new AbortController(); void operatorSignIn(button.current, clientId, setToken, () => setError("Sign-in unavailable."), controller.signal).catch(() => { if (!controller.signal.aborted) setError("Sign-in unavailable."); }); return () => controller.abort(); }, [run, token, clientId]);
-  const load = useCallback(async () => { if (!run || !token) return; setError(""); try { const res = await readGenesisPrivate(`/api/modules/evaluations/private/${run.evaluation_id}`, token); if (!res.ok) throw new Error(); const body = await res.json(); if (body.evaluation_id !== run.evaluation_id) throw new Error(); setData(body); } catch { setError("Private evidence unavailable. Try again."); } }, [run, token]);
-  useEffect(() => { setData(undefined); void load(); }, [load]);
-  return <Dialog.Root open={!!run} onOpenChange={open => { if (!open) { setData(undefined); onClose(); } }}><Dialog.Overlay className="ev-overlay"/><Dialog.Content className="ev-panel"><Dialog.Title>Evaluation detail</Dialog.Title><Dialog.Description>Public results and private evidence for this cycle.</Dialog.Description><Dialog.Close className="hub-btn">Close</Dialog.Close>{run && <><RunFacts run={run}/><p>Evaluation {run.evaluation_id} · revision {run.revision}</p>{!token ? <><p>{clientId ? "Sign in to inspect private evidence and record a judgment." : "Operator sign-in is not configured."}</p><div ref={button}/></> : <button className="hub-btn" onClick={() => setToken(undefined)}>Sign out</button>}{error && <p role="alert">{error} {token && <button onClick={() => void load()}>Retry</button>}</p>}{data && <><Evidence title="Exact model requests" value={data.model_inputs} /><Evidence title="Bucket questions, criteria and thresholds" value={data.definitions}/><Evidence title="Surrounding source events" value={data.sources}/><Evidence title="Revision history" value={data.revisions}/><Evidence title="Attempts" value={data.run?.attempts}/><Evidence title="Stored judgments" value={data.assessments}/><Judgment key={`${run.evaluation_id}:${run.revision}`} run={run} token={token!} assessments={data.assessments ?? []} onSaved={() => { void load(); onChanged(); }}/></>}</>}</Dialog.Content></Dialog.Root>;
-}
-function Evidence({ title, value }: { title: string; value: unknown }) { return <section className="ev-evidence"><h3>{title}</h3>{Array.isArray(value) && !value.length ? <p>None reported.</p> : value == null ? <p>Unknown or unavailable.</p> : <pre>{JSON.stringify(value, null, 2)}</pre>}</section>; }
-function Judgment({ run, token, assessments, onSaved }: { run: Run; token: string; assessments: Obj[]; onSaved: () => void }) {
-  const [bucket, setBucket] = useState(""); const [note, setNote] = useState(""); const [message, setMessage] = useState(""); const [pending, setPending] = useState<Obj>(); const [busy, setBusy] = useState(false);
-  const send = async (verdict: string) => { const prior = [...assessments].reverse().find(a => (a.bucket_id ?? "") === bucket); const body = pending ?? { assessment_id: crypto.randomUUID(), revision: run.revision, bucket_id: bucket || null, verdict, rationale: note || null, supersedes: prior?.assessment_id ?? null }; setPending(body); setBusy(true); try { const res = await submitEvaluationAssessment(`/api/modules/evaluations/private/${run.evaluation_id}/assessments`, body, token); if (!res.ok) throw new Error(); const result = await res.json(); setPending(undefined); setMessage(result.published === false ? "Saved and still being sent." : "Judgment saved."); onSaved(); } catch { setMessage("Could not confirm save. Retry will use the same judgment ID."); } finally { setBusy(false); } };
-  return <section><h3>Your judgment</h3><p>This records a separate assessment; it does not change the classifier result.</p><label>Scope <select disabled={!!pending} value={bucket} onChange={e => setBucket(e.target.value)}><option value="">Whole cycle</option>{run.results.map(b => <option key={b.bucket_id} value={b.bucket_id}>{b.bucket_id}</option>)}</select></label><label>Optional note<textarea disabled={!!pending} maxLength={4000} value={note} onChange={e => setNote(e.target.value)}/></label><div className="ev-actions">{pending ? <button className="hub-btn" disabled={busy} onClick={() => void send(pending.verdict)}>Retry judgment</button> : [["valid","Right"],["invalid","Wrong"],["uncertain","Not sure"]].map(([value,label]) => <button className="hub-btn" key={value} disabled={busy} onClick={() => void send(value)}>{label}</button>)}</div>{message && <p role="status">{message}</p>}</section>;
+  const change = (key: keyof Filters, value: string) => { const updated = { ...filters, [key]: value }; setFilters(updated); history.replaceState(null, "", `?${filterSearch(updated)}`); };
+  const reload = useCallback(async (reset = false) => {
+    const current = ++generation.current;
+    const query = reset || !queryRef.current ? apiSearch(filters) : queryRef.current; queryRef.current = query;
+    try {
+      const response = await fetch(`/api/modules/evaluations/overview?${query}`, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const data = await response.json() as Overview;
+      if (current !== generation.current) return;
+      setOverview(data); setError(false);
+      if (data.list) {
+        if (reset && !pausedRef.current) setVisible(data.list.evaluations);
+        else accept(data.list.evaluations);
+        if (!paginated.current) setNext(data.list.next);
+      }
+    } catch { if (current === generation.current) setError(true); }
+  }, [filters, accept]);
+  useEffect(() => { setVisible([]); setPending([]); setNext(null); paginated.current = false; void reload(true); return () => { generation.current++; }; }, [reload]);
+  useEffect(() => {
+    const scheduleRefresh = () => { if (!timer.current) timer.current = setTimeout(() => { timer.current = undefined; void reload(); }, 5000); };
+    const stop = subscribeLiveStream({ url: "/api/events/stream?type=bloodbank.evaluation.", events: ["ready", "reset", "bloodbank-event"], onStatus: (s, d) => { setStatus(s); setDetail(d ?? ""); if (s === "live") scheduleRefresh(); }, onEvent: (name, data) => {
+      if (name === "reset") { void reload(); return; }
+      if (name !== "bloodbank-event") return;
+      setLast(new Date().toISOString()); const run = runFromFrame(data); if (run) accept([run]); scheduleRefresh();
+    } });
+    return () => { stop(); clearTimeout(timer.current); timer.current = undefined; };
+  }, [reload, accept]);
+  const loadMore = async () => {
+    if (!next || loadingMore) return;
+    const current = generation.current; setLoadingMore(true);
+    try {
+      const params = new URLSearchParams(queryRef.current); params.set("before", next);
+      const response = await fetch(`/api/modules/evaluations/overview?${params}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(); const data = await response.json() as Overview;
+      if (current !== generation.current) return;
+      if (!data.list) throw new Error();
+      // Historical pages are deliberately visible even while the live feed is paused.
+      setVisible(mergeRuns(rowsRef.current, data.list.evaluations));
+      paginated.current = true; setPending(pendingRuns(rowsRef.current, [], queueRef.current)); setNext(data.list.next); setError(false);
+    } catch { setError(true); } finally { setLoadingMore(false); }
+  };
+  const togglePause = () => { if (pausedRef.current) { setVisible(mergeRuns(rowsRef.current, queueRef.current)); setPending([]); } pausedRef.current = !pausedRef.current; setPaused(pausedRef.current); };
+  const shown = rows.filter(r => matches(r, filters));
+  return <div className="hub-root" data-theme={theme}><HubShell current="evaluations"><Brand/><div className="hub-header-end"><span>{status}</span><ThemeToggle theme={theme} onToggle={toggleTheme}/></div></HubShell>
+    <main className="hub-body ev-body" id="hub-content" tabIndex={-1}><div className="hub-lede"><h1>Evaluation journal</h1><p>Every recorded classifier cycle, including gaps and negative results.</p><p role="status">Feed: {status}{detail && ` · ${detail}`} · last event {stamp(last)}{paused && ` · paused, ${queue.length} cycles waiting`}</p>{error && <p role="alert">Some journal data could not be loaded. Previously received rows may be stale.</p>}{overview?.errors?.map((e, i) => <p role="status" key={i}>{e.part}: unavailable ({e.code})</p>)}</div>
+      <div className="ev-filters"><label>Window<select value={filters.window} onChange={e => change("window", e.target.value)}><option value="1h">1 hour</option><option value="24h">24 hours</option><option value="7d">7 days</option><option value="31d">31 days</option></select></label>
+        {([['project','Project'],['cli','Agent'],['bucket','Bucket']] as const).map(([k,l]) => <label key={k}>{l}<input value={filters[k]} onChange={e => change(k,e.target.value)} placeholder="All" /></label>)}
+        <label>Status<select value={filters.status} onChange={e => change("status",e.target.value)}><option value="">All</option>{["waiting","completed","partial","failed","excluded","gap","rejected","invalidated"].map(s => <option value={s} key={s}>{wording(s)}</option>)}</select></label>
+        <label>Bucket outcome<select value={filters.disposition} onChange={e => change("disposition",e.target.value)}><option value="">All</option>{["matched","no_match","not_evaluated","pending","failed","disabled"].map(s => <option value={s} key={s}>{wording(s)}</option>)}</select></label>
+        <button className="hub-btn" onClick={togglePause}>{paused ? "Resume" : "Pause"}</button><button className="hub-btn" onClick={() => void reload()}>Refresh</button>
+      </div>
+      <Summary summary={overview?.summary}/><section><h2>Live log</h2><LogTable runs={shown} loading={!overview && !rows.length} onSelect={setSelected}/>{next && <button className="hub-btn ev-more" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? "Loading…" : "Load older evaluations"}</button>}</section>
+      <Coverage summary={overview?.summary} configured={overview?.configured}/><Inspector run={selected} onClose={() => setSelected(undefined)} onChanged={() => void reload()}/>
+    </main></div>;
 }

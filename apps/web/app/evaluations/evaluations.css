@@ -11,6 +11,12 @@
 .ev-row { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; border-top: 1px solid currentColor; padding: .75rem; cursor: pointer; }
 .ev-row:hover, .ev-row:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .ev-row p { margin: .35rem 0; }
+.ev-muted, .ev-trigger { opacity: .72; font-size: .88rem; }
+.ev-inspect { display: block; margin-top: .65rem; font-weight: 600; }
+.ev-more { margin-top: 1rem; }
+.ev-panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.ev-panel-heading > div { min-width: 0; }
+.ev-panel-heading h2 { margin: 0; }
 .ev-row ul { margin: .5rem 0; padding-left: 1.25rem; }
 .ev-table { overflow-x: auto; }
 .ev-table table { border-collapse: collapse; width: 100%; text-align: left; }
