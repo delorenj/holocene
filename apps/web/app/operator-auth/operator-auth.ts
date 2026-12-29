@@ -62,6 +62,11 @@ export async function operatorSignIn(element: HTMLElement, clientId: string, onC
   } catch (error) { cleanup(); throw error; }
 }
 
+export function submitEvaluationAssessment(path: string, assessment: unknown, credential: string, signal?: AbortSignal): Promise<Response> {
+  return fetch("/api/operator-assessment", { method: "POST", credentials: "same-origin", cache: "no-store", signal,
+    headers: { "content-type": "application/json", authorization: `Bearer ${credential}` }, body: JSON.stringify({ path, assessment }) });
+}
+
 export function readGenesisPrivate(path: string, credential: string, signal?: AbortSignal): Promise<Response> {
   return fetch("/api/operator-private-read", { method: "POST", credentials: "same-origin", cache: "no-store", signal,
     headers: { "content-type": "application/json", authorization: `Bearer ${credential}` }, body: JSON.stringify({ path }) });

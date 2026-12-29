@@ -15,6 +15,10 @@ test("forwarder has an exact origin, body and semantic path boundary before upst
     for (const request of [make({ path }, { origin: "null" }), make({ path }, { origin: "https://evil.example" }), make({ path }, { origin: "" }), make({ path }, { authorization: "" }), make({ path }, { "sec-fetch-site": "cross-site" }), make({ path }, { "content-type": "text/plain" }), make({ path: path + "?" }), make({ path: path + "/" }), make({ path: "/api/modules/genesis/clients/a%3Ab/context" }), make({ path, extra: true }), make({ path }, {}, "https://operator.example/api/operator-private-read?x=1")]) {
       const result = await forwardPrivateRead(request); assert.notEqual(result.status, 200); assert.equal(calls, 0); assert.match(result.headers.get("cache-control") ?? "", /no-store/);
     }
+    const evaluation = "/api/modules/evaluations/private/01234567-89ab-cdef-0123-456789abcdef";
+    assert.equal((await forwardPrivateRead(make({ path: evaluation + "/assessments" }))).status, 400);
+    assert.equal((await forwardPrivateRead(make({ path: evaluation }))).status, 200);
+    calls = 0;
     const result = await forwardPrivateRead(make({ path }));
     assert.equal(result.status, 200); assert.equal(calls, 1); assert.equal(destination, `http://127.0.0.1:1${path}`); assert.equal((forwarded?.headers as Record<string, string>).origin, origin);
     for (const media of ["application/jsonp", "application/json-anything", "text/html"]) {

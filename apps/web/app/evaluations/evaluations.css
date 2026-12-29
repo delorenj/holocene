@@ -1,0 +1,24 @@
+.ev-body { max-width: 1500px; }
+.ev-body section { margin: 2rem 0; }
+.ev-filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+.ev-filters label, .ev-panel label { display: grid; gap: .3rem; }
+.ev-filters input, .ev-filters select, .ev-panel select, .ev-panel textarea { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 4px; padding: .5rem; max-width: 100%; }
+.ev-summary { display: flex; flex-wrap: wrap; gap: 1rem; border-block: 1px solid currentColor; padding: 1rem 0; }
+.ev-summary div { display: grid; gap: .25rem; flex: 1 1 130px; }
+.ev-summary strong { font-size: 1.25rem; }
+.ev-summary span { font-size: .8rem; }
+.ev-log { list-style: none; margin: 0; padding: 0; }
+.ev-row { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; border-top: 1px solid currentColor; padding: .75rem; cursor: pointer; }
+.ev-row:hover, .ev-row:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.ev-row p { margin: .35rem 0; }
+.ev-row ul { margin: .5rem 0; padding-left: 1.25rem; }
+.ev-table { overflow-x: auto; }
+.ev-table table { border-collapse: collapse; width: 100%; text-align: left; }
+.ev-table th, .ev-table td { border-bottom: 1px solid currentColor; padding: .5rem; vertical-align: top; }
+.ev-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 100; }
+.ev-panel { position: fixed; z-index: 101; inset: 0 0 0 auto; width: min(720px, 100%); overflow: auto; padding: 1.5rem; background: var(--surface); color: var(--ink); box-shadow: 0 0 2rem #0005; }
+.ev-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+.ev-panel textarea { width: 100%; min-height: 5rem; }
+.ev-panel label { margin: .75rem 0; }
+.ev-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+@media (max-width: 600px) { .ev-panel { width: 100%; padding: 1rem; } .ev-filters label { flex: 1 1 140px; } }

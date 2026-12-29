@@ -22,6 +22,7 @@ export const NAV_GROUPS: Array<{ id: string; label: string; items: NavItem[] }> 
     { id: "artifacts", label: "Artifacts", href: "/artifacts", icon: "artifacts" }
   ] },
   { id: "system", label: "System", items: [
+    { id: "evaluations", label: "Evaluations", href: "/evaluations", icon: "hooks" },
     { id: "gateway", label: "Gateway", href: "/gateway", icon: "hooks" },
     { id: "mobile", label: "Mobile", href: "/mobile", icon: "mobile" },
     { id: "auto-enroll", label: "Approve installation", href: "/auto/enroll", icon: "mobile" },

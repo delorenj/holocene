@@ -1,9 +1,10 @@
+const EVALUATION_PATH = /^\/api\/modules\/evaluations\/private\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PATH = /^\/api\/modules\/(?:genesis\/(?:roster|clients\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\/context)|project-activity\/[a-z0-9][a-z0-9._-]{0,99}\/source\/(?:1h|24h|3d)\/[A-Za-z0-9][A-Za-z0-9:._-]{0,159})$/;
 const reply = (status: number, error: string) => Response.json({ error }, { status, headers: { "Cache-Control": "private, no-store" } });
 const BODY_TIMEOUT_MS = 2000;
 const RESPONSE_LIMIT = 1024 * 1024;
 
-async function boundedRead(stream: ReadableStream<Uint8Array>, limit: number, signal: AbortSignal): Promise<Uint8Array> {
+export async function boundedRead(stream: ReadableStream<Uint8Array>, limit: number, signal: AbortSignal): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = []; let size = 0;
   let abort!: () => void;
@@ -48,7 +49,7 @@ export async function forwardPrivateRead(request: Request): Promise<Response> {
     if (inputSignal.aborted) return reply(400, "invalid_request");
     const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1 ||
-        typeof (data as { path?: unknown }).path !== "string" || !PATH.test((data as { path: string }).path)) return reply(400, "invalid_request");
+        typeof (data as { path?: unknown }).path !== "string" || !(PATH.test((data as { path: string }).path) || EVALUATION_PATH.test((data as { path: string }).path))) return reply(400, "invalid_request");
     const path = (data as { path: string }).path;
     const internal = (process.env.HOLOCENE_API_INTERNAL_URL ?? "http://localhost:4000").replace(/\/$/, "");
     const upstreamSignal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
@@ -56,7 +57,7 @@ export async function forwardPrivateRead(request: Request): Promise<Response> {
       headers: { authorization: bearer, origin } });
     if (!upstream.ok) return reply(upstream.status === 403 ? 403 : 503, upstream.status === 403 ? "forbidden" : "unavailable");
     if ((upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json" || !upstream.body) return reply(503, "unavailable");
-    const body = await boundedRead(upstream.body, RESPONSE_LIMIT, upstreamSignal);
+    const body = await boundedRead(upstream.body, EVALUATION_PATH.test(path) ? 8 * RESPONSE_LIMIT : RESPONSE_LIMIT, upstreamSignal);
     if (upstreamSignal.aborted) return reply(503, "unavailable");
     const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
     JSON.parse(text);
