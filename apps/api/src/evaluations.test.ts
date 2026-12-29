@@ -31,6 +31,11 @@ test("private authorization, alias policy, socket replay and safe failures", asy
     res.end(JSON.stringify({ model_inputs: [{ request: "private" }] }));
   });
   await new Promise<void>(resolve => server.listen(socket, resolve));
+  const oldCandy = process.env.CANDYSTORE_API_URL;
+  const candy = createServer((_req, res) => { res.statusCode = 503; res.end(); });
+  await new Promise<void>(resolve => candy.listen(0, "127.0.0.1", resolve));
+  const address = candy.address(); if (!address || typeof address === "string") throw new Error("bad fixture address");
+  process.env.CANDYSTORE_API_URL = `http://127.0.0.1:${address.port}`;
   const app = Fastify(); registerHttpPolicy(app); registerEvaluationRoutes(app, { socketPath: socket, auth });
   try {
     assert.equal((await app.inject({ url: path })).statusCode, 403);
@@ -45,7 +50,7 @@ test("private authorization, alias policy, socket replay and safe failures", asy
     oversized = true; assert.deepEqual((await app.inject({ url: path, headers })).json(), { error: "inspector_unavailable" });
     assert.equal((await app.inject({ method: "POST", url: path + "/assessments", headers, payload: { ...body, verdict: "bad" } })).statusCode, 400);
     const overview = await app.inject({ url: "/api/modules/evaluations/overview" }); assert.equal(overview.statusCode, 200); assert.doesNotMatch(overview.body, /secret/); assert.ok(overview.json().errors.some((e: { part: string }) => e.part === "list"));
-  } finally { await app.close(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
+  } finally { await app.close(); await new Promise<void>(resolve => server.close(() => resolve())); await new Promise<void>(resolve => candy.close(() => resolve())); if (oldCandy === undefined) delete process.env.CANDYSTORE_API_URL; else process.env.CANDYSTORE_API_URL = oldCandy; rmSync(dir, { recursive: true, force: true }); }
   const unavailable = Fastify(); registerEvaluationRoutes(unavailable, { socketPath: socket, auth });
   assert.deepEqual((await unavailable.inject({ url: path, headers })).json(), { error: "inspector_unavailable" }); await unavailable.close();
 });
