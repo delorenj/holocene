@@ -34,6 +34,7 @@ export function Evidence({ data }: { data: Obj }) {
     <Section title="What the model read">
       {inputs.length ? <><p>This is exactly what was sent, and all the model knew.</p><Texts value={inputs[0].request.state?.conversation ?? {}} />
         <Raw label={`Full request${inputs.length > 1 ? `s (${inputs.length})` : ""}`} value={inputs.map(i => i.request)} /></>
+        : asked.some(r => r.probability != null) ? <p>This turn was judged before requests were kept, so what was sent is unknown.</p>
         : <p>Nothing was sent to the model{run.reason ? `: ${reasonText(run.reason).toLowerCase()}` : ""}.</p>}
     </Section>
     <Section title="What it was asked, and what it answered">
@@ -46,7 +47,7 @@ export function Evidence({ data }: { data: Obj }) {
           {question ? <><p>{question.instructions}</p>
             <dl><dt>Counts as a match</dt><dd>{question.criteria?.true}</dd><dt>Does not count</dt><dd>{question.criteria?.false}</dd></dl>
             <p className="ev-small">Version {question.version}, needs {pct(question.threshold)}</p></> : <p>The question text is not available.</p>}
-          {verdict && <p><b>You said: {verdictText(verdict.verdict)}</b>{verdict.rationale && `. ${verdict.rationale}`}</p>}
+          {verdict && <p><b>You said{verdict.evaluation_revision < run.revision && ` about revision ${verdict.evaluation_revision}`}: {verdictText(verdict.verdict)}</b>{verdict.rationale && `. ${verdict.rationale}`}</p>}
         </article>;
       })}
       {!asked.length && <p>No bucket was asked.</p>}
@@ -64,7 +65,7 @@ export function Evidence({ data }: { data: Obj }) {
     <Section title="Requests">
       {run.attempts.length ? <div className="ev-table"><table><thead><tr><th>Started</th><th>Outcome</th><th>Model</th><th>Tokens in / out</th><th>Time</th></tr></thead>
         <tbody>{run.attempts.map(a => <tr key={a.attempt_id}><td>{stamp(a.started_at)}</td><td>{a.outcome === "succeeded" ? "Answered" : a.outcome === "failed" ? `Failed: ${reasonText(a.error_code)}` : "Unknown"}</td>
-          <td>{a.returned_model ?? a.requested_model}</td><td>{num(a.input_tokens)} / {num(a.output_tokens)}</td><td>{num(a.latency_ms)} ms</td></tr>)}</tbody></table></div> : <p>No request was made.</p>}
+          <td>{a.returned_model ?? a.requested_model}</td><td>{num(a.input_tokens)} / {num(a.output_tokens)}</td><td>{num(a.latency_ms)} ms</td></tr>)}</tbody></table></div> : <p>{asked.some(r => r.probability != null) ? "The requests were not recorded." : "No request was made."}</p>}
       {run.usage.attempts > run.attempts.length && <p className="ev-small">Showing the latest {run.attempts.length} of {num(run.usage.attempts)} requests.</p>}
     </Section>
     <Section title="History">

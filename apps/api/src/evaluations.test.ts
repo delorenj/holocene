@@ -64,5 +64,12 @@ test("evaluation prefix replay and private event rejection", () => {
     const add = (sequence: number, type: string, data: unknown) => store.ingest({ stream: "test", sequence, subject: "test", data: new TextEncoder().encode(JSON.stringify({ id: String(sequence), type, data })) });
     add(1, "bloodbank.evaluation.run.recorded", { revision: 1 }); add(2, "bloodbank.other", {}); add(3, "bloodbank.evaluation.assessment.recorded", { prompt_text: "private" });
     assert.equal(store.events({ type: "bloodbank.evaluation." }).length, 1); assert.equal(store.events({ type: "bloodbank.evaluation.", after: 1 }).length, 0); assert.equal(store.rejectedCount, 1);
+    const run = "bloodbank.evaluation.run.recorded";
+    const refused: [string, unknown][] = [[run, { prior_reply: "private" }], [run, { results: [{ bucket_id: "a", answer: "private" }] }], [run, { usage: { note: { text: "private" } } }],
+      [run, { reason: "x".repeat(513) }], [run, { reason: { text: "private" } }], [run, "private ".repeat(100)], ["bloodbank.evaluation.other.recorded", {}]];
+    refused.forEach(([type, data], i) => add(10 + i, type, data));
+    assert.equal(store.rejectedCount, 1 + refused.length); assert.equal(store.events({ type: "bloodbank.evaluation." }).length, 1);
+    add(30, run, { evaluator: { id: "a", version: "1" }, taxonomy: null, source: { event_ids: ["x"] }, input: { gaps: ["a_gap"] }, results: [{ bucket_id: "a", probability: .5 }], attempts: [{ latency_ms: 1 }] });
+    assert.equal(store.events({ type: "bloodbank.evaluation." }).length, 2);
   } finally { store.close(); }
 });

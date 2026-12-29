@@ -23,10 +23,32 @@ class InvalidProjection extends Error {}
 const record = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const timestamp = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
-function hasPrivateEvaluationContent(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasPrivateEvaluationContent);
-  if (!record(value)) return false;
-  return Object.entries(value).some(([key, child]) => /^(?:prompt|prompt_text|reply|reply_text|model_inputs?|request|content|rationale|instructions|error_message|raw|definitions)$/i.test(key) || hasPrivateEvaluationContent(child));
+const names = (list: string) => Object.fromEntries(list.split(" ").map(name => [name, null])) as Shape;
+type Shape = { [key: string]: Shape | null };
+const evaluationEnvelope = names("specversion id source type subject time datacontenttype dataschema correlationid causationid producer service domain schemaref kind ordering_key");
+/** Every field Bloodbank's closed evaluation contracts allow. A null field holds one short value, never a text. */
+const evaluationShapes: Record<string, Shape> = {
+  "bloodbank.evaluation.run.recorded": {
+    ...names("schema_version evaluation_id revision status reason retrying"),
+    evaluator: names("id version"), trigger: names("key event_type event_id observed_at"),
+    source: names("carrier actor_type producer namespace project_id project_state thread_id turn_id event_ids"),
+    input: names("sha256 characters gaps"), taxonomy: names("sha256 bucket_count enabled_count"),
+    results: names("bucket_id bucket_version bucket_sha256 disposition reason probability threshold chunk_index signal_id"),
+    attempts: names("attempt_id sequence chunk_index bucket_count started_at latency_ms outcome error_code request_id requested_model returned_model input_tokens output_tokens cost_usd"),
+    usage: names("attempts succeeded failed unknown input_tokens output_tokens attempts_with_tokens cost_usd attempts_with_cost latency_ms_total"),
+    timing: names("admitted_at first_attempt_at settled_at recorded_at"),
+  },
+  "bloodbank.evaluation.assessment.recorded": names("schema_version assessment_id evaluation_id evaluation_revision bucket_id bucket_sha256 verdict has_rationale rationale_sha256 supersedes assessed_at"),
+};
+function fits(value: unknown, shape: Shape | null): boolean {
+  if (Array.isArray(value)) return value.every(item => !Array.isArray(item) && fits(item, shape));
+  if (!record(value)) return typeof value !== "string" || value.length <= 512;
+  return !!shape && Object.entries(value).every(([key, child]) => Object.hasOwn(shape, key) && fits(child, shape[key]!));
+}
+/** This store feeds the open event routes, so an evaluation fact with anything beyond the metadata contract stays out. */
+function publicEvaluation(event: Json): boolean {
+  const data = evaluationShapes[event.type as string];
+  return !!data && fits(event, { ...evaluationEnvelope, actor: names("type agent_id"), data });
 }
 /** [prefix, upper) covering every string that starts with `prefix` under SQLite's binary collation. */
 export function typeRange(prefix: string): [string, string] | null {
@@ -127,7 +149,7 @@ export class EventStore {
     try {
       const parsed: unknown = JSON.parse(new TextDecoder().decode(delivery.data));
       if (!record(parsed) || typeof parsed.id !== "string" || !parsed.id || typeof parsed.type !== "string") throw new Error("invalid_envelope");
-      if (parsed.type.startsWith("bloodbank.evaluation.") && hasPrivateEvaluationContent(parsed)) throw new Error("invalid_envelope");
+      if (parsed.type.startsWith("bloodbank.evaluation.") && !publicEvaluation(parsed)) throw new Error("invalid_envelope");
       event = parsed as BloodbankEvent;
     } catch { rejection = "invalid_envelope"; }
     this.db.exec("BEGIN IMMEDIATE");

@@ -10,7 +10,7 @@ export function Outcome({ bucket }: { bucket: Bucket }) {
 
 export function Usage({ run }: { run: Run }) {
   const { attempts, input_tokens, output_tokens, latency_ms_total } = run.usage;
-  if (!attempts) return <>No model request</>;
+  if (!attempts) return <>{run.results.some(b => b.probability != null) ? "Requests were not recorded" : "No model request"}</>;
   return <>{num(attempts)} {attempts === 1 ? "request" : "requests"}, {num(input_tokens)} in / {num(output_tokens)} out tokens, {num(latency_ms_total)} ms</>;
 }
 

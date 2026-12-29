@@ -35,11 +35,14 @@ export function EvaluationsApp() {
   const [loadingMore, setLoadingMore] = useState(false);
   const rowsRef = useRef<Run[]>([]), queueRef = useRef<Run[]>([]), pausedRef = useRef(false);
   const generation = useRef(0), pageQuery = useRef(""), paginated = useRef(false);
+  // Until a fresh first page arrives, `since` holds what came in live meanwhile. `epoch` tells older pages which log they belong to.
+  const since = useRef<Run[] | null>(null), stale = useRef(false), epoch = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
 
   const setVisible = (value: Run[]) => { rowsRef.current = value; setRows(value); };
   const setPending = (value: Run[]) => { queueRef.current = value; setQueue(value); };
   const accept = useCallback((incoming: Run[]) => {
+    if (since.current) since.current = mergeRuns(since.current, incoming);
     if (pausedRef.current) setPending(pendingRuns(rowsRef.current, queueRef.current, incoming));
     else setVisible(mergeRuns(rowsRef.current, incoming));
   }, []);
@@ -58,7 +61,8 @@ export function EvaluationsApp() {
     history.replaceState(null, "", `?${filterSearch(updated)}`);
   };
 
-  const reload = useCallback(async (reset = false) => {
+  const startOver = () => { since.current = []; stale.current = false; paginated.current = false; epoch.current++; };
+  const reload = useCallback(async () => {
     if (!applied) return;
     const current = ++generation.current;
     // A fresh window each time, so "last hour" keeps moving. Older pages keep the query they started with.
@@ -68,14 +72,14 @@ export function EvaluationsApp() {
       if (current !== generation.current) return;
       setOverview(data); setError(false);
       if (!data.list) return;
-      if (reset && !pausedRef.current) setVisible(mergeRuns(queueRef.current, data.list.evaluations));
+      if (since.current) { setVisible(mergeRuns(since.current, data.list.evaluations)); setPending([]); since.current = null; }
       else accept(data.list.evaluations);
       if (!paginated.current) { setNext(data.list.next); pageQuery.current = query; }
     } catch { if (current === generation.current) setError(true); }
   }, [applied, accept]);
   useEffect(() => {
-    setVisible([]); setPending([]); setNext(null); setOverview(undefined); paginated.current = false;
-    void reload(true);
+    setVisible([]); setPending([]); setNext(null); setOverview(undefined); startOver();
+    void reload();
     return () => { generation.current++; };
   }, [reload]);
   useEffect(() => {
@@ -84,7 +88,8 @@ export function EvaluationsApp() {
       url: "/api/events/stream?type=bloodbank.evaluation.", events: ["ready", "reset", "bloodbank-event"],
       onStatus: value => { setStatus(value); if (value === "live") refresh(); },
       onEvent: (name, data) => {
-        if (name === "reset") { void reload(); return; }
+        // The feed lost its place, so rows may be missing in the middle: read the log again, but not under a paused reader.
+        if (name === "reset") { if (pausedRef.current) stale.current = true; else startOver(); void reload(); return; }
         if (name !== "bloodbank-event") return;
         setLast(new Date().toISOString());
         const run = runFromFrame(data);
@@ -97,13 +102,13 @@ export function EvaluationsApp() {
 
   const loadMore = async () => {
     if (!next || loadingMore) return;
-    const wanted = applied;
+    const wanted = epoch.current;
     setLoadingMore(true);
     try {
       const params = new URLSearchParams(pageQuery.current);
       params.set("before", next);
       const data = await readOverview(params.toString());
-      if (wanted !== appliedRef.current) return;
+      if (wanted !== epoch.current) return;
       if (!data.list) throw new Error();
       // Older pages were asked for, so they show even while the live log is paused.
       setVisible(mergeRuns(rowsRef.current, data.list.evaluations));
@@ -111,12 +116,11 @@ export function EvaluationsApp() {
       paginated.current = true; setNext(data.list.next); setError(false);
     } catch { setError(true); } finally { setLoadingMore(false); }
   };
-  const appliedRef = useRef(applied);
-  appliedRef.current = applied;
   const togglePause = () => {
     if (pausedRef.current) { setVisible(mergeRuns(rowsRef.current, queueRef.current)); setPending([]); }
     pausedRef.current = !pausedRef.current;
     setPaused(pausedRef.current);
+    if (stale.current && !pausedRef.current) { startOver(); void reload(); }
   };
 
   const shown = rows.filter(run => matches(run, filters));

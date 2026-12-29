@@ -1,5 +1,5 @@
 export type Attempt = { attempt_id: string; started_at: string; outcome: string; error_code: string | null; requested_model: string; returned_model: string | null; input_tokens: number | null; output_tokens: number | null; latency_ms: number | null };
-export type Assessment = { assessment_id: string; bucket_id: string | null; verdict: string; rationale: string | null; supersedes: string | null };
+export type Assessment = { assessment_id: string; evaluation_revision: number; bucket_id: string | null; verdict: string; rationale: string | null; supersedes: string | null };
 export type Bucket = { bucket_id: string; disposition: string; probability: number | null; threshold: number; reason: string | null };
 export type Run = { evaluation_id: string; revision: number; status: string; reason: string | null; retrying: boolean; evaluator: { id: string }; trigger: { event_type: string | null }; source: { project_id: string | null; carrier: string | null }; timing: { admitted_at: string; recorded_at: string }; results: Bucket[]; attempts: Attempt[]; usage: { attempts: number; input_tokens: number | null; output_tokens: number | null; latency_ms_total: number | null } };
 export type Filters = { window: string; project: string; cli: string; bucket: string; status: string; disposition: string };
