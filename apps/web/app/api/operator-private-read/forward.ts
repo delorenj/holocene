@@ -55,6 +55,7 @@ export async function forwardPrivateRead(request: Request): Promise<Response> {
     const upstreamSignal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
     const upstream = await fetch(`${internal}${path}`, { method: "GET", cache: "no-store", redirect: "error", signal: upstreamSignal,
       headers: { authorization: bearer, origin } });
+    if (upstream.status === 404 && EVALUATION_PATH.test(path)) return reply(404, "evaluation_not_found");
     if (!upstream.ok) return reply(upstream.status === 403 ? 403 : 503, upstream.status === 403 ? "forbidden" : "unavailable");
     if ((upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json" || !upstream.body) return reply(503, "unavailable");
     const body = await boundedRead(upstream.body, EVALUATION_PATH.test(path) ? 8 * RESPONSE_LIMIT : RESPONSE_LIMIT, upstreamSignal);

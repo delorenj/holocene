@@ -22,11 +22,11 @@ const path = `/api/modules/evaluations/private/${id}`;
 
 test("private authorization, alias policy, socket replay and safe failures", async () => {
   const dir = mkdtempSync(join(tmpdir(), "evaluation-test-")), socket = join(dir, "inspector.sock");
-  let conflict = false, oversized = false;
+  let answer = 200, refusal = "", oversized = false;
   const server = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/evaluators") return res.end(JSON.stringify({ evaluators: [], prompt_text: "secret" }));
-    if (req.method === "POST") { res.statusCode = conflict ? 409 : 200; return res.end(JSON.stringify({ assessment: { rationale: "private" }, duplicate: true, published: true })); }
+    if (req.method === "POST") { res.statusCode = answer; return res.end(JSON.stringify(refusal ? { error: refusal } : { assessment: { rationale: "private" }, duplicate: true, published: true })); }
     if (oversized) return res.end(JSON.stringify({ content: "x".repeat(8 * 1024 * 1024) }));
     res.end(JSON.stringify({ model_inputs: [{ request: "private" }] }));
   });
@@ -46,7 +46,10 @@ test("private authorization, alias policy, socket replay and safe failures", asy
     const body = { assessment_id: id, revision: 1, bucket_id: null, verdict: "valid", rationale: "private", supersedes: null };
     const result = await app.inject({ method: "POST", url: path + "/assessments", headers, payload: body }); assert.equal(result.statusCode, 200); assert.equal(result.json().duplicate, true);
     assert.equal((await app.inject({ method: "POST", url: path + "/assessments", headers, payload: body })).json().duplicate, true);
-    conflict = true; assert.deepEqual((await app.inject({ method: "POST", url: path + "/assessments", headers, payload: body })).json(), { error: "assessment_conflict" });
+    const refused = async () => { const res = await app.inject({ method: "POST", url: path + "/assessments", headers, payload: body }); return [res.statusCode, res.json().error]; };
+    answer = 400; refusal = "unknown_revision"; assert.deepEqual(await refused(), [400, "unknown_revision"]);
+    refusal = "private words"; assert.deepEqual(await refused(), [400, "invalid_assessment"]);
+    answer = 409; assert.deepEqual((await app.inject({ method: "POST", url: path + "/assessments", headers, payload: body })).json(), { error: "assessment_conflict" });
     oversized = true; assert.deepEqual((await app.inject({ url: path, headers })).json(), { error: "inspector_unavailable" });
     assert.equal((await app.inject({ method: "POST", url: path + "/assessments", headers, payload: { ...body, verdict: "bad" } })).statusCode, 400);
     const overview = await app.inject({ url: "/api/modules/evaluations/overview" }); assert.equal(overview.statusCode, 200); assert.doesNotMatch(overview.body, /secret/); assert.ok(overview.json().errors.some((e: { part: string }) => e.part === "list"));

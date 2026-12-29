@@ -46,6 +46,11 @@ function validBody(value: unknown): boolean {
     ["valid", "invalid", "uncertain"].includes(String(b.verdict)) && (b.rationale === null || (typeof b.rationale === "string" && b.rationale.length <= 4000)) &&
     (b.supersedes === null || (typeof b.supersedes === "string" && uuid.test(b.supersedes)));
 }
+/** The inspector's own reason for refusing a judgment, if it is one of the known codes. */
+function refusal(data: unknown): string {
+  const code = (data as { error?: unknown } | null)?.error;
+  return typeof code === "string" && ["unknown_revision", "unknown_bucket", "unknown_superseded_assessment"].includes(code) ? code : "invalid_assessment";
+}
 export function registerEvaluationRoutes(app: FastifyInstance, opts: { socketPath?: string; auth?: PrivateReadAuth } = {}) {
   const socket = opts.socketPath ?? process.env.EVALUATION_INSPECTOR_SOCKET ?? join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 0}`, "33god-evaluations/inspector.sock");
   const auth = opts.auth ?? configuredPrivateReadAuth(process.env);
@@ -80,7 +85,7 @@ export function registerEvaluationRoutes(app: FastifyInstance, opts: { socketPat
   } });
   app.post<{ Params: { id: string }; Body: unknown }>("/api/modules/evaluations/private/:id/assessments", { onRequest: guard, bodyLimit: 20_000 }, async (req, reply) => {
     if (!uuid.test(req.params.id) || !validBody(req.body)) return reply.code(400).send({ error: "invalid_assessment" });
-    try { const result = await socketRequest(socket, `/evaluations/${req.params.id}/assessments`, "POST", req.body); if (result.status === 200 || result.status === 201) return reply.code(result.status).send(result.data); if (result.status === 409) return reply.code(409).send({ error: "assessment_conflict" }); if (result.status === 404) return reply.code(404).send({ error: "evaluation_not_found" }); }
+    try { const result = await socketRequest(socket, `/evaluations/${req.params.id}/assessments`, "POST", req.body); if (result.status === 200 || result.status === 201) return reply.code(result.status).send(result.data); if (result.status === 409) return reply.code(409).send({ error: "assessment_conflict" }); if (result.status === 404) return reply.code(404).send({ error: "evaluation_not_found" }); if (result.status === 400) return reply.code(400).send({ error: refusal(result.data) }); }
     catch { /* safe error below */ }
     return reply.code(502).send({ error: "inspector_unavailable" });
   });

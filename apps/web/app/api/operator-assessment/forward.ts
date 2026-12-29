@@ -17,7 +17,9 @@ export async function forwardAssessment(request: Request): Promise<Response> {
     const internal = (process.env.HOLOCENE_API_INTERNAL_URL ?? "http://localhost:4000").replace(/\/$/, "");
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
     const upstream = await fetch(`${internal}${input.path}`, { method: "POST", headers: { authorization: bearer, origin, "content-type": "application/json" }, body: JSON.stringify(input.assessment), cache: "no-store", redirect: "error", signal });
-    if (!upstream.ok) return reply(upstream.status === 403 ? 403 : upstream.status === 409 ? 409 : 503, upstream.status === 403 ? "forbidden" : upstream.status === 409 ? "assessment_conflict" : "unavailable");
+    // The page must tell a final refusal (400, 404, 409) from a failure that is safe to retry.
+    const refusals: Record<number, string> = { 400: "invalid_assessment", 403: "forbidden", 404: "evaluation_not_found", 409: "assessment_conflict" };
+    if (!upstream.ok) return refusals[upstream.status] ? reply(upstream.status, refusals[upstream.status]) : reply(503, "unavailable");
     if ((upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json" || !upstream.body) return reply(503, "unavailable");
     const body = await boundedRead(upstream.body, 65536, signal);
     if (signal.aborted) return reply(503, "unavailable");

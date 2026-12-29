@@ -1,17 +1,36 @@
-import { num, pct, stamp, wording, type Run } from "./model";
+import { num, pct, reasonText, stamp, tone, wording, type Bucket, type Run } from "./model";
 
-export function RunFacts({ run }: { run: Run }) {
-  return <>
-    <p>{stamp(run.timing.admitted_at)} · {run.source.project_id ?? "project unknown"} · {run.source.carrier ?? "agent unknown"}</p>
-    <p className="ev-trigger">{run.evaluator.id} · {run.trigger.event_type ?? "trigger unknown"}</p>
-    <p><strong>{wording(run.status)}</strong>{run.reason && <> · {wording(run.reason)}</>}{run.retrying && " · retrying"}</p>
-    <ul>{run.results.map(b => <li key={b.bucket_id}>{b.bucket_id}: {wording(b.disposition)} · {pct(b.probability)} against {pct(b.threshold)}{b.reason && ` · ${wording(b.reason)}`}</li>)}</ul>
-    <p className="ev-muted">{num(run.usage.attempts)} requests · input {num(run.usage.input_tokens)} / output {num(run.usage.output_tokens)} tokens · {num(run.usage.latency_ms_total)} ms request time</p>
-  </>;
+export function Outcome({ bucket }: { bucket: Bucket }) {
+  const scored = bucket.probability != null;
+  return <span className={`ev-outcome is-${bucket.disposition}`}>
+    <b>{bucket.bucket_id}</b> {wording(bucket.disposition)}
+    {scored && <span> {pct(bucket.probability)} (needs {pct(bucket.threshold)})</span>}
+  </span>;
 }
-export function LogTable({ runs, loading, onSelect }: { runs: Run[]; loading: boolean; onSelect: (run: Run) => void }) {
-  if (!runs.length) return <p>{loading ? "Loading evaluations…" : "No cycles match this window and filters."}</p>;
-  return <ol className="ev-log">{runs.map(run => <li key={run.evaluation_id}>
-    <button className="ev-row" onClick={() => onSelect(run)} aria-label={`Inspect ${wording(run.status)} evaluation at ${stamp(run.timing.admitted_at)}`}><RunFacts run={run} /><span className="ev-inspect">Inspect details →</span></button>
-  </li>)}</ol>;
+
+export function Usage({ run }: { run: Run }) {
+  const { attempts, input_tokens, output_tokens, latency_ms_total } = run.usage;
+  if (!attempts) return <>No model request</>;
+  return <>{num(attempts)} {attempts === 1 ? "request" : "requests"}, {num(input_tokens)} in / {num(output_tokens)} out tokens, {num(latency_ms_total)} ms</>;
+}
+
+export function LogTable({ runs, state, onSelect }: { runs: Run[]; state: "loading" | "unavailable" | "ready"; onSelect: (run: Run) => void }) {
+  if (!runs.length) {
+    if (state === "loading") return <p className="ev-note">Loading evaluations…</p>;
+    if (state === "unavailable") return <p className="ev-note">The log cannot be read right now. New evaluations still appear here as they happen.</p>;
+    return <p className="ev-note">No evaluation in this window matches these filters.</p>;
+  }
+  return <ol className="ev-log">{runs.map(run => {
+    const buckets = run.results.filter(b => b.disposition !== "disabled");
+    return <li key={run.evaluation_id}>
+      <button type="button" className="ev-row" onClick={() => onSelect(run)}>
+        <time dateTime={run.timing.admitted_at}>{stamp(run.timing.admitted_at)}</time>
+        <span className="ev-where"><b>{run.source.project_id ?? "No project"}</b><span>{run.source.carrier ?? "Unknown agent"}</span></span>
+        <span className="ev-status"><span className={`hub-tag ${tone(run.status)}`}>{wording(run.status)}</span>
+          {run.reason && <span>{reasonText(run.reason)}</span>}{run.retrying && <span>Retrying</span>}</span>
+        <span className="ev-outcomes">{buckets.map(b => <Outcome key={b.bucket_id} bucket={b} />)}</span>
+        <span className="ev-usage"><Usage run={run} /></span>
+      </button>
+    </li>;
+  })}</ol>;
 }
