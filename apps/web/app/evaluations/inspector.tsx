@@ -32,7 +32,8 @@ export function Evidence({ data }: { data: Obj }) {
   const current = standing(data.assessments);
   return <>
     <Section title="What the model read">
-      {inputs.length ? <><p>This is exactly what was sent, and all the model knew.</p><Texts value={inputs[0].request.state?.conversation ?? {}} />
+      {inputs.length ? <><p>This is exactly what was sent, and all the model knew.</p>
+        {run.input?.gaps.includes("messages_in_between") && <p>After this prompt the agent also received automated messages, and this one reply answers all of it.</p>}<Texts value={inputs[0].request.state?.conversation ?? {}} />
         <Raw label={`Full request${inputs.length > 1 ? `s (${inputs.length})` : ""}`} value={inputs.map(i => i.request)} /></>
         : asked.some(r => r.probability != null) ? <p>This turn was judged before requests were kept, so what was sent is unknown.</p>
         : <p>Nothing was sent to the model{run.reason ? `: ${reasonText(run.reason).toLowerCase()}` : ""}.</p>}

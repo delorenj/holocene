@@ -1,7 +1,7 @@
 export type Attempt = { attempt_id: string; started_at: string; outcome: string; error_code: string | null; requested_model: string; returned_model: string | null; input_tokens: number | null; output_tokens: number | null; latency_ms: number | null };
 export type Assessment = { assessment_id: string; evaluation_revision: number; bucket_id: string | null; verdict: string; rationale: string | null; supersedes: string | null };
 export type Bucket = { bucket_id: string; disposition: string; probability: number | null; threshold: number; reason: string | null };
-export type Run = { evaluation_id: string; revision: number; status: string; reason: string | null; retrying: boolean; evaluator: { id: string }; trigger: { event_type: string | null }; source: { project_id: string | null; carrier: string | null }; timing: { admitted_at: string; recorded_at: string }; results: Bucket[]; attempts: Attempt[]; usage: { attempts: number; input_tokens: number | null; output_tokens: number | null; latency_ms_total: number | null } };
+export type Run = { evaluation_id: string; revision: number; status: string; reason: string | null; retrying: boolean; evaluator: { id: string }; trigger: { event_type: string | null }; source: { project_id: string | null; carrier: string | null }; input?: { gaps: string[] }; timing: { admitted_at: string; recorded_at: string }; results: Bucket[]; attempts: Attempt[]; usage: { attempts: number; input_tokens: number | null; output_tokens: number | null; latency_ms_total: number | null } };
 export type Filters = { window: string; project: string; cli: string; bucket: string; status: string; disposition: string };
 export const defaultFilters: Filters = { window: "24h", project: "", cli: "", bucket: "", status: "", disposition: "" };
 const hours: Record<string, number> = { "1h": 1, "24h": 24, "7d": 168, "31d": 744 };
@@ -24,7 +24,7 @@ export const pct = (v: number | null) => v == null ? "unknown" : `${num(v * 100)
 const reasons: Record<string, string> = {
   missing_start: "The start of the turn has not arrived", missing_content: "The prompt or reply text is missing", turn_not_completed: "The turn was cancelled or failed",
   source_truncated: "The stored text was cut short", excerpt_too_large: "The text is too long", automation_excluded: "An automated prompt, not yours",
-  ambiguous_source: "Two turns share one ID", source_conflict: "Two copies of the turn disagree", project_lookup_pending: "The project is not known yet",
+  unprompted_reply: "The agent carried on by itself, with no new prompt", ambiguous_source: "Two turns share one ID, and their order does not settle it", source_conflict: "Two copies of the turn disagree", project_lookup_pending: "The project is not known yet",
   config_invalid: "A bucket definition is broken", source_capacity: "The evaluator's store is full", invalid_source: "The event cannot be read",
   source_too_large: "The event is too large", timeout: "The model took too long", connection_failed: "The model could not be reached",
   classifier_failed: "The model request failed", interrupted: "The evaluator stopped before the answer arrived", project_required: "This bucket needs a known project",

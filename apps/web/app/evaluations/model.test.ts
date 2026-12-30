@@ -68,6 +68,11 @@ test("what the model read is kept apart from the conversation around it", () => 
   assert.match(before, /Ask this Counts as a match yes when Does not count no when/);
   assert.match(after, /Text cut short Copies disagree Prompt only stored/);
 });
+test("a reply that also covers automated messages says so", () => {
+  const data = (gaps: string[]) => ({ run: run("a", 1, now(), { input: { gaps } }), definitions: [], assessments: [], sources: [], revisions: [], model_inputs: [{ request: { state: {} } }] });
+  assert.match(text(createElement(Evidence, { data: data(["messages_in_between"]) })), /also received automated messages/);
+  assert.doesNotMatch(text(createElement(Evidence, { data: data([]) })), /also received automated messages/);
+});
 test("the latest verdict that nothing replaced stands", () => {
   const verdict = (assessment_id: string, bucket_id: string | null, supersedes: string | null) => ({ assessment_id, bucket_id, supersedes, verdict: "valid", rationale: null }) as Assessment;
   const found = standing([verdict("1", "one", null), verdict("2", "one", "1"), verdict("3", null, null)]);
