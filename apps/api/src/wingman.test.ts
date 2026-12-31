@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -347,7 +349,6 @@ async function governed(options: { processStart?: string; timing?: { audioMs: nu
 
 test("summary publishes one governed generation the car's snapshot admits, and the Pad offers exactly it", async () => {
   const g = await governed();
-  g.python("owner", "1", "source-1");
   const body = (await g.app.inject(SUMMARY)).json();
   assert.equal(body.audio_status, "published");
   const snap = g.snapshot();
@@ -376,37 +377,56 @@ test("summary publishes one governed generation the car's snapshot admits, and t
   await g.app.close();
 });
 
-test("a configured summary keeps its text and publishes nothing when the owner has committed no matching context", async () => {
-  for (const [name, options, prepare, status] of [
-    ["no owner context", {}, () => {}, "admission_context"],
-    ["reused pid", { processStart: "9999" }, (g: any) => g.python("owner", "1", "source-1"), "admission_context"],
-    ["older pj without a process start", { processStart: "" }, (g: any) => g.python("owner", "1", "source-1"), "admission_context"],
+test("a configured summary keeps its text and publishes nothing when pj cannot say which agent it is", async () => {
+  const g = await governed({ processStart: "" });
+  const body = (await g.app.inject(SUMMARY)).json();
+  assert.deepEqual([body.ok, body.text], [true, "Grolf here: login bug fixed and pushed."]);
+  assert.deepEqual([body.audio_status, body.audio_b64, body.generation], ["admission_context", null, undefined]);
+  assert.equal(g.fetches.filter(x => x.url.endsWith("/synthesize-url")).length, 0, "no wasted render");
+  assert.deepEqual([g.bridge.length, g.snapshot().active], [0, []]);
+  await g.app.close();
+});
+
+test("a summary is a snapshot: an agent that keeps writing neither blocks nor withdraws it", async () => {
+  const g = await governed();
+  const transcript = path.join(g.deps.home, ".claude/projects/-x-tolt/11111111-1111-1111-1111-111111111111.jsonl");
+  const write = (text: string) => appendFileSync(transcript, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n");
+  g.hooks.before = op => write(`written during ${op}`);
+  const body = (await g.app.inject(SUMMARY)).json();
+  assert.equal(body.audio_status, "published");
+  write("written after it was published");
+  assert.deepEqual(g.snapshot().active.map((row: any) => row.generation), [body.generation.generation_id]);
+  // It names the bytes that were read at the press, not whatever the file holds by now.
+  const read = claudeLines.join("\n") + "\n";
+  assert.equal(g.bridge[0].request.source_revision, `${Buffer.byteLength(read)}:${createHash("sha256").update(read).digest("hex")}`);
+  assert.doesNotMatch(String(g.fetches.find(x => x.url.endsWith("/chat/completions"))!.body), /written during/u);
+
+  g.hooks.before = undefined;
+  const again = (await g.app.inject(SUMMARY)).json();
+  assert.deepEqual(g.snapshot().active.map((row: any) => row.generation), [again.generation.generation_id], "the newest press replaces it");
+  await g.app.close();
+});
+
+test("an agent replaced while its summary was being made never gets that clip", async () => {
+  for (const [name, change] of [
+    ["restarted", (row: any) => { row.pid = 101; row.processStart = "5000"; }],
+    ["reused pid", (row: any) => { row.processStart = "9999"; }],
+    ["new conversation", (row: any) => { row.sessionId = "33333333-3333-3333-3333-333333333333"; }],
+    ["conversation unknown", (row: any) => { row.sessionId = null; }],
+    ["closed", (row: any) => { row.paneId = 99; }],
   ] as const) {
-    const g = await governed(options);
-    prepare(g);
+    const g = await governed();
+    g.hooks.before = op => { if (op === "capture") change(g.state.panes.panes[0]); };
     const body = (await g.app.inject(SUMMARY)).json();
-    assert.equal(body.ok, true, name);
-    assert.equal(body.text, "Grolf here: login bug fixed and pushed.", name);
-    assert.deepEqual([body.audio_status, body.audio_b64, body.generation], [status, null, undefined], name);
-    assert.equal(g.fetches.filter(x => x.url.endsWith("/synthesize-url")).length, 0, `${name}: no wasted render`);
-    assert.deepEqual(g.snapshot().active, [], name);
+    assert.deepEqual([body.ok, body.text, body.audio_status, body.audio_b64, body.generation],
+      [true, "Grolf here: login bug fixed and pushed.", "admission_context", null, undefined], name);
+    assert.deepEqual([g.bridge.map(b => b.request.op), g.snapshot().active], [["capture"], []], name);
     await g.app.close();
   }
 });
 
-test("an owner change after the transcript was read refuses the publication", async () => {
-  const g = await governed();
-  g.python("owner", "1", "source-1");
-  g.hooks.before = op => { if (op === "publish") g.python("owner", "2", "source-2"); };
-  const body = (await g.app.inject(SUMMARY)).json();
-  assert.deepEqual([body.ok, body.audio_status, body.generation], [true, "admission_context", undefined]);
-  assert.deepEqual(g.snapshot().active, []);
-  await g.app.close();
-});
-
 test("a publication slower than the audio budget returns the text and is withdrawn, not left playable", async () => {
   const g = await governed({ timing: { audioMs: 1500, responseMs: 85_000 } });
-  g.python("owner", "1", "source-1");
   await writeFile(path.join(g.root, "stall"), "2.5");
   const body = (await g.app.inject(SUMMARY)).json();
   assert.deepEqual([body.ok, body.audio_status, body.generation, body.audio_b64], [true, "audio_timeout", undefined, null]);
@@ -419,8 +439,7 @@ test("a publication slower than the audio budget returns the text and is withdra
 test("a car that hangs up while its summary is publishing leaves nothing active; a delivered one stays", async () => {
   for (const hangUp of [true, false]) {
     const g = await governed();
-    g.python("owner", "1", "source-1");
-    await writeFile(path.join(g.root, "stall"), "0.5");
+      await writeFile(path.join(g.root, "stall"), "0.5");
     const base = await g.app.listen({ port: 0, host: "127.0.0.1" });
     const controller = new AbortController();
     if (hangUp) g.hooks.before = op => { if (op === "publish") setTimeout(() => controller.abort(), 100); };

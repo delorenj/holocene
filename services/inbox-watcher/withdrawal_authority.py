@@ -172,7 +172,7 @@ class Authority:
         return json.dumps(binding, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
     def summary_context(self, route, scope):
-        """Read an owner-committed context without creating or advancing it."""
+        """Read the scope's current snapshot without creating or advancing it."""
         _identity(route); _identity(scope)
         with self._connect() as c:
             self._summary_schema(c)
@@ -218,24 +218,32 @@ class Authority:
         return dict(generation_id=row[0], key=row[1], sha256=row[2], size=row[3],
                     route_id=route, enrollment_id=enrolled[0][0], revision=row[4])
 
-    def summary_set_context(self, route, scope, revision, binding):
-        """Trusted owner writer: monotonic revision, transactionally invalidates prior captures."""
+    def summary_snapshot(self, route, scope, binding):
+        """Commit one button press as the scope's current Summary and return its revision.
+
+        The binding is what was true, and what was read, at the press. Later writes to
+        that source do not change a snapshot, so nothing here watches for them. The next
+        press in the scope replaces it: earlier attempts stop in this transaction. The
+        revision is allocated here, so no caller can reuse one or run it backwards.
+
+        Stopping an attempt whose upload has started fences the route, because its bytes
+        become unaccounted for. Callers must hold off a new press until that upload ends.
+        """
         _identity(route); _identity(scope)
-        if type(revision) is not int or not 0 <= revision <= _MAX_WIRE_REVISION:
-            raise ValueError('invalid context revision')
         encoded = self._summary_binding(binding)
         with self._connect() as c:
             self._summary_schema(c); c.execute('BEGIN IMMEDIATE')
             self._summary_expire(c, route)
-            previous = c.execute('SELECT revision,binding FROM summary_contexts WHERE route=? AND scope=?', (route, scope)).fetchone()
-            if previous and (revision < previous[0] or (revision == previous[0] and encoded != previous[1])):
-                raise ValueError('context revision conflict')
-            if not previous or revision > previous[0]:
-                c.execute('INSERT OR REPLACE INTO summary_contexts VALUES (?,?,?,?)', (route, scope, revision, encoded))
-                rows = c.execute("SELECT attempt FROM summary_attempts WHERE route=? AND scope=? AND state IN ('ready','pending','active')", (route, scope)).fetchall()
-                for (attempt,) in rows:
-                    self._summary_stop(c, attempt, 'stale')
+            previous = c.execute('SELECT revision FROM summary_contexts WHERE route=? AND scope=?', (route, scope)).fetchone()
+            revision = previous[0] + 1 if previous else 1
+            if revision > _MAX_WIRE_REVISION:
+                raise ValueError('snapshot revision exhausted')
+            c.execute('INSERT OR REPLACE INTO summary_contexts VALUES (?,?,?,?)', (route, scope, revision, encoded))
+            rows = c.execute("SELECT attempt FROM summary_attempts WHERE route=? AND scope=? AND state IN ('ready','pending','active')", (route, scope)).fetchall()
+            for (attempt,) in rows:
+                self._summary_stop(c, attempt, 'stale')
             c.execute('COMMIT')
+        return revision
 
     def summary_prepare(self, route, scope, revision, binding, text, deadline, channel, key, sha, size, *, attempt=None):
         _identity(route); _identity(scope); _object(channel, key)

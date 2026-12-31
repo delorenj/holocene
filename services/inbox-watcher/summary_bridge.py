@@ -1,13 +1,14 @@
 """One-shot API bridge to the governed Wingman Summary producer (HOLOC-143).
 
 One JSON request on stdin, one JSON result on stdout. Bearer, text and audio
-never appear in argv, the environment, stderr or an error. The bridge only READS
-a context its owner already committed; it cannot create or advance one, and it
+never appear in argv, the environment, stderr or an error. `capture` records the
+press as a snapshot and `publish` publishes only for that snapshot. The bridge
 takes no route, enrollment, revision or deadline policy from the caller.
 See HOLOC-143-API-PRODUCER.md.
 """
 import base64
 import binascii
+import contextlib
 import fcntl
 import json
 import os
@@ -51,16 +52,43 @@ def _pane(request):
     return pane
 
 
-def _context(producer, pane):
-    """The owner's committed context, only when it names exactly this pane."""
+@contextlib.contextmanager
+def _press_lock(producer, scope):
+    """One press at a time per pane, so a new press never stops an upload halfway.
+
+    Half an upload is bytes nobody can account for, which fences every clip on the
+    route. Both holders are bounded: a capture dies at SIGTERM, an upload times out.
+    """
+    with open(producer.coordinator.lock_dir / ('summary-' + scope + '.lock'), 'a+b') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _capture(request, env, producer, reader):
+    """Record this press. It replaces the pane's earlier Summary, so it needs the device too."""
+    pane, source = _pane(request), request.get('source_revision')
+    if not isinstance(source, str) or not source:
+        raise Refused('request')
+    _credential(env, producer, request.get('bearer'), reader)
     scope = summary_scope(pane['pane_session'], pane['pane_id'])
+    try:
+        with _press_lock(producer, scope):
+            revision = producer.authority.summary_snapshot(producer.route, scope, {**pane, 'source_revision': source})
+    except Exception:
+        raise Refused('context') from None
+    return {'revision': revision, 'source_revision': source}
+
+
+def _context(producer, scope, pane, captured):
+    """The current snapshot, only when it is this exact press of this exact pane."""
     try:
         context = producer.authority.summary_context(producer.route, scope)
     except Exception:
         raise Refused('context') from None
-    if context is None or any(context['binding'][name] != pane[name] for name in _PANE):
+    if (context is None or any(context['binding'][name] != pane[name] for name in _PANE)
+            or captured != {'revision': context['revision'], 'source_revision': context['binding']['source_revision']}):
         raise Refused('context')
-    return scope, context
+    return context
 
 
 def _credential(env, producer, bearer, reader):
@@ -87,35 +115,34 @@ def _publish(request, env, producer, lifetime, reader, stopped, deliver):
     named = request.get('attempt')
     if not isinstance(named, str) or not _ATTEMPT.fullmatch(named):
         raise Refused('request')
-    scope, context = _context(producer, pane)
-    captured, text = request.get('context'), request.get('text')
-    if captured != {'revision': context['revision'], 'source_revision': context['binding']['source_revision']}:
-        raise Refused('context')
     try:
         raw = base64.b64decode(request['audio_b64'], validate=True)
     except (KeyError, TypeError, ValueError, binascii.Error):
         raise Refused('request') from None
     credential = _credential(env, producer, request.get('bearer'), reader)
-    if stopped():
-        raise Refused('timeout')
-    key = 'summary/' + uuid.uuid4().hex + '.ogg'
-    attempt = None  # set only once this call owns the row, so a reused name cancels nothing
-    try:
-        capture = SummaryCapture(scope=scope, revision=context['revision'], **context['binding'],
-                                 deadline=int(producer.authority.clock()) + lifetime)
-        attempt = producer.prepare(capture, text, text, raw, channel='summary', key=key, attempt=named)
+    scope = summary_scope(pane['pane_session'], pane['pane_id'])
+    with _press_lock(producer, scope):
+        context = _context(producer, scope, pane, request.get('context'))
         if stopped():
             raise Refused('timeout')
-        producer.publish(attempt, text, raw, channel='summary', key=key)
-        grant = producer.authority.summary_grant(producer.route, attempt, credential)
-        if stopped():
-            raise Refused('timeout')
-        # Delivery is part of the transaction: an unread result is withdrawn.
-        deliver({'ok': True, 'generation': grant})
-    except BaseException as error:
-        if attempt is not None:
-            producer.cancel(attempt)
-        raise error if isinstance(error, Refused) else Refused('publication') from None
+        key, text = 'summary/' + uuid.uuid4().hex + '.ogg', request.get('text')
+        attempt = None  # set only once this call owns the row, so a reused name cancels nothing
+        try:
+            capture = SummaryCapture(scope=scope, revision=context['revision'], **context['binding'],
+                                     deadline=int(producer.authority.clock()) + lifetime)
+            attempt = producer.prepare(capture, text, text, raw, channel='summary', key=key, attempt=named)
+            if stopped():
+                raise Refused('timeout')
+            producer.publish(attempt, text, raw, channel='summary', key=key)
+            grant = producer.authority.summary_grant(producer.route, attempt, credential)
+            if stopped():
+                raise Refused('timeout')
+            # Delivery is part of the transaction: an unread result is withdrawn.
+            deliver({'ok': True, 'generation': grant})
+        except BaseException as error:
+            if attempt is not None:
+                producer.cancel(attempt)
+            raise error if isinstance(error, Refused) else Refused('publication') from None
 
 
 def handle(request, env, *, mc, bucket, deliver, reader=read_reference, stopped=lambda: False):
@@ -126,9 +153,7 @@ def handle(request, env, *, mc, bucket, deliver, reader=read_reference, stopped=
         producer, lifetime = _compose(env, mc, bucket)
         operation = request.get('op')
         if operation == 'capture':
-            _, context = _context(producer, _pane(request))
-            deliver({'ok': True, 'context': {'revision': context['revision'],
-                                             'source_revision': context['binding']['source_revision']}})
+            deliver({'ok': True, 'context': _capture(request, env, producer, reader)})
         elif operation == 'publish':
             _publish(request, env, producer, lifetime, reader, stopped, deliver)
         elif operation == 'cancel':

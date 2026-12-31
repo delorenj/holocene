@@ -35,7 +35,7 @@ def serve(token):
         def capture(deadline):
             return SummaryCapture('scope', revision, 'pane-session', 'pane', '123', 'start',
                                   'agent', 'source-' + str(revision), deadline)
-        authority.summary_set_context('car', 'scope', revision, capture(200).binding())
+        authority.summary_snapshot('car', 'scope', capture(200).binding())
         adapter = Adapter(authority, root / 'registry', 'car', 'device',
                           authorizer=lambda path, bearer, reader: Principal('installation', 'credential') if bearer == token else None)
         for line in sys.stdin:
@@ -57,7 +57,7 @@ def serve(token):
                     reply = dict(generation=generation)
                 elif op == 'context':
                     revision += 1
-                    authority.summary_set_context('car', 'scope', revision, capture(200).binding())
+                    authority.summary_snapshot('car', 'scope', capture(200).binding())
                     reply = dict(ok='yes')
                 elif op == 'withdraw':
                     reply = dict(request_id=authority.withdraw('car', 'summary', command['key'], command['generation']))
@@ -82,13 +82,13 @@ with tempfile.TemporaryDirectory() as tmp:
     authority.add_route('car', kind='car')
     authority.add_enrollment('car', 'device', 'installation', credential='credential')
     capture = SummaryCapture('scope', 1, 'pane-session', 'pane', '123', 'start', 'agent', 'source', 200)
-    authority.summary_set_context('car', 'scope', 1, capture.binding())
+    authority.summary_snapshot('car', 'scope', capture.binding())
     producer = SummaryProducer(Coordinator(authority, root, Store()), 'car')
     attempt = producer.prepare(capture, 'narration', 'narration', b'synthetic audio', channel='summary', key='summary/a.ogg')
     producer.publish(attempt, 'narration', b'synthetic audio', channel='summary', key='summary/a.ogg')
     adapter = Adapter(authority, root / 'registry', 'car', 'device', authorizer=lambda path, token, reader: Principal('installation', 'credential') if token == 'synthetic' else None)
     assert adapter.handle('GET', 'Bearer wrong', version='earshot-withdrawal.v2')[0] == 401
     code, active = adapter.handle('GET', 'Bearer synthetic', version='earshot-withdrawal.v2'); assert code == 200
-    authority.summary_set_context('car', 'scope', 2, {**capture.binding(), 'source_revision': 'new'})
+    authority.summary_snapshot('car', 'scope', {**capture.binding(), 'source_revision': 'new'})
     code, withdrawn = adapter.handle('GET', 'Bearer synthetic', version='earshot-withdrawal.v2'); assert code == 200
     for value in (active, withdrawn): print(base64.b64encode(value).decode('ascii'))

@@ -118,11 +118,10 @@ lease can renew validity without changing generation or deadline.
 
 ## Invalidation and output release
 
-Participating owners still must serialize truthful pane/process/session/source
-changes through `summary_set_context` in the existing authority/coordinator order.
-Publication reservation, finalization, expiry, context invalidation and explicit
-withdrawal retain those transactions and guards. No uncoordinated mutable writer,
-poll or page observation substitutes for that owner contract.
+A Summary is a snapshot of its button press (`HOLOC-141-CHECKPOINT.md`), so later
+transcript, process or session changes do not invalidate it. The next press on that
+pane, expiry, cancellation and explicit withdrawal do, through the existing
+authority/coordinator transactions and guards.
 
 This is **bounded lease currentness, not instantaneous cross-network push**.
 A change after a snapshot transaction can be unseen for the remainder of its

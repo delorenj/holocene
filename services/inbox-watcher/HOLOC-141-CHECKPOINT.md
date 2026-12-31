@@ -8,7 +8,7 @@ owns native lifecycle and HOLOC-143 owns API/UI composition. No UI was changed.
 ## Contract and trust boundary
 
 `wingman_summary.SummaryProducer` accepts a typed `SummaryCapture`: scope,
-monotonic context revision, pane session/id, pid **and process-start identity**,
+snapshot revision, pane session/id, pid **and process-start identity**,
 agent session, source revision, and an explicit absolute Unix-second deadline.
 The trusted caller supplies the complete narrated and actual synthesis text;
 `prepare` rejects unequal strings and stores exact text plus SHA-256/size of
@@ -26,16 +26,35 @@ sandbox against malicious same-process code; callers cannot substitute metadata
 or an approval flag through the public authority API. No real synthesis or
 audio semantic parity is inferred from the caller attestation.
 
-A **trusted context owner** must commit every relevant source/pane/process/session
-invalidation via `Authority.summary_set_context` before a changed value can be
-considered current. That transaction compares monotonic revision, rejects
-same-revision equivocation, invalidates captures and cancels pending intents or
-withdraws active exact generations. Admission, finalization, cancellation,
-context replacement and announcement contend on SQLite transactions. This is a
-contract for *participating writers*, not a claim that arbitrary transcript or
-pane writers already share its lock. A delayed watcher or simple polling cannot
-prove that obligation; while it cannot be met, production composition must not
-invoke this adapter. Snapshot deadline retirement is transactional and produces a
+### A Summary is a snapshot (HOLOC-149)
+
+The operator decided on 2026-12-30 to treat Summary as a snapshot. It counts from the
+button press, and it stays playable if the agent writes more afterwards. This replaces
+the first version of this contract, which required every transcript, session, process and
+pane writer to invalidate the Summary before its change became current. Claude and Codex
+offer no such barrier, and a busy agent would have cancelled every clip.
+
+`Authority.summary_snapshot(route, scope, binding)` records one press. The binding says
+which agent it was (`pane_session`, `pane_id`, `pid`, `process_start`, `agent_session`)
+and exactly what was read (`source_revision`). It is a statement about the press, so
+nothing watches those values later and no later change can make it false.
+
+- **One current Summary per pane.** The authority allocates the next revision, records
+  the press and stops the pane's earlier attempts in one transaction: a prepared one is
+  refused, an active one is withdrawn. Two presses cannot share a revision, and a caller
+  cannot supply one.
+- **Bound to its agent.** Every later step needs the exact revision and binding of the
+  current press. The caller must also confirm that the pane still holds the same process
+  and session before it publishes, and refuse if it does not or if nobody can say.
+- **After publication** a clip ends at its deadline, by cancellation, by explicit
+  withdrawal, or at the next press on that pane. The agent exiting does not withdraw it:
+  it still says what was true at the press. Device revocation still denies playback.
+- **A press must not interrupt an upload.** Stopping an attempt whose upload has begun
+  leaves bytes nobody can account for, which fences the route. Callers serialize presses
+  and publications per pane; `summary_bridge.py` does it with a lock.
+
+Admission, finalization, cancellation, the next press and announcement contend on SQLite
+transactions. Snapshot deadline retirement is transactional and produces a
 revision bump and withdrawal record; no timer or physical deletion is implied.
 Time is an injected clock in tests, system UTC epoch in ordinary instances;
 deadline comes from trusted composition, never an invented constant.
@@ -45,7 +64,7 @@ retains the existing ambiguous-upload fence. Cancellation after publication
 withdraws. A stale/expired post-PUT failure remains unresolved rather than
 claiming the bytes were never uploaded. Snapshot can fail closed while such an
 intent remains unresolved. Deadline equality belongs to expiry: cancellation,
-withdrawal, context replacement, recovery and same-key admission first retire
+withdrawal, a new press, recovery and same-key admission first retire
 due attempts in their transaction. A pre-deadline terminal result is never
 relabeled. Generic cancellation and recovery atomically mark never-admitted
 Summary attempts aborted; admitted cancellation remains ambiguous and fenced.
@@ -63,22 +82,18 @@ No live journal was touched. Full text and source identifiers are persisted in
 the authority database; privacy, retention, access, and disk-growth review are
 pre-provisioning gates.
 
-## Integration prerequisites — no fabricated currentness
+## Integration prerequisites
 
-- Pjangler/ASM: consume `pj crank panes --json`, the provisional owner. Its
-  source `pjangler/src/crank/panes.ts` must be assessed for a trustworthy
-  process-lifetime/session identity; `WingmanPane` currently carries pid but no
-  process start. Do not derive a competing process primitive or treat pid alone
-  as identity. Supply the owner-issued fact or refuse.
-- Transcript/session owner and Holocene composition must supply a trustworthy
-  source revision and *synchronous, fail-closed invalidation ordering* spanning
-  source changes and authority snapshots. The transactional API proves only
-  events entering that API, not changes made by uncontrolled external writers.
-  Establish startup/recovery and unavailable-owner invalidation before enabling.
+- Process and session facts come from `pj crank panes --json`, the provisional provider
+  for the ASM-owned atoms. It reports `processStart` since pjangler 1.5.113. Do not
+  derive a competing process primitive or treat pid alone as identity. If a fact is
+  missing, refuse.
+- The source revision names the bytes the Summary was written from. The reader of those
+  bytes supplies it; it is not a claim about the transcript's present state.
 - HOLOC-143 must integrate the preserved HOLOC-139 text/synthesis path, call this
   producer through a single trusted composition, pass the exact untruncated
-  synthesis text and bytes, and preserve text on audio failure. Current
-  `apps/api/src/wingman.ts` remains transient and is not wired to this adapter.
+  synthesis text and bytes, and preserve text on audio failure. This landed; see
+  `HOLOC-143-API-PRODUCER.md`.
 - HOLOC-142 must establish native Summary admission, generation-bound output
   leases and proper SUMMARY queue semantics. Existing native code accepts
   replies/progress only. Do not reclassify Summary as REPLY.
@@ -101,5 +116,4 @@ pnpm --filter @holocene/web typecheck
 ```
 
 These tests use disposable journals and private synthetic transport; they do not
-prove native integration, owner-currentness participation, live synthesis or
-speech restoration. Parent owns independent review and any later landing.
+prove native integration, live synthesis or speech restoration. Parent owns independent review and any later landing.

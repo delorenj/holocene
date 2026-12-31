@@ -2,10 +2,10 @@
 
 The bridge, composition, authority, coordinator and mc transport are the real
 ones. Only the mc process and the vault read are replaced, from this file; the
-bridge itself has no test switch. The test plays the context owner.
+bridge itself has no test switch.
 
-CLI (used by apps/api/src/wingman-summary-bridge.test.ts), always with a private root:
-  init ROOT | owner ROOT REVISION SOURCE | snapshot ROOT | bridge ROOT
+CLI (used by apps/api/src/wingman.test.ts), always with a private root:
+  init ROOT | snapshot ROOT | bridge ROOT
 """
 import datetime
 import json
@@ -18,7 +18,6 @@ from pathlib import Path
 
 import summary_bridge
 from device_registry import put_device
-from wingman_summary import summary_scope
 from withdrawal_adapter import credential_identity
 from withdrawal_authority import Authority
 
@@ -78,11 +77,6 @@ def init(root):
     return authority
 
 
-def owner(authority, revision, source, **changes):
-    authority.summary_set_context('car', summary_scope(PANE['pane_session'], PANE['pane_id']), revision,
-                                  {**PANE, 'source_revision': source, **changes})
-
-
 def snapshot(authority):
     return json.loads(authority.snapshot('car', 'epoch-1', credential_identity(REFERENCE),
                                          installation='car-phone', version='earshot-withdrawal.v2'))
@@ -106,8 +100,6 @@ if __name__ == '__main__':
     command, root = sys.argv[1:3]
     if command == 'init':
         init(root)
-    elif command == 'owner':
-        owner(Authority(Path(root) / 'authority.db'), int(sys.argv[3]), sys.argv[4])
     elif command == 'snapshot':
         print(json.dumps(snapshot(Authority(Path(root) / 'authority.db'))))
     elif command == 'bridge':

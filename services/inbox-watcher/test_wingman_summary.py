@@ -43,24 +43,39 @@ class SummaryTests(unittest.TestCase):
         self.transport = Transport()
         self.p = SummaryProducer(Coordinator(self.a, self.root, self.transport), 'car')
         self.capture = SummaryCapture('scope', 1, 'workspace', 'pane1', '123', 'start1', 'agent1', 'source1', 200)
-        self.a.summary_set_context('car', 'scope', 1, self.capture.binding())
+        self.a.summary_snapshot('car', 'scope', self.capture.binding())
     def prepare(self):
         return self.p.prepare(self.capture, 'entire narration', 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
     def publish(self, attempt):
         return self.p.publish(attempt, 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
     def snapshot(self): return json.loads(self.a.snapshot('car', 'enroll', 'device'))
-    def test_context_read_only_returns_owner_commit(self):
+    def test_context_reads_the_current_snapshot(self):
         self.assertIsNone(self.a.summary_context('car', 'missing'))
         self.assertEqual(self.a.summary_context('car', 'scope'),
                          {'revision': 1, 'binding': self.capture.binding()})
         updated = {**self.capture.binding(), 'source_revision': 'source2'}
-        self.a.summary_set_context('car', 'scope', 2, updated)
+        self.a.summary_snapshot('car', 'scope', updated)
         self.assertEqual(self.a.summary_context('car', 'scope'),
                          {'revision': 2, 'binding': updated})
         with sqlite3.connect(self.a.path) as c:
             c.execute('PRAGMA user_version=3')
         with self.assertRaisesRegex(RuntimeError, 'explicitly migrated'):
             self.a.summary_context('car', 'scope')
+
+    def test_each_press_gets_the_next_revision_and_scopes_do_not_interfere(self):
+        kept = self.prepare(); generation = self.publish(kept)
+        self.assertEqual(self.a.summary_snapshot('car', 'other', self.capture.binding()), 1)
+        self.assertTrue(self.a.is_active(generation))
+        # Even an identical press is a new one: it replaces the clip instead of sharing it.
+        self.assertEqual(self.a.summary_snapshot('car', 'scope', self.capture.binding()), 2)
+        self.assertEqual(self.p.status(kept)['state'], 'stale')
+        with self.assertRaisesRegex(ValueError, 'context mismatch'): self.prepare()
+        with self.assertRaisesRegex(ValueError, 'complete trusted binding'):
+            self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'process_start': ''})
+        with sqlite3.connect(self.a.path) as c:
+            c.execute('UPDATE summary_contexts SET revision=9007199254740991')
+        with self.assertRaisesRegex(ValueError, 'exhausted'):
+            self.a.summary_snapshot('car', 'scope', self.capture.binding())
 
     def test_publish_and_withdraw(self):
         a = self.prepare(); g = self.publish(a)
@@ -109,7 +124,7 @@ class SummaryTests(unittest.TestCase):
             d = self.capture.binding(); d[field] += 'x'
             with self.assertRaises(ValueError):
                 self.a.summary_prepare('car', 'scope', 1, d, 'entire narration', 200, 'summary', 'summary/a.ogg', '0'*64, 1)
-        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'source2'})
+        self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'source_revision':'source2'})
         self.assertEqual(self.p.status(a)['state'], 'stale')
         with self.assertRaises(ValueError): self.publish(a)
     def test_cancel_before_transport(self):
@@ -131,8 +146,8 @@ class SummaryTests(unittest.TestCase):
     def test_cancel_during_put(self):
         a = self.race(lambda a: self.p.cancel(a))
         self.assertEqual(self.p.status(a)['state'], 'cancelled')
-    def test_source_change_during_put(self):
-        a = self.race(lambda a: self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'source2'}))
+    def test_direct_new_press_during_put_fences(self):
+        a = self.race(lambda a: self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'source_revision':'source2'}))
         self.assertEqual(self.p.status(a)['state'], 'stale')
     def test_expire_during_put(self):
         a = self.race(lambda a: setattr(self, 'now', 200))
@@ -158,12 +173,12 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.p.status(a)['state'], 'cancelled')
         self.assertEqual(self.snapshot()['active'], [])
 
-    def test_source_change_before_finish(self):
+    def test_direct_new_press_before_finish_fences(self):
         a = self.prepare()
         original = self.transport.get
         def change_before_finish(route, key):
             raw = original(route, key)
-            self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'new'})
+            self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'source_revision':'new'})
             return raw
         self.transport.get = change_before_finish
         with self.assertRaises(ValueError): self.publish(a)
@@ -237,7 +252,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(self.a.withdraw('car', 'summary', 'summary/a.ogg', g), req)
         self.now = 100
         d = self.prepare(); self.now = 200
-        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'source_revision':'new'})
+        self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'source_revision':'new'})
         self.assertEqual(self.a.summary_status('car', d)['state'], 'expired')
 
     def test_expiry_same_key_commits_before_quorum_refusal(self):
@@ -262,14 +277,14 @@ class SummaryTests(unittest.TestCase):
         old = Authority(path)
         old.add_route('old', 'car')
         with self.assertRaisesRegex(RuntimeError, 'migrated'):
-            old.summary_set_context('old', 'scope', 1, self.capture.binding())
+            old.summary_snapshot('old', 'scope', self.capture.binding())
         migrated = Authority.migrate_v3_to_v4(path)
-        migrated.summary_set_context('old', 'scope', 1, self.capture.binding())
+        migrated.summary_snapshot('old', 'scope', self.capture.binding())
         with self.assertRaises(ValueError): Authority.migrate_v3_to_v4(path)
 
     def test_invalidate_active_and_expired_read(self):
         a = self.prepare(); g = self.publish(a)
-        self.a.summary_set_context('car', 'scope', 2, {**self.capture.binding(), 'agent_session':'other'})
+        self.a.summary_snapshot('car', 'scope', {**self.capture.binding(), 'agent_session':'other'})
         self.assertEqual(self.p.status(a)['state'], 'stale')
         self.assertFalse(self.a.is_active(g)); self.assertEqual(self.snapshot()['active'], [])
 

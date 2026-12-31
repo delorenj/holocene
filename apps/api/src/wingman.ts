@@ -244,7 +244,8 @@ export function digestSinceHuman(lines: string[], maxChars = DIGEST_MAX_CHARS): 
   return { prompt: last >= 0 ? entries[last].text : null, since: last >= 0 ? entries[last].at ?? null : null, body, events: after.length, truncated };
 }
 
-async function readTail(file: string, bytes: number): Promise<string[]> {
+/** The newest lines, and a revision naming exactly the bytes they came from. */
+async function readTail(file: string, bytes: number): Promise<{ lines: string[]; revision: string }> {
   const handle = await fs.open(file, "r");
   try {
     const { size } = await handle.stat();
@@ -253,7 +254,7 @@ async function readTail(file: string, bytes: number): Promise<string[]> {
     await handle.read(buffer, 0, buffer.length, start);
     const lines = buffer.toString("utf8").split("\n");
     if (start > 0) lines.shift(); // a partial first line
-    return lines.filter(Boolean);
+    return { lines: lines.filter(Boolean), revision: `${size}:${createHash("sha256").update(buffer).digest("hex")}` };
   } finally { await handle.close(); }
 }
 
@@ -293,6 +294,12 @@ type PaneIdentity = { pane_session: string; pane_id: string; pid: string; proces
 /** Told how to withdraw a published clip, in case the response carrying it never reaches the car. */
 type OnPublished = (withdraw: () => Promise<unknown>) => void;
 type Admission = { bearer: string; pane: PaneIdentity; context: unknown };
+
+/** Exactly which agent a pane holds, from pj's own facts. Undefined when pj cannot say. */
+function identityOf(pane: Pick<PaneRow, "session" | "paneId" | "pid" | "processStart" | "sessionId">): PaneIdentity | undefined {
+  if (!pane.processStart || !pane.sessionId) return undefined;
+  return { pane_session: pane.session, pane_id: String(pane.paneId), pid: String(pane.pid), process_start: pane.processStart, agent_session: pane.sessionId };
+}
 
 export function createWingman(deps: WingmanDeps) {
   const env = deps.env;
@@ -416,15 +423,23 @@ export function createWingman(deps: WingmanDeps) {
     return { ok: false, reason: "publication", unknown: true };
   }
 
-  /** Read the owner-committed context BEFORE the transcript, so a later change refuses the publication. */
-  async function admit(pane: WingmanPane, authorization: unknown): Promise<Admission | string> {
-    if (!pane.processStart || !pane.sessionId) return "context";
+  /** Record this press as a snapshot: this agent, and exactly the transcript bytes read for it. The agent may write
+   *  more afterwards; the Summary still says what was true at the press. */
+  async function admit(pane: WingmanPane, sourceRevision: string, authorization: unknown): Promise<Admission | string> {
+    const identity = identityOf(pane);
+    if (!identity) return "context";
     if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return "device";
-    const identity: PaneIdentity = {
-      pane_session: pane.session, pane_id: String(pane.paneId), pid: String(pane.pid), process_start: pane.processStart, agent_session: pane.sessionId,
-    };
-    const answer = await bridge({ op: "capture", pane: identity }, SUMMARY_CAPTURE_MS);
-    return answer.ok ? { bearer: authorization.slice(7), pane: identity, context: answer.context } : answer.reason;
+    const bearer = authorization.slice(7);
+    const answer = await bridge({ op: "capture", pane: identity, source_revision: sourceRevision, bearer }, SUMMARY_CAPTURE_MS);
+    return answer.ok ? { bearer, pane: identity, context: answer.context } : answer.reason;
+  }
+
+  /** Whether the pane still holds the agent that was summarised, so a replaced one is never given its clip. */
+  async function sameAgent(identity: PaneIdentity): Promise<boolean> {
+    const envelope = parseJson((await deps.run(pj, ["crank", "panes", "--json"], { timeoutMs: 15_000 })).stdout) as { panes?: PaneRow[] } | undefined;
+    const row = Array.isArray(envelope?.panes) ? envelope.panes.find(p => p.session === identity.pane_session && String(p.paneId) === identity.pane_id) : undefined;
+    const now = row && identityOf(row);
+    return !!now && (Object.keys(identity) as Array<keyof PaneIdentity>).every(name => now[name] === identity[name]);
   }
 
   function validGeneration(value: any, bytes: Buffer): boolean {
@@ -457,6 +472,8 @@ export function createWingman(deps: WingmanDeps) {
     // auth/render completions cannot start another operation or change the response already returned.
     const render = async () => {
       try {
+        // Takes a few seconds, so it runs beside the render instead of after it.
+        const unchanged = admission && sameAgent(admission.pane);
         voice = await grolfVoice(); check();
         if (!voice) return unavailable("voice_unavailable");
         const headers = await voxAuthHeaders(env, deps.secrets); check();
@@ -485,6 +502,8 @@ export function createWingman(deps: WingmanDeps) {
         const rendered = { audio_b64: bytes.toString("base64"), voice, engine: result.engine, voice_source: result.voice_source };
         // Vox's render is not registered with the withdrawal authority by itself. Never fabricate a grant.
         if (!admission) return { ...rendered, audio_status: "rendered_admission_unavailable" };
+        if (!await unchanged) return unavailable("admission_context");
+        check();
         const attempt = randomUUID().replaceAll("-", "");
         const answer = await bridge({ op: "publish", attempt, ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
         const late = controller.signal.aborted || summaryClock() >= audioStarted + budgetMs;
@@ -508,8 +527,10 @@ export function createWingman(deps: WingmanDeps) {
     if (!pane.sessionId) return { ok: false, reason: "no_session" };
     const file = await findTranscript(deps.home, pane.agent, pane.sessionId);
     if (!file) return { ok: false, reason: pane.agent === "claude" || pane.agent === "codex" ? "transcript_missing" : "unsupported_agent" };
-    const admission = governed ? await admit(pane, authorization) : undefined;
-    const digest = digestSinceHuman(await readTail(file, TRANSCRIPT_TAIL_BYTES));
+    const source = await readTail(file, TRANSCRIPT_TAIL_BYTES);
+    // The snapshot is what was just read, so recording it can run beside the text and never delay it.
+    const admission = governed ? admit(pane, source.revision, authorization) : undefined;
+    const digest = digestSinceHuman(source.lines);
     let text: string;
     if (!digest.events) text = `Nothing new in ${pane.tabName} since your last prompt.`;
     else {
@@ -529,7 +550,7 @@ export function createWingman(deps: WingmanDeps) {
       ].filter(Boolean).join("\n");
       text = await chat(system, user, started);
     }
-    const audio = await speak(text, started, admission, onPublished);
+    const audio = await speak(text, started, await admission, onPublished);
     return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 

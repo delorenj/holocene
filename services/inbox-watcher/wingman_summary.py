@@ -1,18 +1,17 @@
-"""Source-only Wingman Summary adapter; never composes itself into a live service.
+"""Wingman Summary adapter; never composes itself into a live service.
 
-The context writer and synthesis caller are trusted integration boundaries. See
-HOLOC-141-CHECKPOINT.md before wiring: polling an unrelated mutable source is
-not a substitute for the serialized owner invalidation contract.
+A Summary is a snapshot taken at the button press (HOLOC-141-CHECKPOINT.md). The
+caller that takes the snapshot and the synthesis caller are trusted boundaries.
 """
 from dataclasses import dataclass
 import hashlib
 
 
 def summary_scope(pane_session, pane_id):
-    """The one scope name a context owner and the publisher share for a pane.
+    """The one scope name for a pane, so each pane has at most one current Summary.
 
-    Process and session are deliberately excluded: a new process in the same
-    pane must advance this scope, not open a second one beside a stale capture.
+    Process and session are deliberately excluded: a press on a new process in the
+    same pane must replace the old Summary, not open a second one beside it.
     """
     if not all(isinstance(v, str) and v and '\0' not in v for v in (pane_session, pane_id)):
         raise ValueError('pane identity required')

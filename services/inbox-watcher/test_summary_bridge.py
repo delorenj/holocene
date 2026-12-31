@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -36,16 +37,19 @@ class BridgeTests(unittest.TestCase):
                               deliver=deliver or results.append, reader=fx.reader, stopped=lambda: self.stopped())
         return results[0] if results else None
 
-    def capture(self, **changes):
-        return self.call('capture', pane={**fx.PANE, **changes})
+    def capture(self, source='source-1', **changes):
+        return self.call('capture', **{**dict(pane=fx.PANE, source_revision=source, bearer=fx.BEARER), **changes})
 
     def publish(self, context, **changes):
         return self.call('publish', **{**dict(pane=fx.PANE, context=context, bearer=fx.BEARER, text='All of it.',
                                               audio_b64=base64.b64encode(OGG).decode(), attempt=NAME), **changes})
 
     def ready(self):
-        fx.owner(self.a, 1, 'source-1')
         return self.capture()['context']
+
+    def contexts(self):
+        with sqlite3.connect(self.a.path) as c:
+            return c.execute('SELECT revision,binding FROM summary_contexts').fetchall()
 
     def attempts(self):
         with sqlite3.connect(self.a.path) as c:
@@ -70,32 +74,53 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.call('cancel', attempt=NAME), {'ok': True, 'state': 'cancelled'})
         self.assertEqual(fx.snapshot(self.a)['active'], [])
 
-    def test_without_an_owner_context_it_refuses_and_creates_nothing(self):
-        self.refused(self.capture(), 'context')
-        self.refused(self.publish({'revision': 0, 'source_revision': 'invented'}), 'context')
-        with sqlite3.connect(self.a.path) as c:
-            self.assertEqual(c.execute('SELECT count(*) FROM summary_contexts').fetchone(), (0,))
+    def test_a_press_records_exactly_the_pane_and_the_bytes_read(self):
+        self.assertEqual(self.capture(), {'ok': True, 'context': {'revision': 1, 'source_revision': 'source-1'}})
+        (revision, binding), = self.contexts()
+        self.assertEqual((revision, json.loads(binding)), (1, {**fx.PANE, 'source_revision': 'source-1'}))
 
-    def test_every_pane_fact_must_match_the_owner(self):
-        self.ready()
+    def test_publish_needs_this_press_and_invents_nothing(self):
+        self.refused(self.publish({'revision': 1, 'source_revision': 'source-1'}), 'context')
+        self.assertEqual(self.contexts(), [])
+        context = self.ready()
+        for change in (dict(revision=2), dict(source_revision='other'), dict(extra=1)):
+            self.refused(self.publish({**context, **change}), 'context')
         for change in (dict(pid='101'), dict(process_start='4243'), dict(agent_session='other'),
                        dict(pane_id='1'), dict(pane_session='Other')):
-            self.refused(self.capture(**change), 'context')
-        for bad in (dict(process_start=''), dict(pid=100), dict(extra='x')):
-            self.refused(self.capture(**bad), 'request')
+            self.refused(self.publish(context, pane={**fx.PANE, **change}), 'context')
+        self.assertEqual((self.attempts(), list((self.root / 'bucket').iterdir())), ([], []))
 
-    def test_owner_advance_between_capture_and_publish_refuses_before_upload(self):
-        context = self.ready()
-        fx.owner(self.a, 2, 'source-2')
-        self.refused(self.publish(context), 'context')
-        self.assertEqual(self.attempts(), [])
-        self.assertEqual(list((self.root / 'bucket').iterdir()), [])
+    def test_the_newest_press_wins_and_other_panes_are_untouched(self):
+        other = {**fx.PANE, 'pane_id': '1'}
+        kept = self.publish(self.capture(pane=other)['context'], pane=other, attempt='b' * 32)['generation']['generation_id']
+        first = self.ready()
+        replaced = self.publish(first)['generation']['generation_id']
+        self.assertEqual({row['generation'] for row in fx.snapshot(self.a)['active']}, {kept, replaced})
+        second = self.capture('source-2')['context']
+        self.assertEqual(second['revision'], first['revision'] + 1)
+        self.assertEqual([row['generation'] for row in fx.snapshot(self.a)['active']], [kept])
+        self.assertEqual(self.publish(first, attempt='c' * 32), {'ok': False, 'reason': 'context'})
+        self.assertTrue(self.publish(second, attempt='d' * 32)['ok'])
 
-    def test_owner_advance_during_upload_never_leaves_it_active(self):
-        context = self.ready()
-        self.mc.hook = lambda: fx.owner(self.a, 2, 'source-2')
-        self.assertEqual(self.publish(context), {'ok': False, 'reason': 'publication'})
-        self.assertEqual(self.attempts(), ['stale'])
+    def test_a_press_during_an_upload_waits_for_it_and_never_fences_the_route(self):
+        first, second = self.ready(), []
+        press = threading.Thread(target=lambda: second.append(self.capture('source-2')))
+        def during_upload():
+            press.start(); press.join(.3)
+            self.assertTrue(press.is_alive())
+            self.assertEqual([row[0] for row in self.contexts()], [1])
+        self.mc.hook = during_upload
+        self.assertTrue(self.publish(first)['ok'])
+        press.join(10)
+        self.assertEqual(second[0]['context'], {'revision': 2, 'source_revision': 'source-2'})
+        snap = fx.snapshot(self.a)  # raises while any byte on the route is unaccounted for
+        self.assertEqual((snap['active'], len(snap['withdrawals']), self.attempts()), ([], 1, ['stale']))
+
+    def test_only_an_enrolled_device_can_replace_a_summary(self):
+        self.publish(self.ready())
+        self.assertEqual(self.capture('source-2', bearer='e' * 40), {'ok': False, 'reason': 'device'})
+        self.assertEqual(self.capture('source-2', bearer=None), {'ok': False, 'reason': 'device'})
+        self.assertEqual((len(fx.snapshot(self.a)['active']), [row[0] for row in self.contexts()]), (1, [1]))
 
     def test_unknown_revoked_or_unenrolled_devices_refuse(self):
         context = self.ready()
@@ -182,7 +207,7 @@ class BridgeTests(unittest.TestCase):
         holder.execute('PRAGMA locking_mode=EXCLUSIVE'); holder.execute('BEGIN EXCLUSIVE')
         child = subprocess.Popen([sys.executable, '-B', str(HERE / 'summary_bridge_fixture.py'), 'bridge', str(self.root)],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        child.stdin.write(json.dumps(dict(op='capture', pane=fx.PANE)).encode()); child.stdin.close(); child.stdin = None
+        child.stdin.write(json.dumps(dict(op='capture', pane=fx.PANE, source_revision='source-2', bearer=fx.BEARER)).encode()); child.stdin.close(); child.stdin = None
         with self.assertRaises(subprocess.TimeoutExpired):
             child.wait(1.5)  # blocked on the journal
         started = time.monotonic()
@@ -196,6 +221,10 @@ class BridgeTests(unittest.TestCase):
         self.refused(self.publish(context, audio_b64='not base64!'), 'request')
         self.refused(self.publish(context, audio_b64=''), 'publication')
         self.refused(self.publish(context, text=None), 'publication')
+        for change in (dict(process_start=''), dict(pid=100), dict(extra='x')):
+            self.refused(self.capture(pane={**fx.PANE, **change}), 'request')
+        for source in (None, '', 7):
+            self.refused(self.capture(source), 'request')
         for name in (None, 'short', 'A' * 32):
             self.refused(self.publish(context, attempt=name), 'request')
         self.refused(self.call('other'), 'request')
