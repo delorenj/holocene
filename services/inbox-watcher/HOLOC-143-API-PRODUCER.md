@@ -64,40 +64,32 @@ Every one keeps the text. A context refusal skips synthesis, so text returns soo
 
 ## Provisioning, not performed
 
-Each step changes credentials, permissions or live state and needs the operator's
-authorization. Review privacy, retention, access and disk growth first: the journal
-stores full summary text and source identifiers.
+These steps change credentials, permissions or live state and need operator authorization.
+Review privacy, retention, access and disk growth first: the journal stores full Summary
+text and source identifiers.
 
-1. Create a journal with `Authority.initialize(path)` (schema 4). If one already
-   exists at schema 3, `Authority.migrate_v3_to_v4(path)` needs its own authorization
-   and migration plan.
-2. `add_route(route, 'car')`, and create the lock and scratch directories.
-3. Enroll the car: a `device_registry.put_device` entry holding an `op://` reference,
-   then `add_enrollment(route, epoch, installation, credential=credential_identity(reference))`.
-   The bridge matches on that immutable credential identity, so a replacement
-   credential under the same installation works.
-4. Serve the withdrawal adapter (`withdrawal_http.py`) to that device for the same
-   route, enrollment and journal.
-5. Give `holocene-api.service` and the watcher the **same** journal, lock directory
-   and route map: `HOLOC_WATCHER_AUTHORITY_DB`, `HOLOC_WATCHER_LOCK_DIR`,
-   `HOLOC_WATCHER_SCRATCH_DIR`, `HOLOC_WATCHER_CAR_ROUTE`,
-   `HOLOC_WATCHER_ROUTE_BUCKETS`, `HOLOC_WATCHER_MC_ALIAS`, `HOLOC_WATCHER_MC_ENDPOINT`.
-   The API also needs `HOLOCENE_DEVICE_REGISTRY` and `HOLOC_SUMMARY_LIFETIME_SECONDS`,
-   how long a published summary stays playable. It has no default. Use 600 unless the
-   operator chooses otherwise. Less than 300 is refused: a clip that expired during a
-   slow upload would fence the route.
+1. Enroll the native install in the device registry through the existing enrollment flow.
+   The enrollment ID, installation ID and registry device ID are the same value.
+2. Run `withdrawal_setup.py --db ABSOLUTE_DB --route ROUTE --registry ABSOLUTE_REGISTRY enroll DEVICE`
+   for a dry run, then repeat with `--apply` after authorization. Run it once for each newly
+   enrolled install. It creates a missing schema 4 journal, route and enrollment. It refuses
+   incompatible existing state; it does not migrate schema 3. Use `status` with the same
+   global arguments to inspect the route.
+3. Configure and link `deploy/systemd/holocene-withdrawal.service`. Put HTTPS routing in
+   front of the service. Link `deploy/systemd/holocene-api.service.d/70-summary-audio.conf`
+   to the API and configure its journal, route, bucket and registry for the same scope.
+   The API's `HOLOC_SUMMARY_LIFETIME_SECONDS` has no default; use 600 unless the operator
+   chooses otherwise. Values below 300 are refused.
+4. The inbox watcher does **not** need these settings for Summary. Giving the watcher the
+   authority settings changes how car replies are published; do not add them for Summary alone.
 
-## Not built yet
+## Serving and native app
 
-These steps alone do not make a phone play a Summary. Two pieces of code are missing, and
-until both exist every speech host has no withdrawal controller and denies the clip:
-
-- **Server:** nothing starts the withdrawal adapter. `withdrawal_http.py` is a loopback
-  server factory; it needs a process that composes it, and HTTPS in front of it.
-- **Native app:** nothing calls `NativeWithdrawal.install`. The app needs an enrollment
-  step that supplies the endpoint, route, enrollment and installation, creates the phone's
-  own journal for exactly that scope, and installs `NativeWithdrawal.configuredV2` with
-  the car's credential. Shipping it needs a mobile release.
+`withdrawal_serve.py` composes the per-device adapter and HTTP server. The source unit and
+API drop-in remain inactive until linked and configured. Native enrollment now provisions a
+scope journal and installs the V2 controller from the enrolled credential. This source change
+still needs a mobile release. No live provisioning, service activation or device playback is
+claimed here.
 
 ## Checks
 

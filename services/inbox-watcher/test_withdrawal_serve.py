@@ -1,0 +1,175 @@
+"""Loopback tests for the per-installation withdrawal service."""
+import base64
+import http.client
+import json
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+import device_registry
+import summary_bridge
+import summary_bridge_fixture as fx
+import withdrawal_setup
+from withdrawal_adapter import DeviceAdapter, credential_identity
+from withdrawal_authority import Authority
+from withdrawal_http import server
+from withdrawal_serve import configured_server
+
+
+class ServeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.authority = Authority.initialize(self.root / 'authority.db')
+        self.authority.add_route('car', 'car')
+        self.registry = self.root / 'registry.json'
+        self.refs = ['op://DeLoSecrets/fixture-one/credential', 'op://DeLoSecrets/fixture-two/credential', 'op://DeLoSecrets/fixture-three/credential']
+        self.secrets = ['a' * 40, 'b' * 40, 'c' * 40]
+        self.reader = lambda ref: self.secrets[self.refs.index(ref)]
+        for i, ref in enumerate(self.refs):
+            device_registry.put_device(self.registry, f'phone-{i}', ref, self.reader)
+            if i < 2:
+                self.authority.add_enrollment('car', f'phone-{i}', f'phone-{i}', credential=credential_identity(ref))
+        self.http = server(DeviceAdapter(self.authority, self.registry, 'car', self.reader))
+        self.thread = threading.Thread(target=self.http.serve_forever)
+        self.thread.start()
+        self.addCleanup(self.close_server)
+
+    def close_server(self):
+        self.http.shutdown()
+        self.thread.join()
+        self.http.server_close()
+
+    def request(self, method='GET', secret=None, body=None, path='/v2/withdrawal'):
+        conn = http.client.HTTPConnection('127.0.0.1', self.http.server_port, timeout=5)
+        conn.request(method, path, body=body, headers={'Authorization': 'Bearer ' + (secret or self.secrets[0])})
+        response = conn.getresponse()
+        status, raw = response.status, response.read()
+        conn.close()
+        return status, json.loads(raw) if raw else None
+
+    def test_no_or_partial_configuration(self):
+        self.assertIsNone(configured_server({}))
+        self.assertIsNone(configured_server({'HOLOCENE_DEVICE_REGISTRY': str(self.registry)}))
+        env = dict(HOLOC_WATCHER_AUTHORITY_DB=str(self.authority.path), HOLOC_WATCHER_CAR_ROUTE='car',
+                   HOLOCENE_DEVICE_REGISTRY=str(self.registry), HOLOC_WITHDRAWAL_BIND='127.0.0.1', HOLOC_WITHDRAWAL_PORT='12345')
+        for key in env:
+            partial = dict(env); del partial[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                configured_server(partial)
+        for key in ('HOLOC_WATCHER_AUTHORITY_DB', 'HOLOC_WATCHER_CAR_ROUTE', 'HOLOC_WITHDRAWAL_BIND', 'HOLOC_WITHDRAWAL_PORT'):
+            with self.subTest(empty=key), self.assertRaises(ValueError):
+                configured_server({key: ''})
+        for value in ('0', '-1', '65536', 'abc'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                configured_server(dict(env, HOLOC_WITHDRAWAL_PORT=value))
+
+    def test_binding_rules(self):
+        for host in ('0.0.0.0', '::', '8.8.8.8', '169.254.1.1'):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                server(None, host)
+
+    def test_scopes_revocation_and_unenrolled(self):
+        for i in range(2):
+            status, snapshot = self.request(secret=self.secrets[i])
+            self.assertEqual(status, 200)
+            self.assertEqual((snapshot['version'], snapshot['enrollment_id'], snapshot['installation_id']),
+                             ('earshot-withdrawal.v2', f'phone-{i}', f'phone-{i}'))
+        self.assertEqual(self.request(secret=self.secrets[2])[0], 409)
+        self.assertEqual(self.request(secret='z' * 40)[0], 401)
+        device_registry.revoke_device(self.registry, 'phone-0')
+        self.assertEqual(self.request()[0], 401)
+        self.assertEqual(self.request(secret=self.secrets[1])[0], 200)
+
+    def test_receipt_cannot_cross_installations(self):
+        self.authority.bind_namespace('car', 'https://fixture.invalid/bucket')
+        generation = self.authority.begin_publication('car', 'replies', 'replies/a.ogg', 'a' * 64, 1)
+        self.authority.admit_transport(generation)
+        self.authority.finish_publication(generation, 1, '2026-12-17T00:00:00.000Z')
+        self.authority.mark_announced(generation)
+        self.authority.withdraw('car', 'replies', 'replies/a.ogg', generation)
+        status, snapshot = self.request()
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot['active'], [])
+        withdrawal, = snapshot['withdrawals']
+        receipt = dict(version='earshot-withdrawal.v1', route_id='car', enrollment_id='phone-0', result='withdrawn', **withdrawal)
+        body = json.dumps(receipt)
+        self.assertEqual(self.request('POST', self.secrets[1], body, '/v1/withdrawal')[0], 409)
+        self.assertEqual(self.request('POST', self.secrets[0], body, '/v1/withdrawal'), (200, receipt))
+
+    def test_stalled_headers_are_closed(self):
+        with socket.create_connection(('127.0.0.1', self.http.server_port), timeout=6) as sock:
+            sock.settimeout(6)
+            sock.sendall(b'GET /v2/withdrawal HTTP/1.1\r\nAuthorization: Bearer ')
+            self.assertEqual(sock.recv(1024), b'')
+        self.assertEqual(self.request()[0], 200)
+
+    def test_setup_dry_apply_repeat_and_refusals(self):
+        db = self.root / 'state' / 'authority.db'
+        base = ['--db', str(db), '--route', 'car', '--registry', str(self.registry)]
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0']), 0)
+        self.assertFalse(db.exists())
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0', '--apply']), 0)
+        before = db.read_bytes()
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0', '--apply']), 0)
+        self.assertEqual(before, db.read_bytes())
+        self.assertEqual(withdrawal_setup.main(base + ['status']), 0)
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'unknown', '--apply']), 1)
+        device_registry.revoke_device(self.registry, 'phone-1')
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-1', '--apply']), 1)
+        with sqlite3.connect(db) as conn:
+            conn.execute('PRAGMA user_version=3')
+        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0', '--apply']), 1)
+        corrupt = self.root / 'corrupt.db'; corrupt.write_bytes(b'not sqlite')
+        bad = ['--db', str(corrupt), '--route', 'car', '--registry', str(self.registry)]
+        self.assertEqual(withdrawal_setup.main(bad + ['enroll', 'phone-0', '--apply']), 1)
+        other = self.root / 'other.db'
+        Authority.initialize(other).add_route('car', kind='earshot')
+        bad = ['--db', str(other), '--route', 'car', '--registry', str(self.registry)]
+        self.assertEqual(withdrawal_setup.main(bad + ['enroll', 'phone-0', '--apply']), 1)
+        conflict = self.root / 'conflict.db'
+        a = Authority.initialize(conflict); a.add_route('car', kind='car')
+        a.add_enrollment('car', 'different', 'phone-0', credential=credential_identity(self.refs[0]))
+        bad = ['--db', str(conflict), '--route', 'car', '--registry', str(self.registry)]
+        self.assertEqual(withdrawal_setup.main(bad + ['enroll', 'phone-0', '--apply']), 1)
+
+    def test_bridge_generation_and_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            authority = fx.init(root)
+            # The existing fixture predates the equal-ID contract; adapt its disposable journal.
+            with sqlite3.connect(authority.path) as db:
+                db.execute("UPDATE enrollments SET enrollment='car-phone' WHERE enrollment='epoch-1'")
+            srv = server(DeviceAdapter(authority, root / 'devices.json', 'car', fx.reader))
+            thread = threading.Thread(target=srv.serve_forever); thread.start()
+            try:
+                env, mc = fx.environment(root), fx.FakeMc(root)
+                def bridge(op, **fields):
+                    results = []
+                    summary_bridge.handle(dict(op=op, **fields), env, mc=mc, bucket=fx.BUCKET, deliver=results.append, reader=fx.reader)
+                    return results[0]
+                context = bridge('capture', pane=fx.PANE, source_revision='source-1', bearer=fx.BEARER)['context']
+                result = bridge('publish', pane=fx.PANE, context=context, bearer=fx.BEARER, text='Fixture.',
+                                audio_b64=base64.b64encode(b'OggS fixture').decode(), attempt='a' * 32)
+                self.assertTrue(result['ok'])
+                def get():
+                    conn = http.client.HTTPConnection('127.0.0.1', srv.server_port, timeout=5)
+                    conn.request('GET', '/v2/withdrawal', headers={'Authorization': 'Bearer ' + fx.BEARER})
+                    response = conn.getresponse(); payload = json.loads(response.read()); conn.close()
+                    self.assertEqual(response.status, 200)
+                    return payload
+                active, = get()['active']
+                self.assertEqual(active['generation'], result['generation']['generation_id'])
+                authority.clock = lambda: time.time() + 601
+                self.assertEqual(get()['active'], [])
+            finally:
+                srv.shutdown(); thread.join(); srv.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()

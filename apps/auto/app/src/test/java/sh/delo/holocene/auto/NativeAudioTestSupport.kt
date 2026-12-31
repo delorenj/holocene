@@ -192,7 +192,8 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
     @Volatile var now = 0L
     val player = ReplyPlayer(backend, { 0L }, worker, main.post)
     val arbiter: SpeechArbiter
-    val path: NativeAudioPath
+    var path: NativeAudioPath
+        private set
 
     init {
         lateinit var self: Host
@@ -246,6 +247,12 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
     fun stopReply(id: String) { path.noteStop(id); arbiter.cancel(id, "stopped"); main.pump() }
     /** SpeechHost.reset(), in its exact order: reset the queue, wipe the main queue, then let the output path redo what the wipe lost. */
     fun reset() { arbiter.reset(); main.clear(); path.afterReset(); main.pump() }
+    /** Mirror SpeechHost's main-thread scope swap and its queue wipe. */
+    fun updateWithdrawal(next: AutoWithdrawalController?) {
+        reset()
+        path.destroy(destroyPlayer = false)
+        path = NativeAudioPath(arbiter, next, player, main.post)
+    }
     /** SpeechHost.shutdown(): reset, then destroy the output path. */
     fun shutdown() { reset(); path.destroy(); main.pump() }
 }

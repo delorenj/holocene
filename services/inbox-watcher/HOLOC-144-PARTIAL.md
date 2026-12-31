@@ -1,11 +1,8 @@
 # HOLOC-144: executable Summary authority handoff
 
-This replaces the old incomplete-checkpoint report. The source implementation now
-joins actual `SummaryProducer`/`Coordinator`/`Authority` output and authenticated
-`Adapter` negotiation to native admission, durable intent tracking and deadline
-release. **Source candidate only: parent owns independent review and main
-landing. No installed provider, enrollment, service, speech restoration, mobile
-release or physical-device acceptance is claimed.**
+This records the HOLOC-144 source candidate and its historical checks. Later
+integration is described at the end of this document. No live provisioning, mobile
+release or physical-device acceptance is claimed.
 
 Decision: share one native authority/expiry path for every governed Summary,
 rather than permit one fixture or trust page expiry. Basis: `belsky-doctrine`,
@@ -81,8 +78,9 @@ elapsed time is Android `SystemClock.elapsedRealtime()` milliseconds (includes
 sleep). Tests inject both clocks and the one-shot scheduler.
 
 The producer issues `current_until = issued_at + 5000` inside its snapshot
-transaction. Native accepts only a positive interval at most 5000 ms, and never
-accepts an issue time in the future of the observed device wall clock. Given
+transaction. Native accepts only a positive interval at most 5000 ms. It accepts
+an issue time at most 3000 ms ahead of the observed device wall clock; greater
+skew fails closed. Given
 request start `(W0,E0)`, current `(W,E)`, issue `I`, lease end `U`, and Summary
 deadline `D` converted to ms, the exclusive remaining budget is:
 
@@ -127,7 +125,8 @@ This is **bounded lease currentness, not instantaneous cross-network push**.
 A change after a snapshot transaction can be unseen for the remainder of its
 at-most-five-second request-start budget (or the generation deadline, if earlier).
 An authenticated refresh can observe earlier invalidation sooner; unavailable or
-malformed refresh closes local trust. No refresh is invented in the background.
+malformed refresh closes local trust. Live outputs schedule renewal before the
+lease expires; failure still invalidates trust and stops output.
 
 Local unavailability is a **sticky output invalidation**, not merely the latest
 snapshot value. The native listener records a process-local failure epoch for
@@ -215,44 +214,14 @@ second admission/player implementation, a generated-audio test or device proof.
 `WithdrawalTimingTest` covers clock arithmetic/boundaries independently; the
 existing native and watcher suites remain regression checks.
 
-## HOLOC-142 continuation (no branch merge needed)
+## Later integration
 
-Use the preserved HOLOC-142 branch only as reference; merge reviewed source
-through the parent, not that branch's unfinished integration.
+The later native installer provisions a scoped journal from the enrolled credential
+and installs a V2 controller. `SpeechHost` uses the governed Summary path. Live
+outputs schedule renewal before lease expiry. These are source changes, not proof
+of a mobile release or device playback.
 
-1. Compose an explicit V2 `HttpAutoWithdrawalSource(transport, installationId,
-   "earshot-withdrawal.v2", clock)` using native enrollment facts, existing
-   credentials and an already provisioned scope journal. Pass it to
-   `NativeWithdrawal.fromSource`/the existing provider seam. There is no automatic
-   V2 enablement or provisioning in this delivery.
-2. Route each actual Summary attempt to
-   `NativeAudioPath.summary(exactKey, bytes, ext, AudioGeneration, denied)`.
-   The path reserves durable intent before queueing, supplies the authenticated
-   generation deadline to the arbiter, identifies SUMMARY separately from
-   REPLY/PROGRESS, and uses the real output fence/player lifecycle.
-3. Wire the production `SpeechHost` Summary play dispatch to `channelOf`/`start`
-   rather than its legacy direct `player.play`. Preserve its existing halt,
-   decision/reconcile, reset/afterReset and destroy wiring, and lifecycle attempt
-   identity. Wire explicit native refresh triggers to `maintain`; a page signal
-   can trigger work, never provide trust. Plan timely refresh if continuous
-   playback beyond five seconds is desired; absent refresh correctly stops it.
-4. Keep per-scope singleton controller ownership, report unconfirmed handles,
-   retain unknown outstanding tokens on restart, and never turn an admission
-   check, scheduled callback or phase event into a quiescence receipt.
-5. Exercise the installed lifecycle and driving caller path under HOLOC-142's
-   own acceptance. This source task does not change `SpeechHost`, `AgentPad`,
-   navigation, enrollment, credentials, live journals or an installed app.
-
-Parent must independently review this candidate and decide source/main landing
-and any downstream production propagation. That review is not claimed completed
-by the implementer.
-
-## Disclosed pre-provisioning liveness limit
-
-Each distinct V2 lease wire is appended to durable history. The decoder caps that
-history at 10,000 entries, and the ledger also has a 32 MiB size bound. Continuous
-refresh eventually exhausts a bound and fails closed without a migration or
-compaction/recovery path. This is a known nonblocking risk for this inert
-source-only slice, not a solved continuous-runtime availability claim. Size and
-recovery must be addressed before provisioning continuous refresh; the P1
-output-invalidation repair deliberately does not redesign journal history.
+The journal prunes redundant history after validation while retaining facts needed
+for outstanding output tokens and unechoed withdrawals. Its 10,000-entry and 32 MiB
+bounds still apply. State that cannot be compacted within those limits fails closed;
+pruning is not an unlimited-storage guarantee. Never reset the journal as a shortcut.

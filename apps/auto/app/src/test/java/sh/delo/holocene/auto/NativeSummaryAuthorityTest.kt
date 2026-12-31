@@ -191,6 +191,21 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         assertTrue(preparing.controller.outstandingTokens()!!.isEmpty())
     }
 
+    @Test fun fortySecondSummaryRenewsOnlyWhilePlaying() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        val clip = r.backend.clips.single()
+        repeat(20) {
+            r.advance(2000)
+            assertTrue("playing at ${(it + 1) * 2}s", r.host.player.playing)
+        }
+        assertTrue(r.bridge.server.requestCount > 2)
+        clip.complete(); r.main.pump()
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        val requests = r.bridge.server.requestCount
+        repeat(5) { r.advance(2000) }
+        assertEquals("no refresh after release", requests, r.bridge.server.requestCount)
+    }
+
     @Test fun missingRefreshAndCachedRefreshNeverRenewLeaseDelayedArrivalDenies() {
         val r = Rig(); val g = r.publish(200)
         r.play(g)
@@ -203,6 +218,7 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         assertTrue("no invented receipt without producer withdrawal", r.producer.events.isEmpty())
 
         val missing = Rig(); val m = missing.publish(200); missing.play(m)
+        missing.bridge.offline = true
         missing.advance(5000)
         assertFalse(missing.host.player.playing); assertTrue(missing.controller.outstandingTokens()!!.isEmpty())
 

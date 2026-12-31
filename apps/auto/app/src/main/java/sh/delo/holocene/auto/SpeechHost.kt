@@ -24,10 +24,31 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     constructor(context: Context) : this(context, NativeWithdrawal.current())
 
     private val main = Handler(Looper.getMainLooper())
+    // reset() clears main's audio callbacks; provider updates must survive that wipe.
+    private val withdrawalMain = Handler(Looper.getMainLooper())
+    private var shutDown = false
+    private val withdrawalChanged: () -> Unit = {
+        withdrawalMain.post { if (!shutDown) updateWithdrawal(NativeWithdrawal.current()) }
+    }
+    init {
+        NativeWithdrawal.addListener(withdrawalChanged)
+        withdrawalChanged()
+    }
     val feedback = DriveFeedback(context)
     private val player = ReplyPlayer.forAndroid(context) { main.post(it) }
     val arbiter = SpeechArbiter({ SystemClock.elapsedRealtime() }, this)
-    private val audio = NativeAudioPath(arbiter, nativeWithdrawal, player) { main.post(it) }
+    private var withdrawal = nativeWithdrawal
+    private var audio = NativeAudioPath(arbiter, nativeWithdrawal, player) { main.post(it) }
+
+    /** Main-thread only. Quiesce the old scope before accepting any grant from the new one. */
+    internal fun updateWithdrawal(controller: AutoWithdrawalController?) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (withdrawal === controller) return
+        reset()
+        audio.destroy(destroyPlayer = false)
+        withdrawal = controller
+        audio = NativeAudioPath(arbiter, controller, player) { main.post(it) }
+    }
     internal val governedAttempts = GovernedReplyAttempts(
         allowed = { arbiter.privateAllowed() },
         reserve = { id, bytes, ext, generation, allowed, denied -> audio.replyAttempt(id, bytes, ext, generation, allowed, denied) },
@@ -384,6 +405,9 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     }
 
     fun shutdown() {
+        shutDown = true
+        NativeWithdrawal.removeListener(withdrawalChanged)
+        withdrawalMain.removeCallbacksAndMessages(null)
         reset()
         audio.destroy()
         feedback.shutdown()

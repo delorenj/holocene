@@ -6,9 +6,8 @@ import java.io.File
 internal fun interface NativeWithdrawalProvider { fun controller(): AutoWithdrawalController? }
 
 /**
- * Explicit native composition. Nothing in the app installs a provider yet: no endpoint, scope, credential or
- * journal is provisioned here, so every speech host constructed today has no controller and denies all REPLY and
- * PROGRESS audio. Installing one is a separate, authorized enrollment step; this file only fixes its shape:
+ * Explicit native composition. The installer derives scope only from native enrollment and provisions its journal
+ * before installing a provider. A missing or invalid provider denies governed audio.
  *
  *  - endpoint, route and enrollment come from native configuration, never from the page;
  *  - the credential is read through the existing [CredentialResolver] seam (custody transitions cancel calls);
@@ -16,9 +15,19 @@ internal fun interface NativeWithdrawalProvider { fun controller(): AutoWithdraw
  */
 internal object NativeWithdrawal {
     @Volatile private var installed: NativeWithdrawalProvider? = null
+    private val listeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) { listeners.add(listener) }
+    fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
 
     /** Explicit native composition only (never the WebView). Pass null to remove it. */
-    fun install(provider: NativeWithdrawalProvider?) { installed = provider }
+    fun install(provider: NativeWithdrawalProvider?) {
+        val previous = current()
+        val next = try { provider?.controller() } catch (_: Exception) { null }
+        if (previous !== next) previous?.close()
+        installed = provider
+        listeners.forEach { try { it() } catch (_: Exception) { } }
+    }
 
     /** What a speech host constructed now would use; null denies. */
     fun current(): AutoWithdrawalController? = try { installed?.controller() } catch (_: Exception) { null }

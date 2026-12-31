@@ -173,12 +173,36 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
                 live = originalTiming?.let { TimedWithdrawalSnapshot(raw, it) }
                 val gate = replay(next).gate
                 require(gate.isAvailable()) // delayed arrival cannot acquire a lease
-                if (history !== old.history) store.save(encode(next))
+                val compacted = prune(next)
+                replay(compacted) // Never persist a ledger that cannot establish its own facts.
+                if (compacted != old) store.save(encode(compacted))
                 leaseStamp = stamp; leaseTiming = originalTiming
                 raw
             } catch (_: Exception) { live = null; null }
         }
     }
+    private fun prune(ledger: AutoLedger): AutoLedger {
+        if (ledger.history.size < 2) return ledger
+        fun entries(raw: String, key: String): List<Map<*, *>> =
+            (StrictJson.parse(raw) as Map<*, *>)[key].let { it as List<*> }.map { it as Map<*, *> }
+        val newest = ledger.history.last()
+        val active = entries(newest, "active").associateBy { it["generation"] as String }
+        val withdrawals = entries(newest, "withdrawals").associateBy { it["request_id"] as String }
+        val echoedGenerations = withdrawals.values.filter { it["request_id"] in ledger.echoed }
+            .map { it["generation"] as String }.toSet()
+        val outstanding = ledger.outputs.values.toSet()
+        val retained = ledger.history.dropLast(1).filter { raw ->
+            val olderActive = entries(raw, "active")
+            val olderWithdrawals = entries(raw, "withdrawals")
+            olderActive.any { entry ->
+                val generation = entry["generation"] as String
+                (generation in outstanding && active[generation] != entry) ||
+                    (active[generation] != entry && generation !in echoedGenerations)
+            } || olderWithdrawals.any { withdrawals[it["request_id"] as String] != it }
+        } + newest
+        return ledger.copy(history = retained)
+    }
+
     fun refresh(): Boolean = refreshed() != null
 
     /** Tokens that are still durably outstanding, or null when the store cannot be trusted. */

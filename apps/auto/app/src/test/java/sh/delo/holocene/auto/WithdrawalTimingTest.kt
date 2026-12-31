@@ -55,10 +55,29 @@ class WithdrawalTimingTest {
         assertFalse(mono.current(100000, 105000, 200))
     }
 
+    @Test fun slowWallClockNeverExtendsLeaseOrGenerationDeadline() {
+        val leaseClock = Clock()
+        val lease = WithdrawalTiming.start(leaseClock)
+        assertEquals(5000L, lease.remaining(103000, 108000, 200))
+        leaseClock.advance(4999)
+        assertEquals(1L, lease.remaining(103000, 108000, 200))
+        leaseClock.advance(1)
+        assertEquals(0L, lease.remaining(103000, 108000, 200))
+
+        val expiryClock = Clock(wall = 196000)
+        val expiry = WithdrawalTiming.start(expiryClock)
+        assertEquals(1000L, expiry.remaining(199000, 204000, 200))
+        expiryClock.advance(1000)
+        assertEquals(0L, expiry.remaining(199000, 204000, 200))
+
+        val outside = WithdrawalTiming.start(Clock())
+        assertEquals(0L, outside.remaining(103001, 108001, 200))
+    }
+
     @Test fun rejectsInvalidLeasesAndOverflow() {
         val clock = Clock()
         val timing = WithdrawalTiming.start(clock)
-        assertFalse(timing.current(100001, 105001, 200))
+        assertFalse(timing.current(103001, 108001, 200))
         assertFalse(timing.current(100000, 105001, 200))
         assertFalse(timing.current(100000, 100000, 200))
         assertFalse(timing.current(100000, 105000, Long.MAX_VALUE))

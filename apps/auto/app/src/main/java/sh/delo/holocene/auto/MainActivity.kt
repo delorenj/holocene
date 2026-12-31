@@ -156,6 +156,7 @@ class MainActivity : Activity() {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val devUrl = AgentPadPolicy.devPadUrlOrNull(intent.getStringExtra(EXTRA_PAD_URL), debuggable)
         voice = SpeechHost(this)
+        enrollmentWorker.execute { nativeAccess.withdrawalInstaller.install() }
         voice.onArbiterDecision = ::onMicrophoneSpeechDecision
         pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
         settings = DriveSettings(this)
@@ -295,6 +296,7 @@ class MainActivity : Activity() {
         sayAction("${EnrollmentPresentation.label(action)} in progress.")
         enrollmentWorker.execute {
             nativeAccess.coordinator.perform(action)
+            nativeAccess.withdrawalInstaller.install()
             main.post {
                 enrollmentBusy = false
                 if (isFinishing || isDestroyed) return@post

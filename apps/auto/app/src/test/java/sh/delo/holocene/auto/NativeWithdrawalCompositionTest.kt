@@ -96,6 +96,28 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         assertTrue(offlineHost.backend.clips.isEmpty())
     }
 
+    @Test fun installingAfterHostConstructionAdoptsAndScopeReplacementStopsOldAudio() {
+        val producer = producer(); val bridge = bridge(producer)
+        val bytes = Fx.audio("late")
+        val generation = producer.publish("replies", "replies/late.ogg", bytes)
+        val controller = Fx.controller(bridge.source(), AutoWithdrawalFileStore(journalFile()))
+        controller.bootstrap()
+        val host = Host(null, FakeBackend(), Main())
+        val audio = Fx.generation(generation, "replies/late.ogg", bytes)
+        host.reply("replies/late.ogg", bytes, audio)
+        assertEquals(listOf(NativeAudioPath.UNAVAILABLE), host.denied.toList())
+        host.updateWithdrawal(controller)
+        host.reply("replies/late.ogg", bytes, audio)
+        assertEquals(1, host.backend.clips.size)
+        assertEquals(1, host.backend.clips.single().started.get())
+        host.updateWithdrawal(null)
+        assertNull(host.arbiter.current)
+        assertTrue(host.backend.clips.single().releases.get() > 0)
+        host.reply("replies/late.ogg", bytes, audio)
+        assertEquals(2, host.denied.size)
+        host.shutdown()
+    }
+
     @Test fun corruptionAfterBootstrapDeniesAtOnceAndIsNeverRepaired() {
         val producer = producer(); val bridge = bridge(producer)
         val file = journalFile(); val a = Fx.audio("a")
@@ -112,7 +134,7 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         assertEquals(bytes.toList(), file.readBytes().toList())
     }
 
-    @Test fun sourceHasNoPollingNoParkedOnlyGateNoPageTrustAndNoProductionEnablement() {
+    @Test fun sourceHasNoPollingNoParkedOnlyGateNoPageTrustAndOnlyInstallerEnablesProduction() {
         val dir = File("src/main/java/sh/delo/holocene/auto")
         val native = listOf("AutoWithdrawalController.kt", "NativeAudioPath.kt", "NativeWithdrawal.kt", "AutoWithdrawalJournal.kt")
         val clocks = listOf("schedule(", "scheduleAtFixedRate", "scheduleWithFixedDelay", "newScheduled", "SystemClock.sleep", "LockSupport.park", "timer(", "fixedRateTimer", "Choreographer")
@@ -133,8 +155,8 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
             }
         }
         for (file in dir.listFiles { f -> f.extension == "kt" }!!) {
-            if (file.name == "NativeWithdrawal.kt") continue
-            assertFalse("${file.name} must not install a provider: nothing is enabled in production",
+            if (file.name == "NativeWithdrawal.kt" || file.name == "NativeWithdrawalInstaller.kt") continue
+            assertFalse("${file.name} must not install a provider outside native enrollment composition",
                 file.readText().contains("NativeWithdrawal.install("))
         }
         val host = File(dir, "SpeechHost.kt").readText()

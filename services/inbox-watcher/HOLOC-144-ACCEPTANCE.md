@@ -39,8 +39,8 @@ Reviewer: independent delegated worker `sa-0-21133016`; implementation was perfo
 ## Remaining integration boundaries
 
 - Currentness is a bounded authenticated at-most-five-second request-start lease or earlier generation deadline, subject to owner ordering, UTC/elapsed assumptions and normal dispatch scheduling.
-- Journal history's 10,000-entry / 32 MiB limit remains a pre-provisioning sizing/recovery prerequisite for HOLOC-142/composition, not permission to enable continuous refresh blindly. Preserve fail-closed behavior and existing durable output tokens; do not reset journals as a shortcut.
-- HOLOC-142 owns actual Summary lifecycle/SpeechHost integration and installed driving-path evidence. HOLOC-139 owns remaining runtime delivery. This source ticket grants no runtime provisioning or deployment.
+- Later source changes schedule renewal for live outputs and prune redundant journal history after validation. The 10,000-entry and 32 MiB bounds still apply to retained facts. Exhaustion still fails closed. Preserve durable output tokens; do not reset journals as a shortcut.
+- Later source changes include native installer and SpeechHost composition. This historical acceptance does not verify those changes or grant runtime provisioning, deployment or a mobile release.
 - Required source caches/build output were worktree-local and untracked. Shared checkout's pre-existing `.project.json`, event log and runtime changes were left untouched. Global `git unpushed` contains unrelated repositories/worktrees; no authority to clean them was inferred.
 
 Basis: `belsky-doctrine`, Dogfood the Platform, Build LEGO Not Statues — one existing authority/native seam for all governed Summary generations, not a special-case bypass.

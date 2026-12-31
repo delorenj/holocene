@@ -27,6 +27,7 @@ internal class AutoNativeAccess private constructor(context: Context) {
     val enrollment = AutoEnrollmentController(AndroidEnrollmentIdentity(), AutoEnrollmentTransport.production(), store)
 
     val coordinator = EnrollmentCoordinator(credentials, store, enrollment)
+    val withdrawalInstaller = NativeWithdrawalInstaller(store, credentials, context.noBackupFilesDir, AndroidDurableFileOps())
 
     companion object {
         @Volatile private var instance: AutoNativeAccess? = null

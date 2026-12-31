@@ -5,15 +5,38 @@ route/enrollment binding and the existing device registry are required.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
+import socket
+import threading
 from withdrawal_adapter import MAX_BODY
 
 
 def server(adapter, host='127.0.0.1', port=0):
-    if not ipaddress.ip_address(host).is_loopback:
-        raise ValueError('only loopback is permitted')
+    address = ipaddress.ip_address(host)
+    private_v4 = address.version == 4 and any(address in ipaddress.ip_network(network) for network in
+        ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+    if not (address.is_loopback or private_v4):
+        raise ValueError('only loopback or RFC1918 addresses are permitted')
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
+
+        def handle(self):
+            # A deadline, not just an inactivity timeout, also bounds trickle clients.
+            def expire():
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self.connection.settimeout(4)
+            timer = threading.Timer(4, expire)
+            timer.daemon = True
+            timer.start()
+            try:
+                super().handle()
+            except OSError:
+                pass
+            finally:
+                timer.cancel()
 
         def log_message(self, format, *args):
             pass
@@ -61,6 +84,8 @@ def server(adapter, host='127.0.0.1', port=0):
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
+            # The deadline above covers the connection, so a reused one could be cut in the middle of a later request.
+            self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(body)
 
@@ -70,4 +95,7 @@ def server(adapter, host='127.0.0.1', port=0):
         def do_POST(self):
             self._run('POST')
 
-    return ThreadingHTTPServer((host, port), Handler)
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+
+    return Server((host, port), Handler)

@@ -127,6 +127,10 @@ class WithdrawalAdmission(private val authority: WithdrawalAuthority? = null, pr
     @Synchronized internal fun leaseIdentity(): Pair<Long, Long>? =
         if (wireVersion == "earshot-withdrawal.v2" && revision >= 0) lastIssued to currentUntil else null
 
+    /** What is left of the authenticated lease itself, whatever single clips expire sooner. Null when it never ends. */
+    @Synchronized internal fun leaseMillis(): Long? =
+        if (wireVersion != "earshot-withdrawal.v2" || !valid) null else remaining()
+
     /** Next one-shot wake-up: expired generations are excluded, but an expired lease returns zero. */
     @Synchronized internal fun nextCheckMillis(): Long? {
         if (wireVersion != "earshot-withdrawal.v2" || !valid) return null

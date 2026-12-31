@@ -297,11 +297,11 @@ internal class NativeAudioPath(
     }
 
     /** The host is gone. Handles that cannot be confirmed released stay on their leases for the controller. */
-    fun destroy() {
+    fun destroy(destroyPlayer: Boolean = true) {
         closed = true
         controller?.removeListener(trustChanged)
         discardMail(); reconcile()
-        player.destroy()
+        if (destroyPlayer) player.destroy()
         reconcile()
     }
 

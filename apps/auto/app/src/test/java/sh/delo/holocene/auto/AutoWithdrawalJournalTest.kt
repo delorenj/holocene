@@ -25,6 +25,23 @@ class AutoWithdrawalJournalTest {
     private fun withdrawn(rev: Int, gen: String, request: String = "r1") = """{"version":"earshot-withdrawal.v1","route_id":"car","enrollment_id":"device","revision":$rev,"active":[],"withdrawals":[{"request_id":"$request","channel":"replies","key":"replies/a.ogg","generation":"$gen"}]}"""
     private fun generation(gen: String) = AudioGeneration(gen, "replies/a.ogg", sha, audio.size.toLong(), "car", "device", 0)
 
+    @Test fun pruningPreservesRollbackBindingWithdrawalAndRestartProtection() {
+        val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(1, "g1"); assertTrue(journal.refresh())
+        repeat(300) { n -> source.raw = active(n + 2, "g1"); assertTrue(journal.refresh()) }
+        assertTrue("unchanged active history stays small", store.bytes.size < 4000)
+        journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(1, "g1"); assertFalse(journal.refresh())
+        source.raw = active(302, "g1").replace(sha, "0".repeat(64)); assertFalse(journal.refresh())
+        source.raw = withdrawn(302, "g1"); assertTrue(journal.refresh())
+        assertEquals(1, journal.retryReceipts())
+        source.raw = withdrawn(303, "g1"); assertTrue(journal.refresh())
+        assertTrue(store.bytes.size < 4000)
+        journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(304, "g1"); assertFalse(journal.refresh())
+        source.raw = withdrawn(301, "g1"); assertFalse(journal.refresh())
+    }
+
     @Test fun restartOutstandingOutputAndRetryAfterEchoFailure() {
         val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
         source.raw = active(1, "g1"); assertTrue(journal.refresh())

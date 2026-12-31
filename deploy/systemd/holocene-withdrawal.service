@@ -1,0 +1,25 @@
+[Unit]
+Description=Holocene withdrawal admission service
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/33GOD/holocene/services/inbox-watcher
+# This source unit is inactive until an operator links it into the user manager.
+Environment=HOLOC_WATCHER_AUTHORITY_DB=%h/.local/share/holocene/summary/authority.db
+Environment=HOLOC_WATCHER_CAR_ROUTE=car
+Environment=HOLOCENE_DEVICE_REGISTRY=%h/.local/share/holocene/auto/device-registry.json
+Environment=HOLOC_WITHDRAWAL_BIND=172.17.0.1
+Environment=HOLOC_WITHDRAWAL_PORT=8771
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -u %h/code/33GOD/holocene/services/inbox-watcher/withdrawal_serve.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

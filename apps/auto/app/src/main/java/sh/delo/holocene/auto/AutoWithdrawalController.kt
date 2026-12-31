@@ -112,7 +112,7 @@ internal class AudioLease internal constructor(
  * Threading: [reserve], [maintain] and every journal/network call run on [io], never on the caller. The
  * player-release retries run on [blocking]. Nothing here waits on either, so a blocked network, disk or player
  * can delay a receipt but never the UI, stop or destroy. V2 has a cancellable one-shot deadline:
- * expiry notifies the output fence without network/disk work or automatic lease renewal.
+ * expiry notifies the output fence without network/disk work. Live outputs renew on the worker before expiry.
  */
 internal class AutoWithdrawalController(
     private val journal: AutoWithdrawalJournal,
@@ -135,6 +135,8 @@ internal class AutoWithdrawalController(
     private val deadlineGate = WithdrawalAdmission(this)
     private var cancelDeadline: (() -> Unit)? = null
     private var deadlineEpoch = 0L
+    private var cancelRenewal: (() -> Unit)? = null
+    private var renewalEpoch = 0L
 
     /** Nonblocking: the latest snapshot that was fetched AND durably committed, or null (deny). */
     override fun readSnapshot(): String? = trusted
@@ -165,7 +167,10 @@ internal class AutoWithdrawalController(
         if (raw == null) return null
         val token = UUID.randomUUID().toString().replace("-", "")
         if (!journal.reserve(token, generation, bytes, channel)) return null
-        return AudioLease(this, token, generation.generationId).also { leases[token] = it }
+        return AudioLease(this, token, generation.generationId).also {
+            leases[token] = it
+            synchronized(trustLock) { scheduleRenewal() }
+        }
     }
 
     /**
@@ -226,12 +231,53 @@ internal class AutoWithdrawalController(
                 }
             }
         }
+        scheduleRenewal()
         for (listener in listeners) try { listener() } catch (_: Throwable) { }
+    }
+
+    /** Output that still needs a lease. A stuck handle is already stopped and only waits for its release. */
+    private fun outputNeedsTrust() = leases.values.any { it.live && !it.stuck() }
+
+    /** Under trustLock. False once a stop, an expiry or any newer trust decision overtook this renewal. */
+    private fun renewalCurrent(epoch: Long) = epoch == renewalEpoch && !closed.get() && trusted != null &&
+        deadlineGate.isAvailable() && outputNeedsTrust()
+
+    /**
+     * Called under trustLock. One authenticated refresh halfway through the lease, only while output needs it, and
+     * re-armed only by the trust decision that refresh leads to. Invalidated trust is never revived.
+     */
+    private fun scheduleRenewal() {
+        cancelRenewal?.invoke(); cancelRenewal = null
+        val epoch = ++renewalEpoch
+        if (closed.get() || trusted == null || !outputNeedsTrust()) return
+        val delay = (deadlineGate.leaseMillis() ?: return) / 2
+        // A lease this short was not extended by the last refresh: let it end instead of asking ever faster.
+        if (delay < MIN_RENEWAL_DELAY_MS) return
+        cancelRenewal = deadlines.after(delay) {
+            synchronized(trustLock) {
+                if (!renewalCurrent(epoch)) return@after
+                cancelRenewal = null
+                try { io.execute { renew(epoch) } } catch (_: RejectedExecutionException) { setTrust(null) }
+            }
+        }
+    }
+
+    /** On the io worker. One lost request may be repeated, but only inside the lease that is still valid. */
+    private fun renew(epoch: Long) {
+        repeat(2) { attempt ->
+            if (!synchronized(trustLock) { renewalCurrent(epoch) }) return
+            val raw = try { journal.refreshed() } catch (_: Throwable) { null }
+            if (raw != null || attempt == 1) {
+                synchronized(trustLock) { if (renewalCurrent(epoch)) setTrust(raw) }
+                return
+            }
+        }
     }
 
     internal fun leaseClosed(lease: AudioLease) {
         // A lease this controller did not mint, or a second copy for the same token, can release nothing.
         if (leases[lease.token] !== lease) return
+        synchronized(trustLock) { if (!outputNeedsTrust()) scheduleRenewal() }
         unflushed.add(lease)
         try {
             io.execute { try { flush() } catch (_: Throwable) { } }
@@ -253,6 +299,8 @@ internal class AutoWithdrawalController(
     fun close() { closed.set(true); setTrust(null) }
 
     companion object {
+        private const val MIN_RENEWAL_DELAY_MS = 100L
+
         fun create(source: AutoWithdrawalSource, store: AutoWithdrawalStore): AutoWithdrawalController {
             val (io, pool) = NativeWorkers.shared()
             return AutoWithdrawalController(AutoWithdrawalJournal(source, store), source.routeId, source.enrollmentId, io, pool)

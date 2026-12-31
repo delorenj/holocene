@@ -71,7 +71,7 @@ class WithdrawalTiming private constructor(
             (expiresAtSeconds != null && (expiresAtSeconds <= 0 || expiresAtSeconds > Long.MAX_VALUE / 1000))) return 0
         val (wall, elapsed) = sample() ?: return 0
         val expiry = expiresAtSeconds?.times(1000) ?: Long.MAX_VALUE
-        if (issuedAt > wall || wall >= currentUntil || wall >= expiry) return 0
+        if ((issuedAt > wall && issuedAt - wall > 3000) || wall >= currentUntil || wall >= expiry) return 0
         // Server-relative budgets start conservatively at request start (before issue), so a
         // slightly slow device wall cannot extend either the lease OR the generation deadline.
         val budget = minOf(currentUntil - issuedAt, currentUntil - startWall, expiry - startWall, expiry - issuedAt)

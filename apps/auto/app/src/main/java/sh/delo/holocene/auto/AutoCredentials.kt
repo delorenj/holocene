@@ -68,8 +68,20 @@ internal class CredentialCall(val call: Call, private val gate: CredentialGate? 
 internal fun CredentialResolver.admit(current: () -> Boolean, build: (DeviceCredential) -> Call): CredentialCall? {
     // Arbitrary host callbacks run BEFORE selection, never under the credential lock.
     if (!current()) return null
-    return if (this is AutoCredentialResolver) admit(build)
+    return if (this is ScopedCredentialResolver) admit(build)
+        else if (this is AutoCredentialResolver) admit(build)
         else resolve()?.let { CredentialCall(build(it)) }
+}
+
+/** Keep the original custody gate while binding requests to the installed enrollment. */
+internal class ScopedCredentialResolver(private val delegate: CredentialResolver, private val scope: String) : CredentialResolver {
+    override fun resolve(): DeviceCredential? = delegate.resolve()?.takeIf { it.deviceId == scope }
+    fun admit(build: (DeviceCredential) -> Call): CredentialCall? = try {
+        delegate.admit({ true }) { credential ->
+            require(credential.deviceId == scope)
+            build(credential)
+        }
+    } catch (_: Exception) { null }
 }
 internal class AutoCredentialResolver(private val enrolled: EnrolledCredentialStore, private val fallback: () -> DeviceCredential?) : CredentialResolver {
     override fun resolve(): DeviceCredential? = try {
