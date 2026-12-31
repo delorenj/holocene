@@ -282,13 +282,20 @@ internal class AutoWithdrawalController(
     /** On the io worker. One lost request may be repeated, but only inside the lease that is still valid. */
     private fun renew(epoch: Long) {
         repeat(2) { attempt ->
-            if (!synchronized(trustLock) { renewalCurrent(epoch) }) return
+            if (!renewalWanted(epoch)) return
             val raw = try { journal.refreshed() } catch (_: Throwable) { null }
             if (raw != null || attempt == 1) {
-                synchronized(trustLock) { if (renewalCurrent(epoch)) setTrust(raw) }
+                finishRenewal(epoch, raw)
                 return
             }
         }
+    }
+
+    // Each lock sits in its own small function: two in one method make a release build that ART refuses to load.
+    private fun renewalWanted(epoch: Long): Boolean = synchronized(trustLock) { renewalCurrent(epoch) }
+
+    private fun finishRenewal(epoch: Long, raw: String?) {
+        synchronized(trustLock) { if (renewalCurrent(epoch)) setTrust(raw) }
     }
 
     internal fun leaseClosed(lease: AudioLease) {
