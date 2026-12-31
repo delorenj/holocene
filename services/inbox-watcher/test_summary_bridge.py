@@ -129,6 +129,25 @@ class BridgeTests(unittest.TestCase):
         snap = fx.snapshot(self.a)  # raises while any byte on the route is unaccounted for
         self.assertEqual((snap['active'], len(snap['withdrawals'])), ([], 1))
 
+    def test_an_expired_clip_file_changes_nothing_in_the_journal(self):
+        """HOLOC-155: the bucket deletes summary/ files after a day; ending a clip must not need its file."""
+        for source, end in (('source-1', lambda: self.call('cancel', attempt=NAME)),
+                            ('source-2', lambda: self.capture('source-3'))):
+            with self.subTest(source):
+                attempt = NAME if source == 'source-1' else 'b' * 32
+                clip = self.publish(self.capture(source)['context'], attempt=attempt)['generation']
+                (self.root / 'bucket' / clip['key']).unlink()
+                self.assertTrue(end()['ok'])
+                snap = fx.snapshot(self.a)
+                withdrawal, = snap['withdrawals']
+                self.assertEqual((snap['active'], withdrawal['generation']), ([], clip['generation_id']))
+                self.a.receipt(fx.credential_identity(fx.REFERENCE),
+                               dict(version='earshot-withdrawal.v1', route_id='car', enrollment_id='epoch-1',
+                                    result='withdrawn', **withdrawal), installation='car-phone')
+                self.assertEqual(fx.snapshot(self.a)['withdrawals'], [])
+        self.assertTrue(self.publish(self.capture('source-4')['context'], attempt='c' * 32)['ok'])
+        self.assertEqual(len(fx.snapshot(self.a)['active']), 1)
+
     def test_only_an_enrolled_device_can_replace_a_summary(self):
         self.publish(self.ready())
         self.assertEqual(self.capture('source-2', bearer='e' * 40), {'ok': False, 'reason': 'device'})

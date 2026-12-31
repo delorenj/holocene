@@ -72,7 +72,11 @@ text and source identifiers, and nothing trims it.
 `summary/<random>.ogg` from the bucket. Only the inbox watcher runs the removal worker, and
 only when it is configured with this journal, which step 4 rules out. The bucket serves
 objects without sign-in to anyone who has the exact random name, as it does for replies.
-Set a bucket expiry for `summary/`, or accept that these files stay.
+A bucket lifecycle rule deletes `summary/` files after one day (operator approved, set
+2026-12-31): `mc ilm rule add --prefix "summary/" --expire-days 1 delo/holocene-auto`.
+Deletion is by age, in the bucket's own daily pass, so a file can outlast 24 hours. The
+journal never reads an ended clip's file, so ending and acknowledging a clip work the same
+once it is gone. A route on another bucket needs its own rule.
 
 1. Enroll the native install in the device registry through the existing enrollment flow.
    The enrollment ID, installation ID and registry device ID are the same value.

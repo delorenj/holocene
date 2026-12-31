@@ -92,6 +92,7 @@ progress line by one writer thread (newest document per memo wins, a failed writ
 ```
 
 Both prefixes expire after 7 days (bucket lifecycle rules on `status/` and `progress/`, set 2026-10-20: `mc ilm rule ls delo/holocene-auto`).
+Wingman Summary clips under `summary/` expire after 1 day (set 2026-12-31, see `HOLOC-143-API-PRODUCER.md`).
 
 `progress_seq` is the gateway's seq (it restarts at 1 on an escalated memo's batch command); `spoken_seq` is the newest
 clip number, 1..n per memo, the one the pad plays up to. `error`/`error_code` only on `failed` (a `memo:cancel` is
