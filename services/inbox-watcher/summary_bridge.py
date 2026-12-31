@@ -25,6 +25,9 @@ from withdrawal_composition import composition
 
 MAX_REQUEST = 4 * 1024 * 1024
 LIFETIME = 'HOLOC_SUMMARY_LIFETIME_SECONDS'
+# An upload is a PUT, a LIST and a GET of at most 60 s each (McTransport._run). A Summary
+# that expires during one leaves bytes nobody can account for, which fences the route.
+MIN_LIFETIME = 300
 _ATTEMPT = re.compile(r'[0-9a-f]{32}\Z')
 _PANE = ('pane_session', 'pane_id', 'pid', 'process_start', 'agent_session')
 
@@ -37,7 +40,7 @@ def _compose(env, mc, bucket):
     try:
         parts = composition(env, mc, bucket)
         lifetime = env.get(LIFETIME) or ''
-        if not parts or not (lifetime.isascii() and lifetime.isdigit()) or int(lifetime) < 1:
+        if not parts or not (lifetime.isascii() and lifetime.isdigit()) or int(lifetime) < MIN_LIFETIME:
             raise ValueError('incomplete summary configuration')
         return SummaryProducer(parts['withdrawal_coordinator'], parts['withdrawal_route']), int(lifetime)
     except Exception:
@@ -54,10 +57,10 @@ def _pane(request):
 
 @contextlib.contextmanager
 def _press_lock(producer, scope):
-    """One press at a time per pane, so a new press never stops an upload halfway.
+    """One change at a time per pane, so a new press or a cancel never stops an upload halfway.
 
     Half an upload is bytes nobody can account for, which fences every clip on the
-    route. Both holders are bounded: a capture dies at SIGTERM, an upload times out.
+    route. Every holder is bounded: a capture or cancel dies at SIGTERM, an upload times out.
     """
     with open(producer.coordinator.lock_dir / ('summary-' + scope + '.lock'), 'a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -77,6 +80,12 @@ def _capture(request, env, producer, reader):
     except Exception:
         raise Refused('context') from None
     return {'revision': revision, 'source_revision': source}
+
+
+def _cancel(producer, attempt):
+    """Withdraw an attempt by name, after any upload in its pane has finished."""
+    with _press_lock(producer, producer.status(attempt)['scope']):
+        return producer.cancel(attempt)
 
 
 def _context(producer, scope, pane, captured):
@@ -157,7 +166,7 @@ def handle(request, env, *, mc, bucket, deliver, reader=read_reference, stopped=
         elif operation == 'publish':
             _publish(request, env, producer, lifetime, reader, stopped, deliver)
         elif operation == 'cancel':
-            deliver({'ok': True, 'state': producer.cancel(request.get('attempt'))})
+            deliver({'ok': True, 'state': _cancel(producer, request.get('attempt'))})
         else:
             raise Refused('request')
     except Refused as error:

@@ -69,7 +69,7 @@ class BridgeTests(unittest.TestCase):
                          tuple(generation[k] for k in ('generation_id', 'key', 'sha256', 'size')))
         self.assertEqual((generation['route_id'], generation['enrollment_id']), (snap['route_id'], snap['enrollment_id']))
         self.assertLessEqual(generation['revision'], snap['revision'])
-        self.assertLessEqual(active['expires_at'], time.time() + 120)
+        self.assertLessEqual(active['expires_at'], time.time() + 600)
         self.assertEqual((self.root / 'bucket' / generation['key']).read_bytes(), OGG)
         self.assertEqual(self.call('cancel', attempt=NAME), {'ok': True, 'state': 'cancelled'})
         self.assertEqual(fx.snapshot(self.a)['active'], [])
@@ -116,6 +116,19 @@ class BridgeTests(unittest.TestCase):
         snap = fx.snapshot(self.a)  # raises while any byte on the route is unaccounted for
         self.assertEqual((snap['active'], len(snap['withdrawals']), self.attempts()), ([], 1, ['stale']))
 
+    def test_a_cancel_during_an_upload_waits_for_it_and_never_fences_the_route(self):
+        context, answers = self.ready(), []
+        cancel = threading.Thread(target=lambda: answers.append(self.call('cancel', attempt=NAME)))
+        def during_upload():
+            cancel.start(); cancel.join(.3)
+            self.assertTrue(cancel.is_alive())
+        self.mc.hook = during_upload
+        self.assertTrue(self.publish(context)['ok'])
+        cancel.join(10)
+        self.assertEqual(answers, [{'ok': True, 'state': 'cancelled'}])
+        snap = fx.snapshot(self.a)  # raises while any byte on the route is unaccounted for
+        self.assertEqual((snap['active'], len(snap['withdrawals'])), ([], 1))
+
     def test_only_an_enrolled_device_can_replace_a_summary(self):
         self.publish(self.ready())
         self.assertEqual(self.capture('source-2', bearer='e' * 40), {'ok': False, 'reason': 'device'})
@@ -145,7 +158,7 @@ class BridgeTests(unittest.TestCase):
             if name == 'HOLOCENE_DEVICE_REGISTRY': continue
             self.env = {k: v for k, v in good.items() if k != name}
             self.refused(self.capture(), 'configuration')
-        for value in ('0', '-1', '1.5', 'soon', '²'):
+        for value in ('0', '-1', '1.5', 'soon', '²', '299'):
             self.env = {**good, 'HOLOC_SUMMARY_LIFETIME_SECONDS': value}
             self.refused(self.capture(), 'configuration')
         self.env = {}

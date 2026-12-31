@@ -12,21 +12,32 @@ With no settings the API spawns nothing and answers as before: full text, render
 JSON on stdin and the result is one JSON line on stdout. The bearer, text and
 audio never enter argv, the environment, stderr or a log.
 
-1. The API reads the transcript once. `capture` records that press as a snapshot: the
-   pane, pid, process start and agent session from `pj crank panes --json`, plus the size
-   and SHA-256 of the bytes just read. It needs the caller's enrolled device, because
-   it replaces the pane's earlier Summary. It runs beside the text and never delays it.
-2. Text and synthesis, unchanged. Beside the render, the API reads `pj crank panes`
-   again and refuses if the pane no longer holds that process and session.
+1. The API numbers the press when the request arrives, looks up the pane, then reads the
+   transcript once. That read is the snapshot. It happens a few seconds after the press,
+   so lines written during the lookup are included and nothing later is. `capture`
+   records it: the pane, pid, process start and agent session from `pj crank panes --json`,
+   plus the size and SHA-256 of the bytes read. It needs the caller's enrolled device,
+   because it replaces the pane's earlier Summary. It runs beside the text. Any wait left
+   over comes out of the audio budget, so the text is never held longer than for a render.
+2. Text and synthesis, unchanged. After the render, just before the upload, the API reads
+   `pj crank panes` again and refuses if the pane no longer holds that process and
+   session. An agent replaced during the upload itself is not detected; the clip still
+   says what was true when the transcript was read.
 3. `publish`: refuses unless step 1 is still the pane's newest press, resolves the
    device, prepares the attempt, uploads through `Coordinator.publish`, then reads the
    seven-field `generation` in one transaction (`Authority.summary_grant`).
 4. `cancel`: withdraws the exact attempt when its result came too late, could not be
-   read, reported a failed withdrawal, or the car disconnected before the response. The API names the attempt before `publish`, so it never depends on the answer.
+   read, reported a failed withdrawal, was replaced by a newer press, or the car
+   disconnected before the response. The API names the attempt before `publish`, so it
+   never depends on the answer. It tries three times over about four seconds of waiting.
+   If all three fail, or the API stops first, the clip ends at its deadline.
 
-The agent writing more after step 1 changes nothing: the clip says what was true at the
-press. A second press on the same pane replaces the first, even if the second one ends
-without audio. A per-pane lock makes a press wait for an upload already under way.
+The agent writing more after step 1 changes nothing. Presses on one pane take effect in
+the order their requests arrived: captures run one at a time, and a press that a newer one
+has replaced is not recorded and does not publish. That order is kept in the API process,
+which must be the only one serving Summary. A second press that gets as far as step 1
+replaces the first, even if it then ends without audio. A per-pane lock makes a press or
+a cancel wait for an upload already under way.
 
 The bridge takes no route, enrollment, revision or lifetime from the caller.
 
@@ -42,7 +53,7 @@ fence; recovery is the existing reconciliation, not this bridge.
 | --- | --- |
 | `published` | `generation` is present and was active when returned |
 | `rendered_admission_unavailable` | not configured |
-| `admission_context` | the agent was replaced or could not be identified, a newer press took over, the press could not be recorded, or `pj` reports no `processStart` |
+| `admission_context` | the agent was replaced or could not be identified, a newer press took over, the press could not be recorded or its answer could not be read, or `pj` reports no `processStart` |
 | `admission_device` | registry missing, bearer unknown or revoked, or no current enrollment on the route |
 | `admission_configuration` | a setting is missing or invalid |
 | `admission_publication` | the authority or upload refused (a v3 journal reports `admission_context`) |
@@ -73,7 +84,20 @@ stores full summary text and source identifiers.
    `HOLOC_WATCHER_ROUTE_BUCKETS`, `HOLOC_WATCHER_MC_ALIAS`, `HOLOC_WATCHER_MC_ENDPOINT`.
    The API also needs `HOLOCENE_DEVICE_REGISTRY` and `HOLOC_SUMMARY_LIFETIME_SECONDS`,
    how long a published summary stays playable. It has no default. Use 600 unless the
-   operator chooses otherwise. It must outlast a slow upload, or expiry fences the route.
+   operator chooses otherwise. Less than 300 is refused: a clip that expired during a
+   slow upload would fence the route.
+
+## Not built yet
+
+These steps alone do not make a phone play a Summary. Two pieces of code are missing, and
+until both exist every speech host has no withdrawal controller and denies the clip:
+
+- **Server:** nothing starts the withdrawal adapter. `withdrawal_http.py` is a loopback
+  server factory; it needs a process that composes it, and HTTPS in front of it.
+- **Native app:** nothing calls `NativeWithdrawal.install`. The app needs an enrollment
+  step that supplies the endpoint, route, enrollment and installation, creates the phone's
+  own journal for exactly that scope, and installs `NativeWithdrawal.configuredV2` with
+  the car's credential. Shipping it needs a mobile release.
 
 ## Checks
 

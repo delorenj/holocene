@@ -83,7 +83,9 @@ const SUMMARY_SETTINGS = [
   "HOLOC_WATCHER_AUTHORITY_DB", "HOLOC_WATCHER_LOCK_DIR", "HOLOC_WATCHER_SCRATCH_DIR", "HOLOC_WATCHER_CAR_ROUTE",
   "HOLOC_WATCHER_ROUTE_BUCKETS", "HOLOC_WATCHER_MC_ALIAS", "HOLOC_WATCHER_MC_ENDPOINT", "HOLOC_SUMMARY_LIFETIME_SECONDS",
 ];
-const SUMMARY_CAPTURE_MS = 5_000;
+const SUMMARY_CANCEL_MS = 5_000;
+/** Waits before each try to withdraw a clip nobody holds. The clip's own deadline is the last resort. */
+const SUMMARY_CANCEL_WAITS_MS = [0, 1_000, 3_000];
 const SUMMARY_REFUSALS = new Set(["request", "configuration", "context", "device", "publication", "timeout"]);
 const GENERATION_FIELDS = ["generation_id", "key", "sha256", "size", "route_id", "enrollment_id", "revision"];
 const ROUTER_MODEL = "automaticai/auto/fast";
@@ -294,6 +296,8 @@ type PaneIdentity = { pane_session: string; pane_id: string; pid: string; proces
 /** Told how to withdraw a published clip, in case the response carrying it never reaches the car. */
 type OnPublished = (withdraw: () => Promise<unknown>) => void;
 type Admission = { bearer: string; pane: PaneIdentity; context: unknown };
+/** One Summary press, numbered when its request arrived. `newest` turns false when the pane is pressed again. */
+type Press = { pane: string; newest: () => boolean };
 
 /** Exactly which agent a pane holds, from pj's own facts. Undefined when pj cannot say. */
 function identityOf(pane: Pick<PaneRow, "session" | "paneId" | "pid" | "processStart" | "sessionId">): PaneIdentity | undefined {
@@ -310,6 +314,8 @@ export function createWingman(deps: WingmanDeps) {
   const pmCache = new Map<string, { at: number; pm: Pm }>();
   let listCache: { at: number; panes: WingmanPane[] } | undefined;
   let storeChain: Promise<unknown> = Promise.resolve();
+  const presses = new Map<string, number>();
+  const captures = new Map<string, Promise<unknown>>();
 
   const readText = (file: string) => fs.readFile(file, "utf8").catch(() => "");
   const rosterPath = env.WINGMAN_ROSTER_PATH || path.join(deps.home, ".local/share/holocene-auto/pad-roster/roster.json");
@@ -424,14 +430,30 @@ export function createWingman(deps: WingmanDeps) {
   }
 
   /** Record this press as a snapshot: this agent, and exactly the transcript bytes read for it. The agent may write
-   *  more afterwards; the Summary still says what was true at the press. */
-  async function admit(pane: WingmanPane, sourceRevision: string, authorization: unknown): Promise<Admission | string> {
+   *  more afterwards; the Summary still says what was true then. Captures for one pane run one at a time, and a press
+   *  that a newer one has replaced is never recorded, so a slow early press cannot retire a later one. */
+  async function admit(press: Press, pane: WingmanPane, sourceRevision: string, authorization: unknown, started: number): Promise<Admission | string> {
     const identity = identityOf(pane);
     if (!identity) return "context";
     if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return "device";
     const bearer = authorization.slice(7);
-    const answer = await bridge({ op: "capture", pane: identity, source_revision: sourceRevision, bearer }, SUMMARY_CAPTURE_MS);
-    return answer.ok ? { bearer, pane: identity, context: answer.context } : answer.reason;
+    const turn = (captures.get(press.pane) ?? Promise.resolve()).then(async () => {
+      if (!press.newest()) return "context";
+      // It may have to wait for the previous press's upload, so it gets the time this response has left.
+      const answer = await bridge({ op: "capture", pane: identity, source_revision: sourceRevision, bearer }, responseCapMs - (summaryClock() - started));
+      return answer.ok ? { bearer, pane: identity, context: answer.context } : answer.unknown ? "context" : answer.reason as string;
+    }).catch(() => "context");
+    captures.set(press.pane, turn);
+    void turn.then(() => { if (captures.get(press.pane) === turn) captures.delete(press.pane); });
+    return turn;
+  }
+
+  /** Withdraw an exact attempt nobody will play, trying again when the authority could not confirm it. */
+  async function withdraw(attempt: string): Promise<void> {
+    for (const wait of SUMMARY_CANCEL_WAITS_MS) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      if ((await bridge({ op: "cancel", attempt }, SUMMARY_CANCEL_MS).catch(() => undefined))?.ok) return;
+    }
   }
 
   /** Whether the pane still holds the agent that was summarised, so a replaced one is never given its clip. */
@@ -449,14 +471,12 @@ export function createWingman(deps: WingmanDeps) {
       Number.isSafeInteger(value.revision) && value.revision >= 0;
   }
 
-  async function speak(text: string, started: number, admission?: Admission | string, onPublished?: OnPublished) {
+  async function speak(text: string, started: number, press?: Press, admitted?: Promise<Admission | string>, onPublished?: OnPublished) {
     let voice: string | undefined;
     const unavailable = (audio_status: string) => ({ audio_b64: null, audio_status, voice: voice ?? null, engine: null, voice_source: null });
     const audioStarted = summaryClock();
     const budgetMs = Math.max(0, Math.min(audioCapMs, responseCapMs - (audioStarted - started)));
     if (!budgetMs) return unavailable("audio_timeout");
-    // Nothing could play the clip, so return the text now instead of waiting for a render.
-    if (typeof admission === "string") return unavailable(`admission_${admission}`);
     const controller = new AbortController();
     const check = () => {
       if (summaryClock() >= audioStarted + budgetMs) controller.abort();
@@ -472,8 +492,9 @@ export function createWingman(deps: WingmanDeps) {
     // auth/render completions cannot start another operation or change the response already returned.
     const render = async () => {
       try {
-        // Takes a few seconds, so it runs beside the render instead of after it.
-        const unchanged = admission && sameAgent(admission.pane);
+        const admission = await admitted; check();
+        // Nothing could play the clip, so return the text now instead of waiting for a render.
+        if (typeof admission === "string") return unavailable(`admission_${admission}`);
         voice = await grolfVoice(); check();
         if (!voice) return unavailable("voice_unavailable");
         const headers = await voxAuthHeaders(env, deps.secrets); check();
@@ -501,35 +522,46 @@ export function createWingman(deps: WingmanDeps) {
           return unavailable("invalid_audio");
         const rendered = { audio_b64: bytes.toString("base64"), voice, engine: result.engine, voice_source: result.voice_source };
         // Vox's render is not registered with the withdrawal authority by itself. Never fabricate a grant.
-        if (!admission) return { ...rendered, audio_status: "rendered_admission_unavailable" };
-        if (!await unchanged) return unavailable("admission_context");
+        if (!admission || !press) return { ...rendered, audio_status: "rendered_admission_unavailable" };
+        // Last thing before the upload, so an agent replaced during the render is seen.
+        if (!press.newest() || !await sameAgent(admission.pane) || !press.newest()) return unavailable("admission_context");
         check();
         const attempt = randomUUID().replaceAll("-", "");
         const answer = await bridge({ op: "publish", attempt, ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
         const late = controller.signal.aborted || summaryClock() >= audioStarted + budgetMs;
-        const withdraw = () => bridge({ op: "cancel", attempt }, SUMMARY_CAPTURE_MS);
-        if (answer.ok && !late && validGeneration(answer.generation, bytes)) {
-          onPublished?.(withdraw);
+        // A press that arrived during the upload may not manage to record itself, so this one steps aside for it.
+        const replaced = !press.newest();
+        if (answer.ok && !late && !replaced && validGeneration(answer.generation, bytes)) {
+          onPublished?.(() => withdraw(attempt));
           return { ...rendered, audio_status: "published", generation: answer.generation };
         }
         // Published, or possibly published, but this response will not carry it: withdraw that exact attempt.
-        if (answer.ok || answer.unknown) await withdraw();
-        return unavailable(late ? "audio_timeout" : `admission_${answer.ok ? "publication" : answer.reason}`);
+        if (answer.ok || answer.unknown) await withdraw(attempt);
+        return unavailable(late ? "audio_timeout" : replaced ? "admission_context" : `admission_${answer.ok ? "publication" : answer.reason}`);
       } catch { return unavailable(controller.signal.aborted ? "audio_timeout" : "synthesis_failed"); }
     };
     try { return await Promise.race([deadline, render()]); }
     finally { clearTimeout(timer!); controller.abort(); }
   }
 
+  /** Number this press before any lookup, because lookups can finish in a different order than the presses came in. */
+  function pressed(key: string): Press {
+    const pane = key.replace(/:\d+$/u, ""); // without the pid: a pane has one current Summary whichever agent it holds
+    const mine = (presses.get(pane) ?? 0) + 1;
+    presses.set(pane, mine);
+    return { pane, newest: () => presses.get(pane) === mine };
+  }
+
   async function summary(key: unknown, authorization?: unknown, onPublished?: OnPublished) {
     const started = summaryClock();
+    const press = governed && typeof key === "string" && key.length <= 200 ? pressed(key) : undefined;
     const pane = await paneFor(key, governed);
     if (!pane.sessionId) return { ok: false, reason: "no_session" };
     const file = await findTranscript(deps.home, pane.agent, pane.sessionId);
     if (!file) return { ok: false, reason: pane.agent === "claude" || pane.agent === "codex" ? "transcript_missing" : "unsupported_agent" };
     const source = await readTail(file, TRANSCRIPT_TAIL_BYTES);
-    // The snapshot is what was just read, so recording it can run beside the text and never delay it.
-    const admission = governed ? admit(pane, source.revision, authorization) : undefined;
+    // The snapshot is what was just read, so recording it runs beside the text; any wait left counts as audio time.
+    const admitted = press && admit(press, pane, source.revision, authorization, started);
     const digest = digestSinceHuman(source.lines);
     let text: string;
     if (!digest.events) text = `Nothing new in ${pane.tabName} since your last prompt.`;
@@ -550,7 +582,7 @@ export function createWingman(deps: WingmanDeps) {
       ].filter(Boolean).join("\n");
       text = await chat(system, user, started);
     }
-    const audio = await speak(text, started, await admission, onPublished);
+    const audio = await speak(text, started, press, admitted, onPublished);
     return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 
@@ -646,8 +678,10 @@ export function registerWingmanRoutes(app: FastifyInstance, wingman = createWing
   app.post<{ Body: { key?: unknown } }>("/api/wingman/summary", async (req, reply) =>
     handle(reply, () => wingman.summary(req.body?.key, req.headers.authorization, withdraw => {
       // The car hung up before or while this response was written: nobody holds the clip, so retire it.
-      if (reply.raw.destroyed) void withdraw();
-      else reply.raw.once("close", () => { if (!reply.raw.writableFinished) void withdraw(); });
+      if (reply.raw.destroyed) return void withdraw();
+      let sent = false;
+      reply.raw.once("finish", () => { sent = true; });
+      reply.raw.once("close", () => { if (!sent) void withdraw(); });
     }), req.id));
   app.post<{ Body: { key?: unknown; audio_b64?: unknown } }>("/api/wingman/crank/transcribe", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) =>
     handle(reply, () => wingman.transcribe(req.body?.key, req.body?.audio_b64)));

@@ -62,7 +62,7 @@ def environment(root):
     return dict(HOLOC_WATCHER_AUTHORITY_DB=str(root / 'authority.db'), HOLOC_WATCHER_LOCK_DIR=str(root / 'locks'),
                 HOLOC_WATCHER_SCRATCH_DIR=str(root / 'scratch'), HOLOC_WATCHER_CAR_ROUTE='car',
                 HOLOC_WATCHER_ROUTE_BUCKETS=json.dumps({'car': BUCKET}), HOLOC_WATCHER_MC_ALIAS='fixture',
-                HOLOC_WATCHER_MC_ENDPOINT='https://private.invalid', HOLOC_SUMMARY_LIFETIME_SECONDS='120',
+                HOLOC_WATCHER_MC_ENDPOINT='https://private.invalid', HOLOC_SUMMARY_LIFETIME_SECONDS='600',
                 HOLOCENE_DEVICE_REGISTRY=str(root / 'devices.json'))
 
 

@@ -328,15 +328,16 @@ async function governed(options: { processStart?: string; timing?: { audioMs: nu
   const spawn = defaultWingmanDeps(process.env).run;
   const inner = f.deps.run;
   const bridge: Array<{ request: any; args: string[]; stdout: string }> = [];
-  const hooks: { before?: (op: string) => void } = {};
+  const hooks: { before?: (op: string, request: any) => unknown; answer?: (op: string, stdout: string) => string } = {};
   f.deps.run = async (cmd, args, opts) => {
     if (cmd !== "/usr/bin/python3") return inner(cmd, args, opts);
     assert.match(args[1], /services\/inbox-watcher\/summary_bridge\.py$/u);
     const request = JSON.parse(opts!.input!);
-    hooks.before?.(request.op);
+    await hooks.before?.(request.op, request);
     const out = await spawn(cmd, ["-B", BRIDGE_FIXTURE, "bridge", root], opts);
-    bridge.push({ request, args, stdout: out.stdout });
-    return out;
+    const stdout = hooks.answer?.(request.op, out.stdout) ?? out.stdout;
+    bridge.push({ request, args, stdout });
+    return { ...out, stdout };
   };
   // createWingman reads its settings once, so build the configured app after the fixture's environment is set.
   f.deps.env.HOLOC_WATCHER_CAR_ROUTE = "car";
@@ -416,13 +417,92 @@ test("an agent replaced while its summary was being made never gets that clip", 
     ["closed", (row: any) => { row.paneId = 99; }],
   ] as const) {
     const g = await governed();
-    g.hooks.before = op => { if (op === "capture") change(g.state.panes.panes[0]); };
+    const inner = g.deps.fetchImpl;
+    // As late as possible: the finished render is being downloaded.
+    g.deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url === "https://vox/audio.ogg") { await new Promise(resolve => setTimeout(resolve, 200)); change(g.state.panes.panes[0]); }
+      return inner(url, init);
+    }) as typeof fetch;
     const body = (await g.app.inject(SUMMARY)).json();
     assert.deepEqual([body.ok, body.text, body.audio_status, body.audio_b64, body.generation],
       [true, "Grolf here: login bug fixed and pushed.", "admission_context", null, undefined], name);
     assert.deepEqual([g.bridge.map(b => b.request.op), g.snapshot().active], [["capture"], []], name);
     await g.app.close();
   }
+});
+
+test("a press delayed in its lookups never replaces a later press on the same pane", async () => {
+  const g = await governed();
+  const inner = g.deps.run;
+  let release!: () => void, listed = 0;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  // Only the first press's pane lookup stalls.
+  g.deps.run = async (cmd, args, opts) => { if (args[1] === "panes" && ++listed === 1) await held; return inner(cmd, args, opts); };
+  const first = g.app.inject(SUMMARY).then(r => r.json());
+  while (!listed) await new Promise(resolve => setTimeout(resolve, 5));
+  const second = (await g.app.inject(SUMMARY)).json();
+  release();
+  const late = await first;
+  assert.equal(second.audio_status, "published");
+  assert.deepEqual([late.ok, late.audio_status, late.generation], [true, "admission_context", undefined]);
+  assert.deepEqual(g.bridge.map(b => b.request.op), ["capture", "publish"], "the replaced press was never recorded");
+  assert.deepEqual(g.snapshot().active.map((row: any) => row.generation), [second.generation.generation_id]);
+  await g.app.close();
+});
+
+test("a press whose recording stalls does not let a later one be recorded before it", async () => {
+  const g = await governed();
+  let captures = 0, second: Promise<any> | undefined;
+  g.hooks.before = async op => {
+    if (op !== "capture" || ++captures !== 1) return;
+    second = g.app.inject(SUMMARY).then(r => r.json());
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(captures, 1, "the second press waits its turn");
+  };
+  const first = (await g.app.inject(SUMMARY)).json();
+  const later = await second;
+  assert.deepEqual([first.audio_status, later.audio_status], ["admission_context", "published"]);
+  assert.deepEqual(g.snapshot().active.map((row: any) => row.generation), [later.generation.generation_id]);
+  await g.app.close();
+});
+
+test("a press during an upload of more than five seconds still wins, even if it cannot be recorded", async () => {
+  for (const recorded of [true, false]) {
+    const g = await governed();
+    await writeFile(path.join(g.root, "stall"), "6");
+    let second: Promise<any> | undefined, captures = 0;
+    g.hooks.before = async op => {
+      if (op === "capture" && ++captures === 2 && !recorded) throw new Error("the recorder is gone");
+      if (op === "publish" && !second) second = new Promise(resolve => setTimeout(resolve, 500)).then(async () => {
+        await writeFile(path.join(g.root, "stall"), "0");
+        return (await g.app.inject(SUMMARY)).json();
+      });
+    };
+    const first = (await g.app.inject(SUMMARY)).json();
+    const later = await second;
+    assert.deepEqual([first.ok, first.audio_status, first.generation], [true, "admission_context", undefined]);
+    assert.deepEqual([later.ok, later.audio_status], [true, recorded ? "published" : "admission_context"]);
+    assert.deepEqual(g.snapshot().active.map((row: any) => row.generation), recorded ? [later.generation.generation_id] : []);
+    await g.app.close();
+  }
+});
+
+test("a press that cannot be recorded keeps its text within the audio budget and says why", async () => {
+  const stalled = await governed({ timing: { audioMs: 300, responseMs: 85_000 } });
+  let release!: () => void;
+  stalled.hooks.before = () => new Promise<void>(resolve => { release = resolve; });
+  const started = performance.now();
+  const body = (await stalled.app.inject(SUMMARY)).json();
+  assert.deepEqual([body.ok, body.text, body.audio_status], [true, "Grolf here: login bug fixed and pushed.", "audio_timeout"]);
+  assert.ok(performance.now() - started < 2_000);
+  assert.equal(stalled.fetches.filter(x => x.url.endsWith("/synthesize-url")).length, 0);
+  release();
+  await stalled.app.close();
+
+  const unreadable = await governed();
+  unreadable.hooks.answer = () => "";
+  assert.equal((await unreadable.app.inject(SUMMARY)).json().audio_status, "admission_context");
+  await unreadable.app.close();
 });
 
 test("a publication slower than the audio budget returns the text and is withdrawn, not left playable", async () => {
@@ -451,6 +531,20 @@ test("a car that hangs up while its summary is publishing leaves nothing active;
     assert.deepEqual(g.bridge.map(b => b.request.op), hangUp ? ["capture", "publish", "cancel"] : ["capture", "publish"]);
     assert.equal(g.snapshot().active.length, hangUp ? 0 : 1);
   }
+});
+
+test("a withdrawal the authority could not confirm is tried again", async () => {
+  const g = await governed({ timing: { audioMs: 1500, responseMs: 85_000 } });
+  await writeFile(path.join(g.root, "stall"), "2");
+  let cancels = 0;
+  // The publisher's own withdrawal is hidden, and the first cancel never reaches the authority.
+  g.hooks.answer = (op, stdout) => op === "publish" ? "" : stdout;
+  g.hooks.before = op => { if (op === "cancel" && ++cancels === 1) throw new Error("spawn failed"); };
+  assert.equal((await g.app.inject(SUMMARY)).json().audio_status, "audio_timeout");
+  for (let i = 0; i < 200 && g.bridge.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual([cancels, g.bridge.at(-1)!.request.op, JSON.parse(g.bridge.at(-1)!.stdout).ok], [2, "cancel", true]);
+  assert.equal(g.snapshot().active.length, 0);
+  await g.app.close();
 });
 
 test("a result that arrives after the budget, a malformed grant, or an unreadable answer is cancelled by exact attempt", async () => {

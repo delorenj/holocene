@@ -227,7 +227,8 @@ class Authority:
         revision is allocated here, so no caller can reuse one or run it backwards.
 
         Stopping an attempt whose upload has started fences the route, because its bytes
-        become unaccounted for. Callers must hold off a new press until that upload ends.
+        become unaccounted for. Callers must hold off a new press, and a cancellation,
+        until that upload ends, and choose a deadline no upload can outlast.
         """
         _identity(route); _identity(scope)
         encoded = self._summary_binding(binding)
@@ -312,10 +313,10 @@ class Authority:
         with self._connect() as c:
             self._summary_schema(c); c.execute('BEGIN IMMEDIATE')
             self._summary_expire(c, route)
-            row = c.execute('SELECT state,generation,channel,key FROM summary_attempts WHERE route=? AND attempt=?', (route, attempt)).fetchone()
+            row = c.execute('SELECT state,generation,channel,key,scope FROM summary_attempts WHERE route=? AND attempt=?', (route, attempt)).fetchone()
             c.execute('COMMIT')
         if not row: raise ValueError('unknown summary')
-        return dict(zip(('state', 'generation', 'channel', 'key'), row))
+        return dict(zip(('state', 'generation', 'channel', 'key', 'scope'), row))
 
     @staticmethod
     def _bump(c, route):

@@ -37,7 +37,8 @@ offer no such barrier, and a busy agent would have cancelled every clip.
 `Authority.summary_snapshot(route, scope, binding)` records one press. The binding says
 which agent it was (`pane_session`, `pane_id`, `pid`, `process_start`, `agent_session`)
 and exactly what was read (`source_revision`). It is a statement about the press, so
-nothing watches those values later and no later change can make it false.
+nothing watches those values later and no later change can make it false. In practice
+"the press" is the moment the server reads the transcript, a few seconds after the button.
 
 - **One current Summary per pane.** The authority allocates the next revision, records
   the press and stops the pane's earlier attempts in one transaction: a prepared one is
@@ -45,13 +46,17 @@ nothing watches those values later and no later change can make it false.
   cannot supply one.
 - **Bound to its agent.** Every later step needs the exact revision and binding of the
   current press. The caller must also confirm that the pane still holds the same process
-  and session before it publishes, and refuse if it does not or if nobody can say.
+  and session just before it uploads, and refuse if it does not or if nobody can say.
+- **In button order.** The authority numbers presses in the order they are recorded, so
+  the caller must record them in the order they were made and drop one that a newer press
+  has replaced. `apps/api/src/wingman.ts` does this per pane.
 - **After publication** a clip ends at its deadline, by cancellation, by explicit
   withdrawal, or at the next press on that pane. The agent exiting does not withdraw it:
   it still says what was true at the press. Device revocation still denies playback.
-- **A press must not interrupt an upload.** Stopping an attempt whose upload has begun
-  leaves bytes nobody can account for, which fences the route. Callers serialize presses
-  and publications per pane; `summary_bridge.py` does it with a lock.
+- **Nothing may interrupt an upload.** Stopping an attempt whose upload has begun leaves
+  bytes nobody can account for, which fences the route. Callers serialize presses, cancels
+  and publications per pane, and choose a deadline no upload can outlast.
+  `summary_bridge.py` does it with a lock and a minimum lifetime.
 
 Admission, finalization, cancellation, the next press and announcement contend on SQLite
 transactions. Snapshot deadline retirement is transactional and produces a
