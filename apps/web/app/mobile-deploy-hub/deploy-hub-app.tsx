@@ -15,6 +15,7 @@ import { startBoard } from "./board-live";
 import { Board, BoardPlaceholder } from "./board-view";
 import { buildStrip } from "./signals-model";
 import { CapacityPanel } from "./capacity-panel";
+import { AddDevice } from "./add-device";
 
 export function DeployHubApp() {
   const [theme, toggle] = useTheme();
@@ -112,6 +113,7 @@ export function DeployHubApp() {
             Resources, holds and queues across the fleet.
           </p>
         </div>
+        <AddDevice />
         {data ? (
           <Board
             rev={data.registry.rev}

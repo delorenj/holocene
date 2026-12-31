@@ -100,7 +100,8 @@ export function networkSites(source: ts.SourceFile): number {
 }
 // Every place the page touches the network today: each is a module read (status, pools, discovery, identity, capacity,
 // utilisation) or a module write, injected as `fetchImpl`. A new site must be named here, so a lookup cannot hide in a handler.
-const NETWORK_SITES: Record<string, number> = { "board-live.ts": 1, "board-read.ts": 1, "write-client.ts": 1 };
+// HOLOC-111: discovery, Registry list, correlated outcome, refreshed Registry, verify and explicit Register.
+const NETWORK_SITES: Record<string, number> = { "board-live.ts": 1, "board-read.ts": 1, "write-client.ts": 1, "add-device.tsx": 6 };
 
 // The calls a holder may be handed to: the parsers' copy (`str`), the views' joiners (`parts`, `field`), the write
 // summary's printer (`s`) and the own check (`own.includes`). Any other call could rewrite it, so it has to be named here.

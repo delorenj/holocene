@@ -4,7 +4,7 @@
 
 Holocene collects Bloodbank events and renders them through filters and read
 projections. Bloodbank owns event distribution; Holocene is a sink for events
-and publishes exactly three command types, each only on an explicit operator
+and publishes exactly four command types, each only on an explicit operator
 click and each through `bb-emit`:
 
 1. `bloodbank.audio.harvest.start` — the Transcripts tab's Harvest button
@@ -31,6 +31,13 @@ click and each through `bb-emit`:
    "bloodbank:agent.invocation.cancel:<invocation_id>")`, so a double click
    or retry is one stop. Only gateway-produced runs get the button; a finished
    or unknown run is refused locally (409/404) without publishing.
+4. `bloodbank.project.device.enroll` — the Mobile Hub tab's explicit **Register** or
+   **Replay enrollment** click (`POST /api/modules/mobile-deploy-hub/enrollments`).
+   Holocene verifies the selected Android serial and model with the hub again,
+   then publishes through `bb-emit --kind command --strict`. The hub owns ADB,
+   Registry writes and confirmation. Holocene reads the hub's reply without
+   acknowledging the WorkQueue message and joins it to the shared Bloodbank
+   collection and hub Registry. Discovery, viewing and refresh publish nothing.
 
 It never publishes domain events, and no other command producer may be added
 without a further amendment here. An explicit operator assessment click is relayed

@@ -72,3 +72,27 @@ export class NatsBloodbankClient implements BloodbankClient {
     } catch (error) { await nc.close(); throw error; }
   }
 }
+
+/** Read retained replies without creating a WorkQueue consumer or acknowledging another owner's message. */
+export async function readRetainedReplies(
+  after: number,
+  receive: (message: BloodbankDelivery) => void,
+  options: { servers?: string; stream?: string; subject?: string } = {},
+): Promise<{ last: number; first: number }> {
+  const stream = options.stream ?? "BLOODBANK_COMMANDS";
+  const subject = options.subject ?? "bloodbank.rpy.project.device.enroll";
+  const nc = await connect({ servers: options.servers ?? "nats://localhost:4222", name: "holocene-reply-reader", timeout: 5000 });
+  try {
+    const manager = await jetstreamManager(nc);
+    const info = await manager.streams.info(stream);
+    if (!info.config.allow_direct) throw new Error("Bloodbank reply stream has no read-only direct access");
+    let seq = Math.max(after > info.state.last_seq ? info.state.first_seq : after + 1, info.state.first_seq, 1);
+    while (seq <= info.state.last_seq) {
+      const message = await manager.direct.getMessage(stream, { seq, next_by_subj: subject });
+      if (!message || message.seq > info.state.last_seq) break;
+      receive({ stream, sequence: message.seq, subject: message.subject, data: message.data });
+      seq = message.seq + 1;
+    }
+    return { last: info.state.last_seq, first: info.state.first_seq };
+  } finally { await nc.close(); }
+}
