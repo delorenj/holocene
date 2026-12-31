@@ -257,6 +257,31 @@ export function registerMobileDeployHubRoutes(app: FastifyInstance, opts: Option
       }
     });
   }
+  app.post("/api/modules/mobile-deploy-hub/identity/verify", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    if (typeof request.headers["x-forwarded-user"] !== "string" || !request.headers["x-forwarded-user"].trim()) {
+      const p = problem(403, "MDH_NO_IDENTITY", "no-identity", "signed-in identity is required");
+      return reply.type("application/problem+json").status(p.status).send(p);
+    }
+    const body = request.body;
+    if (!isRecord(body) || Object.keys(body).some(key => !["platform", "serial", "model", "transport_id"].includes(key)) ||
+        !["android", "ios"].includes(String(body.platform)) ||
+        (body.platform === "android" && (typeof body.serial !== "string" || !/^[A-Za-z0-9]{1,128}$/.test(body.serial) ||
+          typeof body.model !== "string" || !/^[A-Za-z0-9\s_-]{1,128}$/.test(body.model))) ||
+        (body.transport_id !== undefined && (typeof body.transport_id !== "string" || !/^[A-Za-z0-9._-]+:\d{1,5}$/.test(body.transport_id)))) {
+      const p = usage("bad-identity", "invalid identity verification request");
+      return reply.type("application/problem+json").status(p.status).send(p);
+    }
+    try {
+      const response = await fetchImpl(`${baseUrl}/identity/verify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "manual", dispatcher: agents.write });
+      const result: unknown = await response.json();
+      if (!isRecord(result) || typeof result.outcome !== "string" || typeof result.verified !== "boolean" || !isRecord(result.observed)) throw new Error("invalid identity verification document");
+      return reply.status(response.status).send({ outcome: result.outcome, verified: result.verified, checked_at: stamp(result.checked_at) ?? null, observed: { serial: str(result.observed.serial) ?? null, model: str(result.observed.model) ?? null } });
+    } catch (error) {
+      const p = down(describeError(error, timeouts.write));
+      return reply.type("application/problem+json").status(p.status).send(p);
+    }
+  });
   app.get("/api/modules/mobile-deploy-hub/identity", async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     const user = request.headers["x-forwarded-user"];

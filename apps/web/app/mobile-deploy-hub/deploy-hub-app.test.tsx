@@ -76,6 +76,30 @@ const settle = () =>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const text = (page: ReactTestRenderer) => JSON.stringify(page.toJSON());
 
+test("Add device discovers without a command and only labels hub readback verified", async (t) => {
+  const writes: string[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") {
+      writes.push(url);
+      return json({ outcome: "verified", verified: true, checked_at: "2026-12-31T00:00:00Z", observed: { serial: "ABC123", model: "Pixel 9" } });
+    }
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [
+      { id: "ABC123", serial: "ABC123", model: "Pixel 9", state: "device" },
+      { id: "XYZ", state: "unauthorized", model: "Phone" },
+    ] } });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  await act(async () => page.root.findAllByType("button").find(button => button.children.includes("Add device"))!.props.onClick());
+  assert.match(text(page), /Needs pairing \(HOLOC-83\)/);
+  assert.doesNotMatch(text(page), /Hub verified serial/);
+  assert.deepEqual(writes, []);
+  await act(async () => page.root.findAllByType("button").find(button => button.children.includes("Verify identity"))!.props.onClick());
+  assert.match(text(page), /Hub verified serial/);
+  assert.deepEqual(writes, ["/api/modules/mobile-deploy-hub/identity/verify"]);
+  assert.match(text(page), /Registration is not yet available/);
+});
+
 test("the mounted page shows the snapshot, then each stream frame's board, and re-reads pools on a new rev", async (t) => {
   const { requests, mount } = rig(t, (url) => json(url.endsWith("/status") ? snapshot : poolAnswer));
   const page = await mount();

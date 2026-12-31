@@ -46,6 +46,24 @@ test("identity describes the signed-in holder and configured own holders without
   } finally { await app.close(); await injected.close(); }
 });
 
+test("identity verification is explicit, authenticated and forwards only the supported readback contract", async () => {
+  const sent: unknown[] = [];
+  const app = setup(fake(async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return json({ outcome: "verified", verified: true, checked_at: "2026-12-31T00:00:00Z", observed: { serial: "ABC123", model: "Pixel 9", manufacturer: "private" } });
+  }));
+  try {
+    const request = { method: "POST" as const, url: prefix + "identity/verify", payload: { platform: "android", serial: "ABC123", model: "Pixel 9" } };
+    assert.equal((await app.inject(request)).statusCode, 403);
+    assert.equal((await app.inject({ ...request, headers: { "x-forwarded-user": "operator" }, payload: { ...request.payload, pairing_code: "123456" } })).statusCode, 400);
+    assert.equal(sent.length, 0);
+    const result = await app.inject({ ...request, headers: { "x-forwarded-user": "operator" } });
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.json(), { outcome: "verified", verified: true, checked_at: "2026-12-31T00:00:00Z", observed: { serial: "ABC123", model: "Pixel 9" } });
+    assert.deepEqual(sent, [request.payload]);
+  } finally { await app.close(); }
+});
+
 test("registration rejects malformed ownHolders", async () => {
   for (const ownHolders of [null, [], { a: "b" }, { a: [""] }, { a: [1] }, { a: new Array(1) }, new Date(), Object.create({ a: ["b"] })]) {
     const app = Fastify();
@@ -125,7 +143,7 @@ test("write routes build only their allowlisted fields and use their timeout cla
     ["leases", { id: "e-0123456789ab", match: "profile=playstore", why: "qa" }, { id: "e-0123456789ab", match: "profile=playstore", for_ms: 3600000, why: "qa", holder: actor.holder, claimant_kind: "person", actor }]
   ];
   try {
-    assert.deepEqual(routes.sort(), ["leases", "leases/:id/extend", "leases/:id/release", "leases/:id/force-release", "reservations/:runKey/force-release", "requests/:id/cancel", "registry/resources", "registry/resources/:id", "registry/resources/:id/retire"].map((p) => prefix + p).sort());
+    assert.deepEqual(routes.sort(), ["identity/verify", "leases", "leases/:id/extend", "leases/:id/release", "leases/:id/force-release", "reservations/:runKey/force-release", "requests/:id/cancel", "registry/resources", "registry/resources/:id", "registry/resources/:id/retire"].map((p) => prefix + p).sort());
     for (const [path, payload, expected] of cases) {
       const res = await app.inject({ method: "POST", url: prefix + path, headers: { "x-forwarded-user": actor.holder }, payload });
       assert.equal(res.statusCode, 200, path); assert.equal(res.headers["cache-control"], "no-store"); assert.deepEqual(res.json(), { ok: true });
