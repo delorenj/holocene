@@ -4,7 +4,7 @@ import { ActionNavigator, NavigationReadback, navigationProtocol, normHost, read
 import { getOperatorObserver } from './operator'
 import { WingmanSummary } from './wingman-summary'
 import {
-  clip, CONFIRM_TTL_MS, initial, readbackMs, selectKey, sendOutcomeText, settled, transition, visiblePanes,
+  clip, CONFIRM_TTL_MS, currentPane, paneIdentity, summaryCacheUpdate, initial, readbackMs, selectKey, sendOutcomeText, settled, transition, visiblePanes,
   type CrankEvent, type CrankState, type Pane,
 } from './crank-grid'
 
@@ -46,6 +46,7 @@ export function CrankGrid() {
   const capture = useRef('')
   const crankGen = useRef(0)
   const summaryLoading = useRef(false)
+  const summaryPane = useRef<Pane | undefined>(undefined)
   const timers = useRef<number[]>([])
   const navigator = useRef(new ActionNavigator())
   const navigationReadback = useRef(new NavigationReadback()).current
@@ -75,14 +76,11 @@ export function CrankGrid() {
   function show(text: string) { setMessage(text) }
   function note(text: string) { setMessage(text); sayUi(text) }
   const paneOf = (key?: string) => panesRef.current.find(p => p.key === key)
-  const paneIdentity = (p?: Pane) => p ? JSON.stringify([p.key, p.pmId, p.project, p.pmName, p.tabName]) : undefined
-  const currentPane = (list: Pane[], p?: Pane) => !!p &&
-    list.filter(candidate => candidate.key === p.key).length === 1 &&
-    paneIdentity(list.find(candidate => candidate.key === p.key)) === paneIdentity(p)
   const frozen = () => !settled(stateRef.current) || navigator.current.open || summaryLoading.current
 
   function applyList(list: Pane[]) {
-    if (summaryLoading.current && !list.some(p => p.key === selectedRef.current)) stopSummary()
+    if (summaryLoading.current && !currentPane(list, summaryPane.current)) stopSummary()
+    setSummaries(summaryCacheUpdate(panesRef.current, list))
     setPanes(list); panesRef.current = list
     const keep = list.some(p => p.key === selectedRef.current) ? selectedRef.current : list[0]?.key
     selectedRef.current = keep; setSelected(keep)
@@ -125,7 +123,7 @@ export function CrankGrid() {
           navigationReadback.invalidate()
         }
         pendingPanes.current = list
-        if (summaryLoading.current && !list.some(p => p.key === selectedRef.current)) stopSummary()
+        if (summaryLoading.current && !currentPane(list, summaryPane.current)) stopSummary()
         applyPending()
       } catch { if (alive) show('Crank panes unavailable.') }
     }
@@ -146,9 +144,11 @@ export function CrankGrid() {
     if (!settled(stateRef.current) || summaryLoading.current) return
     selectedRef.current = p.key; setSelected(p.key)
     note(`Summary for ${p.pmName}, ${p.tabName}. One moment.`)
+    summaryPane.current = p
     await summaryPlayer.run(p.key)
   }
   function stopSummary() {
+    summaryPane.current = undefined
     summaryPlayer.cancel()
   }
 
@@ -257,7 +257,7 @@ export function CrankGrid() {
     { id: 'crank', label: `Crank ${p.pmName}`, run: () => record(p) },
   ] : []
   function closeMenu() { navigationReadback.invalidate(); navigator.current.close(); setMenuOpen(false); emitHost({ t: 'menu_state', reason: 'closed' }); applyPending() }
-  const menuTarget = (p?: Pane) => JSON.stringify([p?.key, p?.pmId, p?.project, p?.pmName, p?.tabName])
+  const menuTarget = (p?: Pane) => paneIdentity(p) ?? ""
   function announceChoice(p: Pane | undefined, action: DrivingAction | undefined, entering = false) {
     if (pendingPanes.current && !currentPane(pendingPanes.current, p)) {
       navigationReadback.invalidate()

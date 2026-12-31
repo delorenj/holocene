@@ -8,11 +8,13 @@ let answer
 const host = {
   __hnDigestNonce: 'test-page',
   HoloceneNative: {
-    playReply(...args) {
+    governedSummaryVersion() { return 1 },
+    isDigestPageCurrent(nonce) { return nonce === host.__hnDigestNonce },
+    offerGovernedSummary(...args) {
       if (args.length !== Number(process.argv[2])) throw Error('Android bridge arity mismatch')
       emit({ kind: 'call', args })
     },
-    stopReply() { emit({ kind: 'stop' }) },
+    cancelGovernedSummary(...args) { if (args.length !== 2) throw Error('Android cancel arity mismatch'); emit({ kind: 'stop', args }) },
     privateSpeechAdmission() {},
   },
 }
@@ -34,9 +36,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     answer = command.answer
     await summary.run(command.key)
   } else if (command.kind === 'phase') {
-    // Model the Android evaluateJavascript response arriving later, never a playReply return value.
+    // Model the Android evaluateJavascript response arriving later, never an offer return value.
     await new Promise(resolve => setImmediate(resolve))
-    host.__hnPlayback?.(command.id, command.phase, command.detail ?? '')
+    host.__hnGovernedSummary?.(command.request, command.handle, command.phase)
   } else if (command.kind === 'cancel') summary.cancel()
   else if (command.kind === 'remount') { summary.close(); summary = newSummary(); summary.open() }
   else if (command.kind === 'wait') await new Promise(resolve => setTimeout(resolve, command.ms))

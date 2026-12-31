@@ -2,6 +2,14 @@
 export type Pane = {
   key: string; pmName: string; tabName: string; avatar?: string | null; color?: string | null; busy?: boolean
   pmId?: string | null; project?: string | null; status?: string
+  session?: string; paneId?: number; pid?: number; sessionId?: string | null; agent?: string
+}
+export const paneIdentity = (p?: Pane) => p ? JSON.stringify([p.key, p.session, p.paneId, p.pid, p.sessionId, p.agent, p.pmId, p.project, p.pmName, p.tabName]) : undefined
+export const currentPane = (list: Pane[], p?: Pane) => !!p && list.filter(candidate => candidate.key === p.key).length === 1 && paneIdentity(list.find(candidate => candidate.key === p.key)) === paneIdentity(p)
+// Capture identity validity before React runs its deferred state updater.
+export function summaryCacheUpdate(previous: Pane[], next: Pane[]) {
+  const keep = new Set(previous.filter(p => currentPane(next, p)).map(p => p.key))
+  return (old: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(old).filter(([key]) => keep.has(key)))
 }
 // readback: the transcript is being read aloud; confirm only opens once the readback has had time to finish.
 export type Phase = 'idle' | 'recording' | 'transcribing' | 'readback' | 'confirm' | 'sending' | 'done'

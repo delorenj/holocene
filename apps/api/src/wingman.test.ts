@@ -138,6 +138,28 @@ test("panes: crank panes only, tab order, project PM with roster look", async ()
   assert.equal(body.panes[0].color, "#123456");
 });
 
+test("summary failures log only allowlisted diagnostics and request correlation", async () => {
+  const cases = [
+    { reason: "llm_transport", fetch: async () => { throw new Error("private transport detail"); }, upstream: undefined },
+    { reason: "llm_upstream_http", fetch: async () => new Response("private response body", { status: 429 }), upstream: 429 },
+    { reason: "llm_invalid_json", fetch: async () => new Response("private invalid json"), upstream: 200 },
+    { reason: "llm_empty", fetch: async () => Response.json({ choices: [] }), upstream: 200 },
+    { reason: "llm_route_refused", fetch: async () => Response.json({ model: "anthropic/test", choices: [] }), upstream: 200 },
+  ];
+  for (const c of cases) {
+    const { app } = await fixture({ fetchImpl: c.fetch as typeof fetch });
+    const logs: unknown[] = [];
+    app.log.warn = ((entry: unknown) => { logs.push(entry); }) as typeof app.log.warn;
+    const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.json().reason, c.reason);
+    assert.equal(logs.length, 1);
+    assert.deepEqual(logs[0], { requestId: "req-1", reason: c.reason, status: 502, ...(c.upstream === undefined ? {} : { upstreamStatus: c.upstream }) });
+    assert.doesNotMatch(JSON.stringify(logs), /private|prompt|https?:|audio|Bearer/u);
+    await app.close();
+  }
+});
+
 test("summary: router fast model, Grolf's voice, OGG back", async () => {
   const { app, fetches } = await fixture();
   const res = await app.inject({ method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } });

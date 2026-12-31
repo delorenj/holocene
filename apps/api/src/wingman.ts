@@ -269,7 +269,7 @@ async function findTranscript(home: string, agent: string, sessionId: string): P
 // ---- the service ----
 
 class HttpFail extends Error {
-  constructor(readonly status: number, readonly body: Record<string, unknown>) { super(String(body.reason ?? body.outcome ?? status)); }
+  constructor(readonly status: number, readonly body: Record<string, unknown>, readonly upstreamStatus?: number) { super(String(body.reason ?? body.outcome ?? status)); }
 }
 
 export function createWingman(deps: WingmanDeps) {
@@ -359,17 +359,22 @@ export function createWingman(deps: WingmanDeps) {
     const base = (env.WINGMAN_LLM_URL || "https://api-direct.automaticai.io/v1").replace(/\/+$/u, "");
     const key = env.WINGMAN_LLM_KEY || await deps.secrets(env.WINGMAN_LLM_KEY_REF || "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse");
     if (!key) throw new HttpFail(503, { ok: false, reason: "llm_key_unavailable" });
-    const res = await deps.fetchImpl(`${base}/chat/completions`, {
-      method: "POST", signal: AbortSignal.timeout(45_000),
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model: ROUTER_MODEL, max_tokens: 500, temperature: 0.7, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-    });
-    const body = await res.json().catch(() => undefined) as any;
+    let res: Response;
+    try {
+      res = await deps.fetchImpl(`${base}/chat/completions`, {
+        method: "POST", signal: AbortSignal.timeout(45_000),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model: ROUTER_MODEL, max_tokens: 500, temperature: 0.7, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
+      });
+    } catch { throw new HttpFail(502, { ok: false, reason: "llm_transport" }); }
+    if (!res.ok) throw new HttpFail(502, { ok: false, reason: "llm_upstream_http" }, res.status);
+    let body: any;
+    try { body = await res.json(); }
+    catch { throw new HttpFail(502, { ok: false, reason: "llm_invalid_json" }, res.status); }
     const route = res.headers.get("x-automaticai-route") ?? "";
-    if (!res.ok || !body) throw new HttpFail(502, { ok: false, reason: `llm_${res.status}` });
-    if (ANTHROPIC.test(String(body.model ?? "")) || ANTHROPIC.test(route)) throw new HttpFail(502, { ok: false, reason: "llm_route_refused" });
-    const text = body.choices?.[0]?.message?.content;
-    if (typeof text !== "string" || !text.trim()) throw new HttpFail(502, { ok: false, reason: "llm_empty" });
+    if (ANTHROPIC.test(String(body?.model ?? "")) || ANTHROPIC.test(route)) throw new HttpFail(502, { ok: false, reason: "llm_route_refused" }, res.status);
+    const text = body?.choices?.[0]?.message?.content;
+    if (typeof text !== "string" || !text.trim()) throw new HttpFail(502, { ok: false, reason: "llm_empty" }, res.status);
     return text.trim();
   }
 
@@ -530,17 +535,30 @@ export function registerWingmanRoutes(app: FastifyInstance, wingman = createWing
     reply.header("Cache-Control", "no-store");
     if (!await authorizedDevice(req.headers.authorization, devices)) return reply.code(401).send({ error: "unauthorized" });
   });
-  const handle = async (reply: any, work: () => Promise<unknown>) => {
-    try { return reply.send(await work()); } catch (error) {
-      if (error instanceof HttpFail) return reply.code(error.status).send(error.body);
-      app.log.error({ err: error }, "wingman request failed");
+  const summaryReasons = new Set(["bad_key", "pane_gone", "pane_list_unavailable", "no_session", "transcript_missing", "unsupported_agent", "llm_key_unavailable", "llm_transport", "llm_upstream_http", "llm_invalid_json", "llm_route_refused", "llm_empty"]);
+  const handle = async (reply: any, work: () => Promise<unknown>, summaryRequestId?: string) => {
+    const logSummaryFailure = (reason: unknown, status: number, upstreamStatus?: number) => {
+      if (summaryRequestId === undefined) return;
+      app.log.warn({ requestId: summaryRequestId, reason: typeof reason === "string" && summaryReasons.has(reason) ? reason : "other", status, ...(upstreamStatus === undefined ? {} : { upstreamStatus }) }, "wingman summary failed");
+    };
+    try {
+      const result = await work();
+      if (result && typeof result === "object" && "ok" in result && result.ok === false && "reason" in result) logSummaryFailure(result.reason, 200);
+      return reply.send(result);
+    } catch (error) {
+      if (error instanceof HttpFail) {
+        logSummaryFailure(error.body.reason, error.status, error.upstreamStatus);
+        return reply.code(error.status).send(error.body);
+      }
+      if (summaryRequestId !== undefined) logSummaryFailure("other", 500);
+      else app.log.error({ err: error }, "wingman request failed");
       return reply.code(500).send({ ok: false, reason: "internal_error" });
     }
   };
   app.get("/api/wingman/panes", { exposeHeadRoute: false }, async (_req, reply) =>
     handle(reply, async () => ({ ok: true, panes: await wingman.listPanes() })));
   app.post<{ Body: { key?: unknown } }>("/api/wingman/summary", async (req, reply) =>
-    handle(reply, () => wingman.summary(req.body?.key)));
+    handle(reply, () => wingman.summary(req.body?.key), req.id));
   app.post<{ Body: { key?: unknown; audio_b64?: unknown } }>("/api/wingman/crank/transcribe", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) =>
     handle(reply, () => wingman.transcribe(req.body?.key, req.body?.audio_b64)));
   app.post<{ Body: { attempt?: unknown } }>("/api/wingman/crank/send", async (req, reply) =>
