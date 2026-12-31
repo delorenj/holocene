@@ -20,8 +20,8 @@ audio never enter argv, the environment, stderr or a log.
 3. `publish`: refuses if the owner advanced since step 1, resolves the device,
    prepares the attempt, uploads through `Coordinator.publish`, then reads the
    seven-field `generation` in one transaction (`Authority.summary_grant`).
-4. `cancel`: withdraws the exact attempt when its result came too late, or could not
-   be read. The API names the attempt before `publish`, so it never depends on the answer.
+4. `cancel`: withdraws the exact attempt when its result came too late, could not be
+   read, reported a failed withdrawal, or the car disconnected before the response. The API names the attempt before `publish`, so it never depends on the answer.
 
 The bridge only reads a context. It never creates or advances one, and takes no
 route, enrollment, revision or lifetime from the caller.

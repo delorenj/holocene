@@ -290,6 +290,8 @@ class HttpFail extends Error {
 }
 
 type PaneIdentity = { pane_session: string; pane_id: string; pid: string; process_start: string; agent_session: string };
+/** Told how to withdraw a published clip, in case the response carrying it never reaches the car. */
+type OnPublished = (withdraw: () => Promise<unknown>) => void;
 type Admission = { bearer: string; pane: PaneIdentity; context: unknown };
 
 export function createWingman(deps: WingmanDeps) {
@@ -376,14 +378,15 @@ export function createWingman(deps: WingmanDeps) {
     return next;
   }
 
-  async function chat(system: string, user: string): Promise<string> {
+  async function chat(system: string, user: string, started: number): Promise<string> {
     const base = (env.WINGMAN_LLM_URL || "https://api-direct.automaticai.io/v1").replace(/\/+$/u, "");
     const key = env.WINGMAN_LLM_KEY || await deps.secrets(env.WINGMAN_LLM_KEY_REF || "op://DeLoSecrets/yeurk5dpqkaarspvsn3cjtmkki/holocene-converse");
     if (!key) throw new HttpFail(503, { ok: false, reason: "llm_key_unavailable" });
     let res: Response;
     try {
       res = await deps.fetchImpl(`${base}/chat/completions`, {
-        method: "POST", signal: AbortSignal.timeout(45_000),
+        // Whatever the pane, context and key lookups used comes out of this stage, not out of the native deadline.
+        method: "POST", signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(45_000, responseCapMs - (summaryClock() - started))))),
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify({ model: ROUTER_MODEL, max_tokens: 500, temperature: 0.7, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
       });
@@ -431,7 +434,7 @@ export function createWingman(deps: WingmanDeps) {
       Number.isSafeInteger(value.revision) && value.revision >= 0;
   }
 
-  async function speak(text: string, started: number, admission?: Admission | string) {
+  async function speak(text: string, started: number, admission?: Admission | string, onPublished?: OnPublished) {
     let voice: string | undefined;
     const unavailable = (audio_status: string) => ({ audio_b64: null, audio_status, voice: voice ?? null, engine: null, voice_source: null });
     const audioStarted = summaryClock();
@@ -485,10 +488,13 @@ export function createWingman(deps: WingmanDeps) {
         const attempt = randomUUID().replaceAll("-", "");
         const answer = await bridge({ op: "publish", attempt, ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
         const late = controller.signal.aborted || summaryClock() >= audioStarted + budgetMs;
-        if (answer.ok && !late && validGeneration(answer.generation, bytes))
+        const withdraw = () => bridge({ op: "cancel", attempt }, SUMMARY_CAPTURE_MS);
+        if (answer.ok && !late && validGeneration(answer.generation, bytes)) {
+          onPublished?.(withdraw);
           return { ...rendered, audio_status: "published", generation: answer.generation };
+        }
         // Published, or possibly published, but this response will not carry it: withdraw that exact attempt.
-        if (answer.ok || answer.unknown) await bridge({ op: "cancel", attempt }, SUMMARY_CAPTURE_MS);
+        if (answer.ok || answer.unknown) await withdraw();
         return unavailable(late ? "audio_timeout" : `admission_${answer.ok ? "publication" : answer.reason}`);
       } catch { return unavailable(controller.signal.aborted ? "audio_timeout" : "synthesis_failed"); }
     };
@@ -496,7 +502,7 @@ export function createWingman(deps: WingmanDeps) {
     finally { clearTimeout(timer!); controller.abort(); }
   }
 
-  async function summary(key: unknown, authorization?: unknown) {
+  async function summary(key: unknown, authorization?: unknown, onPublished?: OnPublished) {
     const started = summaryClock();
     const pane = await paneFor(key, governed);
     if (!pane.sessionId) return { ok: false, reason: "no_session" };
@@ -521,9 +527,9 @@ export function createWingman(deps: WingmanDeps) {
         digest.truncated ? "(Only the most recent activity is included.)" : "",
         "Activity since then:", digest.body,
       ].filter(Boolean).join("\n");
-      text = await chat(system, user);
+      text = await chat(system, user, started);
     }
-    const audio = await speak(text, started, admission);
+    const audio = await speak(text, started, admission, onPublished);
     return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 
@@ -617,7 +623,11 @@ export function registerWingmanRoutes(app: FastifyInstance, wingman = createWing
   app.get("/api/wingman/panes", { exposeHeadRoute: false }, async (_req, reply) =>
     handle(reply, async () => ({ ok: true, panes: (await wingman.listPanes()).map(({ processStart: _processStart, ...tile }) => tile) })));
   app.post<{ Body: { key?: unknown } }>("/api/wingman/summary", async (req, reply) =>
-    handle(reply, () => wingman.summary(req.body?.key, req.headers.authorization), req.id));
+    handle(reply, () => wingman.summary(req.body?.key, req.headers.authorization, withdraw => {
+      // The car hung up before or while this response was written: nobody holds the clip, so retire it.
+      if (reply.raw.destroyed) void withdraw();
+      else reply.raw.once("close", () => { if (!reply.raw.writableFinished) void withdraw(); });
+    }), req.id));
   app.post<{ Body: { key?: unknown; audio_b64?: unknown } }>("/api/wingman/crank/transcribe", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) =>
     handle(reply, () => wingman.transcribe(req.body?.key, req.body?.audio_b64)));
   app.post<{ Body: { attempt?: unknown } }>("/api/wingman/crank/send", async (req, reply) =>

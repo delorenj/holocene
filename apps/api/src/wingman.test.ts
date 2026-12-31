@@ -416,6 +416,24 @@ test("a publication slower than the audio budget returns the text and is withdra
   await g.app.close();
 });
 
+test("a car that hangs up while its summary is publishing leaves nothing active; a delivered one stays", async () => {
+  for (const hangUp of [true, false]) {
+    const g = await governed();
+    g.python("owner", "1", "source-1");
+    await writeFile(path.join(g.root, "stall"), "0.5");
+    const base = await g.app.listen({ port: 0, host: "127.0.0.1" });
+    const controller = new AbortController();
+    if (hangUp) g.hooks.before = op => { if (op === "publish") setTimeout(() => controller.abort(), 100); };
+    const response = fetch(`${base}${SUMMARY.url}`, { method: "POST", signal: controller.signal, headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(SUMMARY.payload) }).then(r => r.json());
+    if (hangUp) await assert.rejects(response);
+    else assert.equal((await response as any).audio_status, "published");
+    await g.app.close();
+    for (let i = 0; i < 100 && hangUp && g.bridge.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(g.bridge.map(b => b.request.op), hangUp ? ["capture", "publish", "cancel"] : ["capture", "publish"]);
+    assert.equal(g.snapshot().active.length, hangUp ? 0 : 1);
+  }
+});
+
 test("a result that arrives after the budget, a malformed grant, or an unreadable answer is cancelled by exact attempt", async () => {
   for (const kind of ["late", "malformed", "truncated"] as const) {
     let elapsed = 0;

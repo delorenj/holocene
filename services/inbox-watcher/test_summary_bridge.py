@@ -154,6 +154,21 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.attempts(), ['cancelled'])
         self.assertEqual(fx.snapshot(self.a)['active'], [])
 
+    def test_a_failed_withdrawal_is_uncertain_and_a_second_cancel_retires_it(self):
+        context = self.ready()
+        cancel, calls = summary_bridge.SummaryProducer.cancel, []
+        def locked(producer, attempt):
+            calls.append(attempt)
+            raise sqlite3.OperationalError('database is locked')
+        summary_bridge.SummaryProducer.cancel = locked
+        self.addCleanup(setattr, summary_bridge.SummaryProducer, 'cancel', cancel)
+        self.stopped = lambda: bool(self.a.publications('car')) and self.a.publications('car')[0]['state'] == 'active'
+        self.assertEqual(self.publish(context), {'ok': False, 'reason': 'uncertain'})
+        self.assertEqual((calls, len(fx.snapshot(self.a)['active'])), ([NAME], 1))
+        summary_bridge.SummaryProducer.cancel = cancel
+        self.assertEqual(self.call('cancel', attempt=NAME), {'ok': True, 'state': 'cancelled'})
+        self.assertEqual(fx.snapshot(self.a)['active'], [])
+
     def test_a_reused_attempt_name_cannot_withdraw_the_original(self):
         context = self.ready()
         first = self.publish(context)
@@ -184,7 +199,7 @@ class BridgeTests(unittest.TestCase):
         for name in (None, 'short', 'A' * 32):
             self.refused(self.publish(context, attempt=name), 'request')
         self.refused(self.call('other'), 'request')
-        self.refused(self.call('cancel', attempt='0' * 32), 'publication')
+        self.refused(self.call('cancel', attempt='0' * 32), 'uncertain')
 
     def test_real_process_finishes_a_terminated_upload_then_withdraws_it(self):
         context = self.ready()

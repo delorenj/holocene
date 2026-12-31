@@ -138,7 +138,9 @@ def handle(request, env, *, mc, bucket, deliver, reader=read_reference, stopped=
     except Refused as error:
         deliver({'ok': False, 'reason': str(error)})
     except Exception:
-        deliver({'ok': False, 'reason': 'publication'})
+        # Withdrawal itself failed, so an attempt may still be active. This is not a
+        # refusal: the API cancels its named attempt again, and the deadline bounds the rest.
+        deliver({'ok': False, 'reason': 'uncertain'})
 
 
 def main(*, mc=None, bucket=None, reader=read_reference):
