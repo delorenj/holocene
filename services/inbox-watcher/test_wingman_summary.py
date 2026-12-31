@@ -49,6 +49,19 @@ class SummaryTests(unittest.TestCase):
     def publish(self, attempt):
         return self.p.publish(attempt, 'entire narration', b'ogg bytes', channel='summary', key='summary/a.ogg')
     def snapshot(self): return json.loads(self.a.snapshot('car', 'enroll', 'device'))
+    def test_context_read_only_returns_owner_commit(self):
+        self.assertIsNone(self.a.summary_context('car', 'missing'))
+        self.assertEqual(self.a.summary_context('car', 'scope'),
+                         {'revision': 1, 'binding': self.capture.binding()})
+        updated = {**self.capture.binding(), 'source_revision': 'source2'}
+        self.a.summary_set_context('car', 'scope', 2, updated)
+        self.assertEqual(self.a.summary_context('car', 'scope'),
+                         {'revision': 2, 'binding': updated})
+        with sqlite3.connect(self.a.path) as c:
+            c.execute('PRAGMA user_version=3')
+        with self.assertRaisesRegex(RuntimeError, 'explicitly migrated'):
+            self.a.summary_context('car', 'scope')
+
     def test_publish_and_withdraw(self):
         a = self.prepare(); g = self.publish(a)
         row = self.snapshot()['active'][0]

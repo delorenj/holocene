@@ -171,6 +171,19 @@ class Authority:
             raise ValueError('complete trusted binding required')
         return json.dumps(binding, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
+    def summary_context(self, route, scope):
+        """Read an owner-committed context without creating or advancing it."""
+        _identity(route); _identity(scope)
+        with self._connect() as c:
+            self._summary_schema(c)
+            row = c.execute('SELECT revision,binding FROM summary_contexts WHERE route=? AND scope=?',
+                            (route, scope)).fetchone()
+        if row is None:
+            return None
+        binding = json.loads(row[1])
+        self._summary_binding(binding)
+        return {'revision': row[0], 'binding': binding}
+
     def summary_set_context(self, route, scope, revision, binding):
         """Trusted owner writer: monotonic revision, transactionally invalidates prior captures."""
         _identity(route); _identity(scope)
