@@ -1,11 +1,13 @@
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import Fastify from "fastify";
 import {
-  cleanTab, createWingman, digestSinceHuman, humanPrompt, joinCrankPanes, profileVoice, registerWingmanRoutes,
+  cleanTab, createWingman, defaultWingmanDeps, digestSinceHuman, humanPrompt, joinCrankPanes, profileVoice, registerWingmanRoutes,
   registryName, type Run, type WingmanDeps,
 } from "./wingman.js";
 
@@ -311,6 +313,141 @@ for (const stage of ["auth", "render", "metadata", "download", "body"] as const)
     }
   });
 }
+
+// ---- the governed publication, through the real Python bridge, authority and coordinator (private journal and bucket) ----
+const BRIDGE_FIXTURE = fileURLToPath(new URL("../../../services/inbox-watcher/summary_bridge_fixture.py", import.meta.url));
+const SUMMARY = { method: "POST", url: "/api/wingman/summary", headers: auth, payload: { key: "Workspace:0:100" } } as const;
+
+async function governed(options: { processStart?: string; timing?: { audioMs: number; responseMs: number } } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wingman-bridge-"));
+  const python = (...args: string[]) => execFileSync("/usr/bin/python3", ["-B", BRIDGE_FIXTURE, args[0], root, ...args.slice(1)], { encoding: "utf8" });
+  python("init");
+  const f = await fixture(options.timing ? { summaryTiming: { now: () => performance.now(), ...options.timing } } : {});
+  const spawn = defaultWingmanDeps(process.env).run;
+  const inner = f.deps.run;
+  const bridge: Array<{ request: any; args: string[]; stdout: string }> = [];
+  const hooks: { before?: (op: string) => void } = {};
+  f.deps.run = async (cmd, args, opts) => {
+    if (cmd !== "/usr/bin/python3") return inner(cmd, args, opts);
+    assert.match(args[1], /services\/inbox-watcher\/summary_bridge\.py$/u);
+    const request = JSON.parse(opts!.input!);
+    hooks.before?.(request.op);
+    const out = await spawn(cmd, ["-B", BRIDGE_FIXTURE, "bridge", root], opts);
+    bridge.push({ request, args, stdout: out.stdout });
+    return out;
+  };
+  // createWingman reads its settings once, so build the configured app after the fixture's environment is set.
+  f.deps.env.HOLOC_WATCHER_CAR_ROUTE = "car";
+  if (options.processStart !== "") Object.assign(f.state.panes.panes[0], { processStart: options.processStart ?? "4242" });
+  const app = Fastify();
+  registerWingmanRoutes(app, createWingman(f.deps), devices);
+  await app.ready();
+  return { ...f, app, root, bridge, hooks, python, snapshot: () => JSON.parse(python("snapshot")) };
+}
+
+test("summary publishes one governed generation the car's snapshot admits, and the Pad offers exactly it", async () => {
+  const g = await governed();
+  g.python("owner", "1", "source-1");
+  const body = (await g.app.inject(SUMMARY)).json();
+  assert.equal(body.audio_status, "published");
+  const snap = g.snapshot();
+  assert.equal(snap.active.length, 1);
+  assert.equal(snap.active[0].generation, body.generation.generation_id);
+  assert.equal(body.generation.enrollment_id, snap.enrollment_id);
+  assert.deepEqual(g.bridge.map(b => b.request.op), ["capture", "publish"]);
+  assert.equal(g.bridge[1].request.text, body.text);
+  assert.doesNotMatch(JSON.stringify(g.bridge.map(b => [b.args, b.stdout])), new RegExp(`${BEARER}|login bug`, "u"));
+  const tiles = (await g.app.inject({ method: "GET", url: "/api/wingman/panes", headers: auth })).json();
+  assert.equal(tiles.panes[0].processStart, undefined, "process identity stays server-side");
+
+  const pad = await import(new URL("../../agent-pad/src/wingman-summary.ts", import.meta.url).href);
+  const offers: any[] = [];
+  const host = { __hnDigestNonce: "page", HoloceneNative: {
+    governedSummaryVersion: () => 1, isDigestPageCurrent: () => true, privateSpeechAdmission: () => {}, cancelGovernedSummary: () => {},
+    offerGovernedSummary: (...args: unknown[]) => { offers.push(args); },
+  } };
+  const summary = new pad.WingmanSummary({
+    host, observer: { admission: () => ({ ready: true, allowed: true }), subscribe: () => () => {} },
+    request: async () => ({ status: 200, data: body }), text: () => {}, status: () => {}, busy: () => {},
+  });
+  summary.open(); await summary.run("Workspace:0:100"); summary.close();
+  assert.equal(offers.length, 1);
+  assert.deepEqual(JSON.parse(offers[0][3]), body.generation);
+  await g.app.close();
+});
+
+test("a configured summary keeps its text and publishes nothing when the owner has committed no matching context", async () => {
+  for (const [name, options, prepare, status] of [
+    ["no owner context", {}, () => {}, "admission_context"],
+    ["reused pid", { processStart: "9999" }, (g: any) => g.python("owner", "1", "source-1"), "admission_context"],
+    ["older pj without a process start", { processStart: "" }, (g: any) => g.python("owner", "1", "source-1"), "admission_context"],
+  ] as const) {
+    const g = await governed(options);
+    prepare(g);
+    const body = (await g.app.inject(SUMMARY)).json();
+    assert.equal(body.ok, true, name);
+    assert.equal(body.text, "Grolf here: login bug fixed and pushed.", name);
+    assert.deepEqual([body.audio_status, body.audio_b64, body.generation], [status, null, undefined], name);
+    assert.equal(g.fetches.filter(x => x.url.endsWith("/synthesize-url")).length, 0, `${name}: no wasted render`);
+    assert.deepEqual(g.snapshot().active, [], name);
+    await g.app.close();
+  }
+});
+
+test("an owner change after the transcript was read refuses the publication", async () => {
+  const g = await governed();
+  g.python("owner", "1", "source-1");
+  g.hooks.before = op => { if (op === "publish") g.python("owner", "2", "source-2"); };
+  const body = (await g.app.inject(SUMMARY)).json();
+  assert.deepEqual([body.ok, body.audio_status, body.generation], [true, "admission_context", undefined]);
+  assert.deepEqual(g.snapshot().active, []);
+  await g.app.close();
+});
+
+test("a publication slower than the audio budget returns the text and is withdrawn, not left playable", async () => {
+  const g = await governed({ timing: { audioMs: 1500, responseMs: 85_000 } });
+  g.python("owner", "1", "source-1");
+  await writeFile(path.join(g.root, "stall"), "2.5");
+  const body = (await g.app.inject(SUMMARY)).json();
+  assert.deepEqual([body.ok, body.audio_status, body.generation, body.audio_b64], [true, "audio_timeout", undefined, null]);
+  for (let i = 0; i < 200 && g.bridge.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  const snap = g.snapshot();
+  assert.deepEqual([snap.active.length, snap.withdrawals.length], [0, 1]);
+  await g.app.close();
+});
+
+test("a result that arrives after the budget, or a malformed grant, is cancelled by exact attempt", async () => {
+  for (const kind of ["late", "malformed"] as const) {
+    let elapsed = 0;
+    const { deps } = await fixture({ summaryTiming: { now: () => elapsed, audioMs: 30_000, responseMs: 85_000 } });
+    deps.env.HOLOC_WATCHER_CAR_ROUTE = "car";
+    const inner = deps.run, requests: any[] = [];
+    deps.run = async (cmd, args, opts) => {
+      if (cmd !== "/usr/bin/python3") {
+        const out = await inner(cmd, args, opts);
+        return args[1] === "panes" ? { ...out, stdout: out.stdout.replace('"pid":100', '"pid":100,"processStart":"4242"') } : out;
+      }
+      const request = JSON.parse(opts!.input!); requests.push(request);
+      if (request.op === "publish" && kind === "late") elapsed = 31_000;
+      return { code: 0, stderr: "", stdout: JSON.stringify(request.op === "publish" ? { ok: true, attempt: "a1", generation: { generation_id: "g" } } : { ok: true, context: {} }) };
+    };
+    const app = Fastify();
+    registerWingmanRoutes(app, createWingman(deps), devices);
+    const body = (await app.inject(SUMMARY)).json();
+    assert.deepEqual([body.ok, body.generation, body.audio_status], [true, undefined, kind === "late" ? "audio_timeout" : "admission_publication"]);
+    assert.deepEqual(requests.at(-1), { op: "cancel", attempt: "a1" });
+    await app.close();
+  }
+});
+
+test("an unconfigured API spawns no publisher and an early-exiting child cannot crash it", async () => {
+  const { app, calls } = await fixture();
+  assert.equal((await app.inject(SUMMARY)).json().audio_status, "rendered_admission_unavailable");
+  assert.equal(calls.some(c => c.cmd.includes("python")), false);
+  await app.close();
+  const out = await defaultWingmanDeps(process.env).run("/bin/true", [], { input: "x".repeat(4_000_000) });
+  assert.equal(typeof out.code, "number");
+});
 
 test("text ready after the response target skips audio instead of adding another full stage budget", async () => {
   let elapsed = 0, synthesis = 0;

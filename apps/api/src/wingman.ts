@@ -12,10 +12,11 @@
 // starts, so a restart or a retry can never type the same words twice. Summaries use only the fleet router's
 // automaticai/auto/fast on the scoped holocene-converse token and refuse an Anthropic-served answer.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { load as loadYaml } from "js-yaml";
 import { opRead, type Secrets } from "./avatars.js";
@@ -28,6 +29,8 @@ export type Run = (cmd: string, args: string[], opts?: { input?: string; timeout
 export type PaneRow = {
   session: string; tabId: number; tabName: string; paneId: number; pid: number; agent: string;
   cwd: string; project: string | null; sessionId: string | null; status: string;
+  /** pj's process start identity (HOLOC-149). An older pj omits it, and then no audio can be published. */
+  processStart?: string | null;
 };
 export type CrankRow = {
   enabled: boolean; alive: boolean; pid: number; paneId: string; zellijSession: string;
@@ -71,6 +74,16 @@ const SUMMARY_AUDIO_MS = 30_000;
 // followed by chat's 45s: at 75s only 10s of optional audio remains, not a new 30/90/60s stage.
 // The 85s target leaves 5s for returning the combined response; it is not a text-generation SLA.
 const SUMMARY_RESPONSE_MS = 85_000;
+// The governed Summary publisher (services/inbox-watcher/HOLOC-143-API-PRODUCER.md). It is off, and nothing is
+// spawned, until an operator configures the withdrawal authority for this process.
+const SUMMARY_BRIDGE = fileURLToPath(new URL("../../../services/inbox-watcher/summary_bridge.py", import.meta.url));
+const SUMMARY_SETTINGS = [
+  "HOLOC_WATCHER_AUTHORITY_DB", "HOLOC_WATCHER_LOCK_DIR", "HOLOC_WATCHER_SCRATCH_DIR", "HOLOC_WATCHER_CAR_ROUTE",
+  "HOLOC_WATCHER_ROUTE_BUCKETS", "HOLOC_WATCHER_MC_ALIAS", "HOLOC_WATCHER_MC_ENDPOINT", "HOLOC_SUMMARY_LIFETIME_SECONDS",
+];
+const SUMMARY_CAPTURE_MS = 5_000;
+const SUMMARY_REFUSALS = new Set(["request", "configuration", "context", "device", "publication", "timeout"]);
+const GENERATION_FIELDS = ["generation_id", "key", "sha256", "size", "route_id", "enrollment_id", "revision"];
 const ROUTER_MODEL = "automaticai/auto/fast";
 const ANTHROPIC = /anthropic|claude|opus|sonnet|haiku|fable/iu;
 const EXIT: Record<number, Outcome> = { 0: "sent", 2: "refused", 3: "unconfirmed", 4: "log_failed" };
@@ -83,6 +96,8 @@ export function defaultWingmanDeps(env: NodeJS.ProcessEnv = process.env): Wingma
         const code = error ? (typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? (error as unknown as { code: number }).code : 1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
       });
+    // A child that exits before reading all of a large input must not raise an unhandled EPIPE here.
+    child.stdin?.on("error", () => undefined);
     if (opts.input !== undefined) child.stdin?.end(opts.input); else child.stdin?.end();
   });
   return {
@@ -272,8 +287,12 @@ class HttpFail extends Error {
   constructor(readonly status: number, readonly body: Record<string, unknown>, readonly upstreamStatus?: number) { super(String(body.reason ?? body.outcome ?? status)); }
 }
 
+type PaneIdentity = { pane_session: string; pane_id: string; pid: string; process_start: string; agent_session: string };
+type Admission = { bearer: string; pane: PaneIdentity; context: unknown };
+
 export function createWingman(deps: WingmanDeps) {
   const env = deps.env;
+  const governed = SUMMARY_SETTINGS.some(name => env[name]);
   const summaryClock = deps.summaryTiming?.now ?? (() => performance.now());
   const audioCapMs = Math.max(0, Math.min(SUMMARY_AUDIO_MS, deps.summaryTiming?.audioMs ?? SUMMARY_AUDIO_MS));
   const responseCapMs = Math.max(0, Math.min(SUMMARY_RESPONSE_MS, deps.summaryTiming?.responseMs ?? SUMMARY_RESPONSE_MS));
@@ -305,6 +324,9 @@ export function createWingman(deps: WingmanDeps) {
     return pm;
   }
 
+  /** Kept beside the tiles, not in them: the page has no use for a process identity. */
+  let processStarts = new Map<string, string>();
+
   async function listPanes(fresh = false): Promise<WingmanPane[]> {
     if (!fresh && listCache && deps.now() - listCache.at < LIST_CACHE_MS) return listCache.panes;
     const [panesOut, cranksOut] = await Promise.all([
@@ -324,6 +346,7 @@ export function createWingman(deps: WingmanDeps) {
         ...pm,
       } satisfies WingmanPane;
     }));
+    processStarts = new Map(joined.flatMap(row => typeof row.processStart === "string" && row.processStart ? [[paneKey(row), row.processStart] as const] : []));
     listCache = { at: deps.now(), panes };
     return panes;
   }
@@ -383,12 +406,41 @@ export function createWingman(deps: WingmanDeps) {
     return env.WINGMAN_SUMMARY_VOICE || profileVoice(await readText(path.join(deps.home, ".hermes/profiles", agent, "config.yaml")));
   }
 
-  async function speak(text: string, started: number) {
+  /** One bridge call. The bearer, text and audio travel on stdin only; any unexpected answer is a refusal. */
+  async function bridge(request: Record<string, unknown>, timeoutMs: number): Promise<Record<string, any>> {
+    const out = await deps.run("/usr/bin/python3", ["-B", SUMMARY_BRIDGE], { input: JSON.stringify(request), timeoutMs: Math.max(1, Math.floor(timeoutMs)) });
+    const answer = parseJson(out.stdout) as Record<string, any> | null | undefined;
+    if (!answer || typeof answer !== "object") return { ok: false, reason: "publication" };
+    return answer.ok === true ? answer : { ok: false, reason: SUMMARY_REFUSALS.has(answer.reason) ? answer.reason : "publication" };
+  }
+
+  /** Read the owner-committed context BEFORE the transcript, so a later change refuses the publication. */
+  async function admit(pane: WingmanPane, authorization: unknown): Promise<Admission | string> {
+    const processStart = processStarts.get(pane.key);
+    if (!processStart || !pane.sessionId) return "context";
+    if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return "device";
+    const identity: PaneIdentity = {
+      pane_session: pane.session, pane_id: String(pane.paneId), pid: String(pane.pid), process_start: processStart, agent_session: pane.sessionId,
+    };
+    const answer = await bridge({ op: "capture", pane: identity }, SUMMARY_CAPTURE_MS);
+    return answer.ok ? { bearer: authorization.slice(7), pane: identity, context: answer.context } : answer.reason;
+  }
+
+  function validGeneration(value: any, bytes: Buffer): boolean {
+    return !!value && typeof value === "object" && Object.keys(value).length === GENERATION_FIELDS.length &&
+      ["generation_id", "key", "route_id", "enrollment_id"].every(name => typeof value[name] === "string" && value[name]) &&
+      value.sha256 === createHash("sha256").update(bytes).digest("hex") && value.size === bytes.length &&
+      Number.isSafeInteger(value.revision) && value.revision >= 0;
+  }
+
+  async function speak(text: string, started: number, admission?: Admission | string) {
     let voice: string | undefined;
     const unavailable = (audio_status: string) => ({ audio_b64: null, audio_status, voice: voice ?? null, engine: null, voice_source: null });
     const audioStarted = summaryClock();
     const budgetMs = Math.max(0, Math.min(audioCapMs, responseCapMs - (audioStarted - started)));
     if (!budgetMs) return unavailable("audio_timeout");
+    // Nothing could play the clip, so return the text now instead of waiting for a render.
+    if (typeof admission === "string") return unavailable(`admission_${admission}`);
     const controller = new AbortController();
     const check = () => {
       if (summaryClock() >= audioStarted + budgetMs) controller.abort();
@@ -429,21 +481,29 @@ export function createWingman(deps: WingmanDeps) {
         check();
         if (bytes.length !== result.bytes || bytes.length > MAX_TTS_BYTES || bytes.subarray(0, 4).toString("ascii") !== "OggS")
           return unavailable("invalid_audio");
-        // Vox's render is not registered with the reply withdrawal authority. Never fabricate a grant.
-        return { audio_b64: bytes.toString("base64"), audio_status: "rendered_admission_unavailable",
-          voice, engine: result.engine, voice_source: result.voice_source };
+        const rendered = { audio_b64: bytes.toString("base64"), voice, engine: result.engine, voice_source: result.voice_source };
+        // Vox's render is not registered with the withdrawal authority by itself. Never fabricate a grant.
+        if (!admission) return { ...rendered, audio_status: "rendered_admission_unavailable" };
+        const answer = await bridge({ op: "publish", ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
+        const late = controller.signal.aborted || summaryClock() >= audioStarted + budgetMs;
+        if (answer.ok && !late && validGeneration(answer.generation, bytes))
+          return { ...rendered, audio_status: "published", generation: answer.generation };
+        // Published, but this response will not carry it: withdraw that exact attempt.
+        if (answer.ok) await bridge({ op: "cancel", attempt: answer.attempt }, SUMMARY_CAPTURE_MS);
+        return unavailable(late ? "audio_timeout" : `admission_${answer.ok ? "publication" : answer.reason}`);
       } catch { return unavailable(controller.signal.aborted ? "audio_timeout" : "synthesis_failed"); }
     };
     try { return await Promise.race([deadline, render()]); }
     finally { clearTimeout(timer!); controller.abort(); }
   }
 
-  async function summary(key: unknown) {
+  async function summary(key: unknown, authorization?: unknown) {
     const started = summaryClock();
-    const pane = await paneFor(key);
+    const pane = await paneFor(key, governed);
     if (!pane.sessionId) return { ok: false, reason: "no_session" };
     const file = await findTranscript(deps.home, pane.agent, pane.sessionId);
     if (!file) return { ok: false, reason: pane.agent === "claude" || pane.agent === "codex" ? "transcript_missing" : "unsupported_agent" };
+    const admission = governed ? await admit(pane, authorization) : undefined;
     const digest = digestSinceHuman(await readTail(file, TRANSCRIPT_TAIL_BYTES));
     let text: string;
     if (!digest.events) text = `Nothing new in ${pane.tabName} since your last prompt.`;
@@ -464,7 +524,7 @@ export function createWingman(deps: WingmanDeps) {
       ].filter(Boolean).join("\n");
       text = await chat(system, user);
     }
-    const audio = await speak(text, started);
+    const audio = await speak(text, started, admission);
     return { ok: true, text, spoken_text: text, ...audio, ext: "ogg", since: digest.since, truncated: digest.truncated, pmName: pane.pmName, tabName: pane.tabName };
   }
 
@@ -558,7 +618,7 @@ export function registerWingmanRoutes(app: FastifyInstance, wingman = createWing
   app.get("/api/wingman/panes", { exposeHeadRoute: false }, async (_req, reply) =>
     handle(reply, async () => ({ ok: true, panes: await wingman.listPanes() })));
   app.post<{ Body: { key?: unknown } }>("/api/wingman/summary", async (req, reply) =>
-    handle(reply, () => wingman.summary(req.body?.key), req.id));
+    handle(reply, () => wingman.summary(req.body?.key, req.headers.authorization), req.id));
   app.post<{ Body: { key?: unknown; audio_b64?: unknown } }>("/api/wingman/crank/transcribe", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) =>
     handle(reply, () => wingman.transcribe(req.body?.key, req.body?.audio_b64)));
   app.post<{ Body: { attempt?: unknown } }>("/api/wingman/crank/send", async (req, reply) =>

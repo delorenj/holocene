@@ -184,6 +184,40 @@ class Authority:
         self._summary_binding(binding)
         return {'revision': row[0], 'binding': binding}
 
+    def current_enrollment(self, route, credential):
+        """The one current enrollment for an immutable credential identity, else None."""
+        _identity(route); _identity(credential)
+        with self._connect() as c:
+            rows = c.execute('SELECT enrollment FROM enrollments WHERE route=? AND credential=? AND current=1',
+                             (route, credential)).fetchall()
+        return rows[0][0] if len(rows) == 1 else None
+
+    def summary_grant(self, route, attempt, credential):
+        """Exact consumer generation for an announced, still-current attempt.
+
+        Generation, enrollment and route revision come from one transaction, so
+        the revision can never be newer than the state it describes.
+        """
+        _identity(route); _identity(attempt); _identity(credential)
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            self._summary_schema(c)
+            self._summary_expire(c, route)
+            try:
+                self._summary_require_current(c, attempt, route, expected='active')
+                row = c.execute('''SELECT g.generation,g.key,g.sha,g.size,r.revision FROM summary_attempts a
+                    JOIN generations g ON g.generation=a.generation AND g.active=1
+                    JOIN publication_intents i ON i.generation=g.generation AND i.announced=1
+                    JOIN routes r ON r.id=a.route WHERE a.attempt=? AND a.route=?''', (attempt, route)).fetchone()
+                enrolled = c.execute('SELECT enrollment FROM enrollments WHERE route=? AND credential=? AND current=1',
+                                     (route, credential)).fetchall()
+                if not row or len(enrolled) != 1 or row[4] > _MAX_WIRE_REVISION:
+                    raise ValueError('summary grant unavailable')
+            finally:
+                c.execute('COMMIT')  # keep any expiry this call retired
+        return dict(generation_id=row[0], key=row[1], sha256=row[2], size=row[3],
+                    route_id=route, enrollment_id=enrolled[0][0], revision=row[4])
+
     def summary_set_context(self, route, scope, revision, binding):
         """Trusted owner writer: monotonic revision, transactionally invalidates prior captures."""
         _identity(route); _identity(scope)

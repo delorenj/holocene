@@ -8,6 +8,17 @@ from dataclasses import dataclass
 import hashlib
 
 
+def summary_scope(pane_session, pane_id):
+    """The one scope name a context owner and the publisher share for a pane.
+
+    Process and session are deliberately excluded: a new process in the same
+    pane must advance this scope, not open a second one beside a stale capture.
+    """
+    if not all(isinstance(v, str) and v and '\0' not in v for v in (pane_session, pane_id)):
+        raise ValueError('pane identity required')
+    return 'pane-' + hashlib.sha256((pane_session + '\0' + pane_id).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class SummaryCapture:
     scope: str
