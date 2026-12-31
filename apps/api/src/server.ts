@@ -36,6 +36,7 @@ import { registerGatewayRoutes } from "./gateway.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes } from "./project-activity.js";
 import { createMobileHub, defaultMobileDeps, registerMobileRoutes } from "./mobile.js";
 import { registerMobileDeployHubRoutes } from "./mobile-deploy-hub.js";
+import { registerDeviceEnrollmentRoutes } from "./device-enrollment.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
 import { registerWingmanRoutes } from "./wingman.js";
@@ -82,6 +83,7 @@ registerProjectActivityRoutes(app, createProjectActivity(defaultProjectActivityD
 registerMobileRoutes(app, createMobileHub(defaultMobileDeps()));
 // Mirror the hub's API for the control surface.
 registerMobileDeployHubRoutes(app);
+registerDeviceEnrollmentRoutes(app, { store: eventCollector.store });
 registerLiveRoutes(app, createLiveHub(defaultLiveDeps({ projects: getRegisteredProjects, tickets: () => getRecentTickets(eventCollector.store) })));
 registerAvatarRoutes(app);
 const artifactCatalog = liveArtifactCatalog();

@@ -81,7 +81,7 @@ test("Add device discovers without a command and only labels hub readback verifi
   const { mount } = rig(t, (url, init) => {
     if (init?.method === "POST") {
       writes.push(url);
-      return json({ outcome: "verified", verified: true, checked_at: "2026-12-31T00:00:00Z", observed: { serial: "ABC123", model: "Pixel 9" } });
+      return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial: "ABC123", model: "Pixel 9" } });
     }
     if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [
       { id: "ABC123", serial: "ABC123", model: "Pixel 9", state: "device" },
@@ -97,7 +97,7 @@ test("Add device discovers without a command and only labels hub readback verifi
   await act(async () => page.root.findAllByType("button").find(button => button.children.includes("Verify identity"))!.props.onClick());
   assert.match(text(page), /Hub verified serial/);
   assert.deepEqual(writes, ["/api/modules/mobile-deploy-hub/identity/verify"]);
-  assert.match(text(page), /Registration is not yet available/);
+  assert.match(text(page), /Enter a display name/);
 });
 
 test("the mounted page shows the snapshot, then each stream frame's board, and re-reads pools on a new rev", async (t) => {
@@ -457,4 +457,103 @@ test("every surface of the mounted page shows each holder exactly as the hub gav
   assert.ok(hrefs.length > 0);
   for (const href of hrefs) assert.match(href, /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+$/, `${href}: the only link is a deploy run's`);
   for (const url of [...requests, ...FakeSource.all.map((s) => s.url)]) assert.ok(url.startsWith("/api/modules/mobile-deploy-hub/"), `${url}: no project, agent or pane lookup`);
+});
+
+const addText = (page: ReactTestRenderer) => { const walk = (n: ReactTestInstance | string): string => typeof n === "string" ? n : n.children.map(walk).join(" "); return walk(page.root.findByProps({ "aria-label": "Add device" })); };
+
+for (const type of ["phone", "tablet"] as const) test(`Add device ${type} is pending until the hub reply, then shows Registry readback and replay`, async (t) => {
+  const name = type === "phone" ? "Pixel_Test" : "Tablet_Test";
+  const model = type === "phone" ? "Pixel 9" : "Pixel Tablet";
+  const serial = type === "phone" ? "ABC123" : "TAB456";
+  const writes: Array<{ attempt: number; kind: string }> = [];
+  let outcome: "pending" | "confirmed" = "pending";
+  let already = false;
+  const resource = { id: "res-test", name, kind: type, host: "linux", serial, model };
+  const { mount, requests } = rig(t, (url, init) => {
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [{ id: serial, serial, model, state: "device" }] } });
+    if (url.endsWith("/enrollments") && init?.method === "POST") {
+      writes.push(JSON.parse(String(init.body)));
+      return json({ state: "pending", command_id: "one", receipt: { stream: "BLOODBANK_COMMANDS", seq: 1 } }, 202);
+    }
+    if (url.endsWith("/enrollments")) return json({ resources: outcome === "confirmed" ? [resource] : [] });
+    if (url.includes("/enrollments/outcome")) return json({ outcome: writes.length ? { state: outcome, device_id: outcome === "confirmed" ? resource.id : undefined, already_enrolled: already } : null, attempt: writes.at(-1)?.attempt ?? 1 });
+    if (url.endsWith("/identity/verify")) return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial, model } });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  const button = (label: string) => page.root.findAllByType("button").find(b => b.children.includes(label))!;
+  await act(async () => button("Add device").props.onClick());
+  assert.equal(writes.length, 0);
+  await act(async () => button("Verify identity").props.onClick());
+  await act(async () => page.root.findByType("input").props.onChange({ target: { value: name } }));
+  await act(async () => page.root.findByType("select").props.onChange({ target: { value: type } }));
+  await act(async () => button("Register").props.onClick());
+  assert.deepEqual(writes.map(w => [w.kind, w.attempt]), [[type, 1]]);
+  assert.match(addText(page), /Enrollment pending hub confirmation/);
+  assert.doesNotMatch(addText(page), /Confirmed: /);
+  outcome = "confirmed";
+  await act(async () => button("Check outcome").props.onClick());
+  assert.match(addText(page), new RegExp(`Confirmed:[ ]+${name}`));
+  assert.match(addText(page), new RegExp(type));
+  assert.match(addText(page), /Already enrolled:\s+false/);
+  already = true;
+  await act(async () => button("Replay enrollment").props.onClick());
+  assert.deepEqual(writes.map(w => w.attempt), [1, 2]);
+  assert.match(addText(page), /Already enrolled:\s+true/);
+  await act(async () => button("Close Add device").props.onClick());
+  await act(async () => button("Add device").props.onClick());
+  assert.match(addText(page), new RegExp(`${name}[ ]+—[ ]+${type}`));
+  assert.equal(writes.length, 2, "refresh and reopen only read");
+  assert.ok(requests.some(url => url.includes("/enrollments/outcome")));
+});
+
+test("Add device shows unauthorized, iOS and failed or unavailable verification without registration", async (t) => {
+  let available = true;
+  const writes: string[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (init?.method === "POST") {
+      writes.push(url);
+      return available ? json({ outcome: "identity_mismatch", verified: false, checked_at: new Date().toISOString(), observed: { serial: "OTHER", model: "Other" } }) : json({ error: "hub down" }, 502);
+    }
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [
+      { id: "OTHER", state: "unauthorized", model: "Phone" }, { id: "ABC123", state: "device", serial: "ABC123", model: "Pixel 9" },
+    ] } });
+    if (url.endsWith("/enrollments")) return json({ resources: [] });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  const button = (label: string) => page.root.findAllByType("button").find(b => b.children.includes(label))!;
+  await act(async () => button("Add device").props.onClick());
+  assert.match(addText(page), /Needs pairing \(HOLOC-83\)/);
+  assert.match(addText(page), /platform_unavailable/);
+  await act(async () => button("Verify identity").props.onClick());
+  assert.match(addText(page), /Verification is missing, stale or failed\s+: identity_mismatch/);
+  assert.equal(button("Register").props.disabled, true);
+  available = false;
+  await act(async () => button("Refresh discovery").props.onClick());
+  await act(async () => button("Verify identity").props.onClick());
+  assert.match(addText(page), /Hub discovery or verification unavailable/);
+  assert.equal(writes.every(url => url.endsWith("/identity/verify")), true);
+});
+
+test("Add device keeps failed and unavailable owner replies separate from pending and success", async (t) => {
+  let state: "failed" | "unavailable" = "failed";
+  const { mount } = rig(t, (url) => {
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [] } });
+    if (url.endsWith("/enrollments")) return json({ resources: [{ id: "res-test", name: "Pixel_Test", kind: "phone", host: "linux", serial: "ABC123", model: "Pixel 9" }] });
+    if (url.endsWith("/identity/verify")) return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial: "ABC123", model: "Pixel 9" } });
+    if (url.includes("/enrollments/outcome")) return json({ outcome: { state, error: { code: state === "failed" ? "device_unreachable" : "host_unavailable", message: "hub says so", retryable: state === "failed" } }, attempt: 1 });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  const button = (label: string) => page.root.findAllByType("button").find(b => b.children.includes(label))!;
+  await act(async () => button("Add device").props.onClick());
+  await act(async () => button("Verify for replay").props.onClick());
+  assert.match(addText(page), /Enrollment failed:  device_unreachable/);
+  assert.equal(button("Retry enrollment").props.disabled, false);
+  state = "unavailable";
+  await act(async () => button("Check outcome").props.onClick());
+  assert.match(addText(page), /Enrollment unavailable:  host_unavailable/);
+  assert.equal(button("Retry enrollment").props.disabled, true);
+  assert.doesNotMatch(addText(page), /Confirmed:/);
 });
