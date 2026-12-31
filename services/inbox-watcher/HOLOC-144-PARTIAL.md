@@ -240,3 +240,10 @@ bounds still apply and fail closed. Never reset the journal as a shortcut.
 
 Receipts go out one per worker job, and none while output lives on a lease, so a backlog
 cannot delay a renewal. A failed receipt ends the pass and goes last in the next one.
+Finishing a page does not fetch the next one: the next clip or app start does, so a
+backlog clears over a few clips.
+
+The server and app halves of this ship together. An app that reads V2 with the earlier
+journal cannot acknowledge clips it never saw, so 256 of them would fill its page for
+good, and it keeps a snapshot for every acknowledged withdrawal until its journal is
+full and denies everything. No release up to `auto-v0.2.23` reads V2.

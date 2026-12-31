@@ -166,4 +166,22 @@ class WithdrawalBoundsTest {
         repeat(2) { controller.maintain(); lane.run() }
         assertEquals(0, producer.unacknowledged())
     }
+
+    @Test fun playingClipsAloneClearABacklogPastARefusedReceipt() {
+        val lane = Lane()
+        val controller = AutoWithdrawalController(journal, "car", "device", lane, Fx.inline, { _, _ -> {} })
+        val missed = (0 until 600).map { producer.publish().also(producer::withdraw) }
+        producer.refused.add(missed.first().generationId)
+        controller.bootstrap(); lane.run()
+        assertEquals("the refused receipt ends the first pass", 600, producer.unacknowledged())
+        var clips = 0
+        while (producer.unacknowledged() > 1) {
+            assertTrue("the backlog shrinks with every clip", ++clips <= 4)
+            val clip = producer.publish(); var lease: AudioLease? = null
+            controller.reserve(clip, audio, "replies") { lease = it }; lane.run()
+            assertTrue(lease!!.handedOff()); assertTrue(lease!!.confirmReleased()); lane.run()
+        }
+        assertEquals("only the refused one is left", 1, producer.unacknowledged())
+        assertTrue(controller.outstandingTokens()!!.isEmpty())
+    }
 }
