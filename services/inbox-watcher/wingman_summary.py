@@ -42,13 +42,14 @@ class SummaryProducer:
         self.authority = coordinator.authority
         self.route = route
 
-    def prepare(self, capture, text, synthesis_text, raw, *, channel, key):
+    def prepare(self, capture, text, synthesis_text, raw, *, channel, key, attempt=None):
         if not isinstance(capture, SummaryCapture) or not isinstance(raw, bytes) or not raw:
             raise ValueError('trusted capture and audio bytes required')
         if not isinstance(text, str) or text != synthesis_text:
             raise ValueError('full synthesis text mismatch')
         return self.authority.summary_prepare(self.route, capture.scope, capture.revision, capture.binding(), text,
-                                              capture.deadline, channel, key, hashlib.sha256(raw).hexdigest(), len(raw))
+                                              capture.deadline, channel, key, hashlib.sha256(raw).hexdigest(), len(raw),
+                                              attempt=attempt)
 
     def publish(self, attempt, text, raw, *, channel, key):
         # Recheck the caller's full text and bytes against the durable capture before

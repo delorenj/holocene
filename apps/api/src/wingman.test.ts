@@ -416,8 +416,8 @@ test("a publication slower than the audio budget returns the text and is withdra
   await g.app.close();
 });
 
-test("a result that arrives after the budget, or a malformed grant, is cancelled by exact attempt", async () => {
-  for (const kind of ["late", "malformed"] as const) {
+test("a result that arrives after the budget, a malformed grant, or an unreadable answer is cancelled by exact attempt", async () => {
+  for (const kind of ["late", "malformed", "truncated"] as const) {
     let elapsed = 0;
     const { deps } = await fixture({ summaryTiming: { now: () => elapsed, audioMs: 30_000, responseMs: 85_000 } });
     deps.env.HOLOC_WATCHER_CAR_ROUTE = "car";
@@ -429,13 +429,15 @@ test("a result that arrives after the budget, or a malformed grant, is cancelled
       }
       const request = JSON.parse(opts!.input!); requests.push(request);
       if (request.op === "publish" && kind === "late") elapsed = 31_000;
-      return { code: 0, stderr: "", stdout: JSON.stringify(request.op === "publish" ? { ok: true, attempt: "a1", generation: { generation_id: "g" } } : { ok: true, context: {} }) };
+      const stdout = JSON.stringify(request.op === "publish" ? { ok: true, generation: { generation_id: "g" } } : { ok: true, context: {} });
+      return { code: 0, stderr: "", stdout: request.op === "publish" && kind === "truncated" ? stdout.slice(0, -3) : stdout };
     };
     const app = Fastify();
     registerWingmanRoutes(app, createWingman(deps), devices);
     const body = (await app.inject(SUMMARY)).json();
     assert.deepEqual([body.ok, body.generation, body.audio_status], [true, undefined, kind === "late" ? "audio_timeout" : "admission_publication"]);
-    assert.deepEqual(requests.at(-1), { op: "cancel", attempt: "a1" });
+    assert.match(requests[1].attempt, /^[0-9a-f]{32}$/u);
+    assert.deepEqual(requests.slice(2), [{ op: "cancel", attempt: requests[1].attempt }]);
     await app.close();
   }
 });

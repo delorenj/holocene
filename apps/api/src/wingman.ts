@@ -40,6 +40,8 @@ export type Pm = { pmId: string | null; pmName: string; color: string | null; av
 export type WingmanPane = {
   key: string; session: string; paneId: number; pid: number; sessionId: string | null; agent: string;
   tabName: string; status: string; busy: boolean; project: string | null;
+  /** Server-side only: read with the rest of this row, and removed from the page's tiles. */
+  processStart?: string;
   pmId: string | null; pmName: string; color: string | null; avatar: string | null;
 };
 export type Attempt = {
@@ -324,9 +326,6 @@ export function createWingman(deps: WingmanDeps) {
     return pm;
   }
 
-  /** Kept beside the tiles, not in them: the page has no use for a process identity. */
-  let processStarts = new Map<string, string>();
-
   async function listPanes(fresh = false): Promise<WingmanPane[]> {
     if (!fresh && listCache && deps.now() - listCache.at < LIST_CACHE_MS) return listCache.panes;
     const [panesOut, cranksOut] = await Promise.all([
@@ -343,10 +342,9 @@ export function createWingman(deps: WingmanDeps) {
       return {
         key: paneKey(row), session: row.session, paneId: row.paneId, pid: row.pid, sessionId: row.sessionId ?? null,
         agent: row.agent, tabName, status: row.status, busy: row.status === "busy", project: row.slug,
-        ...pm,
+        ...(typeof row.processStart === "string" && row.processStart ? { processStart: row.processStart } : {}), ...pm,
       } satisfies WingmanPane;
     }));
-    processStarts = new Map(joined.flatMap(row => typeof row.processStart === "string" && row.processStart ? [[paneKey(row), row.processStart] as const] : []));
     listCache = { at: deps.now(), panes };
     return panes;
   }
@@ -406,21 +404,21 @@ export function createWingman(deps: WingmanDeps) {
     return env.WINGMAN_SUMMARY_VOICE || profileVoice(await readText(path.join(deps.home, ".hermes/profiles", agent, "config.yaml")));
   }
 
-  /** One bridge call. The bearer, text and audio travel on stdin only; any unexpected answer is a refusal. */
+  /** One bridge call. The bearer, text and audio travel on stdin only. An unreadable answer is a refusal, marked
+   *  `unknown` because the operation may still have taken effect. */
   async function bridge(request: Record<string, unknown>, timeoutMs: number): Promise<Record<string, any>> {
     const out = await deps.run("/usr/bin/python3", ["-B", SUMMARY_BRIDGE], { input: JSON.stringify(request), timeoutMs: Math.max(1, Math.floor(timeoutMs)) });
     const answer = parseJson(out.stdout) as Record<string, any> | null | undefined;
-    if (!answer || typeof answer !== "object") return { ok: false, reason: "publication" };
-    return answer.ok === true ? answer : { ok: false, reason: SUMMARY_REFUSALS.has(answer.reason) ? answer.reason : "publication" };
+    if (answer && typeof answer === "object" && (answer.ok === true || (answer.ok === false && SUMMARY_REFUSALS.has(answer.reason)))) return answer;
+    return { ok: false, reason: "publication", unknown: true };
   }
 
   /** Read the owner-committed context BEFORE the transcript, so a later change refuses the publication. */
   async function admit(pane: WingmanPane, authorization: unknown): Promise<Admission | string> {
-    const processStart = processStarts.get(pane.key);
-    if (!processStart || !pane.sessionId) return "context";
+    if (!pane.processStart || !pane.sessionId) return "context";
     if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return "device";
     const identity: PaneIdentity = {
-      pane_session: pane.session, pane_id: String(pane.paneId), pid: String(pane.pid), process_start: processStart, agent_session: pane.sessionId,
+      pane_session: pane.session, pane_id: String(pane.paneId), pid: String(pane.pid), process_start: pane.processStart, agent_session: pane.sessionId,
     };
     const answer = await bridge({ op: "capture", pane: identity }, SUMMARY_CAPTURE_MS);
     return answer.ok ? { bearer: authorization.slice(7), pane: identity, context: answer.context } : answer.reason;
@@ -484,12 +482,13 @@ export function createWingman(deps: WingmanDeps) {
         const rendered = { audio_b64: bytes.toString("base64"), voice, engine: result.engine, voice_source: result.voice_source };
         // Vox's render is not registered with the withdrawal authority by itself. Never fabricate a grant.
         if (!admission) return { ...rendered, audio_status: "rendered_admission_unavailable" };
-        const answer = await bridge({ op: "publish", ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
+        const attempt = randomUUID().replaceAll("-", "");
+        const answer = await bridge({ op: "publish", attempt, ...admission, text, audio_b64: rendered.audio_b64 }, audioStarted + budgetMs - summaryClock());
         const late = controller.signal.aborted || summaryClock() >= audioStarted + budgetMs;
         if (answer.ok && !late && validGeneration(answer.generation, bytes))
           return { ...rendered, audio_status: "published", generation: answer.generation };
-        // Published, but this response will not carry it: withdraw that exact attempt.
-        if (answer.ok) await bridge({ op: "cancel", attempt: answer.attempt }, SUMMARY_CAPTURE_MS);
+        // Published, or possibly published, but this response will not carry it: withdraw that exact attempt.
+        if (answer.ok || answer.unknown) await bridge({ op: "cancel", attempt }, SUMMARY_CAPTURE_MS);
         return unavailable(late ? "audio_timeout" : `admission_${answer.ok ? "publication" : answer.reason}`);
       } catch { return unavailable(controller.signal.aborted ? "audio_timeout" : "synthesis_failed"); }
     };
@@ -616,7 +615,7 @@ export function registerWingmanRoutes(app: FastifyInstance, wingman = createWing
     }
   };
   app.get("/api/wingman/panes", { exposeHeadRoute: false }, async (_req, reply) =>
-    handle(reply, async () => ({ ok: true, panes: await wingman.listPanes() })));
+    handle(reply, async () => ({ ok: true, panes: (await wingman.listPanes()).map(({ processStart: _processStart, ...tile }) => tile) })));
   app.post<{ Body: { key?: unknown } }>("/api/wingman/summary", async (req, reply) =>
     handle(reply, () => wingman.summary(req.body?.key, req.headers.authorization), req.id));
   app.post<{ Body: { key?: unknown; audio_b64?: unknown } }>("/api/wingman/crank/transcribe", { bodyLimit: 2 * 1024 * 1024 }, async (req, reply) =>

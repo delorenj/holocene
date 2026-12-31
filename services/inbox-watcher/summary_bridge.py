@@ -11,6 +11,7 @@ import binascii
 import fcntl
 import json
 import os
+import re
 import signal
 import sys
 import uuid
@@ -23,6 +24,7 @@ from withdrawal_composition import composition
 
 MAX_REQUEST = 4 * 1024 * 1024
 LIFETIME = 'HOLOC_SUMMARY_LIFETIME_SECONDS'
+_ATTEMPT = re.compile(r'[0-9a-f]{32}\Z')
 _PANE = ('pane_session', 'pane_id', 'pid', 'process_start', 'agent_session')
 
 
@@ -82,6 +84,9 @@ def _credential(env, producer, bearer, reader):
 
 def _publish(request, env, producer, lifetime, reader, stopped, deliver):
     pane = _pane(request)
+    named = request.get('attempt')
+    if not isinstance(named, str) or not _ATTEMPT.fullmatch(named):
+        raise Refused('request')
     scope, context = _context(producer, pane)
     captured, text = request.get('context'), request.get('text')
     if captured != {'revision': context['revision'], 'source_revision': context['binding']['source_revision']}:
@@ -94,11 +99,11 @@ def _publish(request, env, producer, lifetime, reader, stopped, deliver):
     if stopped():
         raise Refused('timeout')
     key = 'summary/' + uuid.uuid4().hex + '.ogg'
-    attempt = None
+    attempt = None  # set only once this call owns the row, so a reused name cancels nothing
     try:
         capture = SummaryCapture(scope=scope, revision=context['revision'], **context['binding'],
                                  deadline=int(producer.authority.clock()) + lifetime)
-        attempt = producer.prepare(capture, text, text, raw, channel='summary', key=key)
+        attempt = producer.prepare(capture, text, text, raw, channel='summary', key=key, attempt=named)
         if stopped():
             raise Refused('timeout')
         producer.publish(attempt, text, raw, channel='summary', key=key)
@@ -106,7 +111,7 @@ def _publish(request, env, producer, lifetime, reader, stopped, deliver):
         if stopped():
             raise Refused('timeout')
         # Delivery is part of the transaction: an unread result is withdrawn.
-        deliver({'ok': True, 'attempt': attempt, 'generation': grant})
+        deliver({'ok': True, 'generation': grant})
     except BaseException as error:
         if attempt is not None:
             producer.cancel(attempt)
@@ -137,11 +142,7 @@ def handle(request, env, *, mc, bucket, deliver, reader=read_reference, stopped=
 
 
 def main(*, mc=None, bucket=None, reader=read_reference):
-    # The API's timeout sends SIGTERM. Dying mid-upload would leave bytes nobody can
-    # account for and fence the whole route, so finish the bounded transport, then
-    # withdraw the exact generation instead of returning it.
     expired = []
-    signal.signal(signal.SIGTERM, lambda *_: expired.append(True))
     if mc is None:
         import memo_common
         mc, bucket = memo_common.mc, memo_common.BUCKET
@@ -155,6 +156,12 @@ def main(*, mc=None, bucket=None, reader=read_reference):
         request = json.loads(raw) if len(raw) <= MAX_REQUEST else None
     except ValueError:
         request = None
+    if isinstance(request, dict) and request.get('op') == 'publish':
+        # The API's timeout sends SIGTERM. Dying mid-upload would leave bytes nobody can
+        # account for and fence the whole route, so finish the bounded transport, then
+        # withdraw the exact generation instead of returning it. Every other operation
+        # keeps the default: a blocked capture must die at once, or it holds the text.
+        signal.signal(signal.SIGTERM, lambda *_: expired.append(True))
     try:
         handle(request, os.environ, mc=mc, bucket=bucket, deliver=deliver, reader=reader,
                stopped=lambda: bool(expired))

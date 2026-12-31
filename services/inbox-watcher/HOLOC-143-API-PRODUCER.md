@@ -20,12 +20,14 @@ audio never enter argv, the environment, stderr or a log.
 3. `publish`: refuses if the owner advanced since step 1, resolves the device,
    prepares the attempt, uploads through `Coordinator.publish`, then reads the
    seven-field `generation` in one transaction (`Authority.summary_grant`).
-4. `cancel`: withdraws an exact attempt whose result came too late to return.
+4. `cancel`: withdraws the exact attempt when its result came too late, or could not
+   be read. The API names the attempt before `publish`, so it never depends on the answer.
 
 The bridge only reads a context. It never creates or advances one, and takes no
 route, enrollment, revision or lifetime from the caller.
 
-On the API's timeout the bridge gets SIGTERM. It finishes the bounded upload,
+On the API's timeout the bridge gets SIGTERM. `capture` and `cancel` stop at once;
+`publish` finishes the bounded upload,
 then withdraws, because dying mid-upload leaves bytes nobody can account for,
 which fences **every** clip on that route (`UnresolvedPublication`). SIGKILL, a
 service stop that also kills a running `mc`, or a failed upload still leaves that

@@ -17,6 +17,7 @@ from device_registry import revoke_device
 
 HERE = Path(__file__).resolve().parent
 OGG = b'OggS private fixture'
+NAME = 'a' * 32
 
 
 class BridgeTests(unittest.TestCase):
@@ -40,7 +41,7 @@ class BridgeTests(unittest.TestCase):
 
     def publish(self, context, **changes):
         return self.call('publish', **{**dict(pane=fx.PANE, context=context, bearer=fx.BEARER, text='All of it.',
-                                              audio_b64=base64.b64encode(OGG).decode()), **changes})
+                                              audio_b64=base64.b64encode(OGG).decode(), attempt=NAME), **changes})
 
     def ready(self):
         fx.owner(self.a, 1, 'source-1')
@@ -66,7 +67,7 @@ class BridgeTests(unittest.TestCase):
         self.assertLessEqual(generation['revision'], snap['revision'])
         self.assertLessEqual(active['expires_at'], time.time() + 120)
         self.assertEqual((self.root / 'bucket' / generation['key']).read_bytes(), OGG)
-        self.assertEqual(self.call('cancel', attempt=result['attempt']), {'ok': True, 'state': 'cancelled'})
+        self.assertEqual(self.call('cancel', attempt=NAME), {'ok': True, 'state': 'cancelled'})
         self.assertEqual(fx.snapshot(self.a)['active'], [])
 
     def test_without_an_owner_context_it_refuses_and_creates_nothing(self):
@@ -149,15 +150,39 @@ class BridgeTests(unittest.TestCase):
         def gone(result): raise BrokenPipeError()
         with self.assertRaises(BrokenPipeError):
             self.call('publish', deliver=gone, pane=fx.PANE, context=context, bearer=fx.BEARER, text='All of it.',
-                      audio_b64=base64.b64encode(OGG).decode())
+                      audio_b64=base64.b64encode(OGG).decode(), attempt=NAME)
         self.assertEqual(self.attempts(), ['cancelled'])
         self.assertEqual(fx.snapshot(self.a)['active'], [])
+
+    def test_a_reused_attempt_name_cannot_withdraw_the_original(self):
+        context = self.ready()
+        first = self.publish(context)
+        self.assertEqual(self.publish(context), {'ok': False, 'reason': 'publication'})
+        self.assertEqual([row['generation'] for row in fx.snapshot(self.a)['active']], [first['generation']['generation_id']])
+
+    def test_a_blocked_capture_dies_on_sigterm(self):
+        self.ready()
+        holder = sqlite3.connect(self.a.path, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('PRAGMA locking_mode=EXCLUSIVE'); holder.execute('BEGIN EXCLUSIVE')
+        child = subprocess.Popen([sys.executable, '-B', str(HERE / 'summary_bridge_fixture.py'), 'bridge', str(self.root)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child.stdin.write(json.dumps(dict(op='capture', pane=fx.PANE)).encode()); child.stdin.close(); child.stdin = None
+        with self.assertRaises(subprocess.TimeoutExpired):
+            child.wait(1.5)  # blocked on the journal
+        started = time.monotonic()
+        child.terminate()
+        self.assertEqual(child.communicate(timeout=20), (b'', b''))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(child.returncode, -signal.SIGTERM)
 
     def test_malformed_requests_refuse(self):
         context = self.ready()
         self.refused(self.publish(context, audio_b64='not base64!'), 'request')
         self.refused(self.publish(context, audio_b64=''), 'publication')
         self.refused(self.publish(context, text=None), 'publication')
+        for name in (None, 'short', 'A' * 32):
+            self.refused(self.publish(context, attempt=name), 'request')
         self.refused(self.call('other'), 'request')
         self.refused(self.call('cancel', attempt='0' * 32), 'publication')
 
@@ -165,7 +190,7 @@ class BridgeTests(unittest.TestCase):
         context = self.ready()
         (self.root / 'stall').write_text('1')
         request = json.dumps(dict(op='publish', pane=fx.PANE, context=context, bearer=fx.BEARER, text='Private words.',
-                                  audio_b64=base64.b64encode(OGG).decode())).encode()
+                                  attempt=NAME, audio_b64=base64.b64encode(OGG).decode())).encode()
         child = subprocess.Popen([sys.executable, '-B', str(HERE / 'summary_bridge_fixture.py'), 'bridge', str(self.root)],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         child.stdin.write(request); child.stdin.close(); child.stdin = None

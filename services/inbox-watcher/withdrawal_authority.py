@@ -237,7 +237,7 @@ class Authority:
                     self._summary_stop(c, attempt, 'stale')
             c.execute('COMMIT')
 
-    def summary_prepare(self, route, scope, revision, binding, text, deadline, channel, key, sha, size):
+    def summary_prepare(self, route, scope, revision, binding, text, deadline, channel, key, sha, size, *, attempt=None):
         _identity(route); _identity(scope); _object(channel, key)
         encoded = self._summary_binding(binding)
         if channel != 'summary':
@@ -246,7 +246,8 @@ class Authority:
                 or not isinstance(text, str) or not text.strip() or len(text.encode('utf8')) > 100000
                 or not isinstance(sha, str) or not _SHA.fullmatch(sha) or type(size) is not int or not 0 < size <= _MAX):
             raise ValueError('invalid summary capture')
-        attempt = uuid.uuid4().hex
+        # A caller that must be able to cancel an answer it never read names the attempt.
+        attempt = uuid.uuid4().hex if attempt is None else _identity(attempt)
         with self._connect() as c:
             self._summary_schema(c); c.execute('BEGIN IMMEDIATE')
             if deadline <= self.clock() or c.execute('SELECT revision,binding FROM summary_contexts WHERE route=? AND scope=?', (route, scope)).fetchone() != (revision, encoded):
