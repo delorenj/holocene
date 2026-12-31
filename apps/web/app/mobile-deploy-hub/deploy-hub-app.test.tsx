@@ -462,20 +462,21 @@ test("every surface of the mounted page shows each holder exactly as the hub gav
 const addText = (page: ReactTestRenderer) => { const walk = (n: ReactTestInstance | string): string => typeof n === "string" ? n : n.children.map(walk).join(" "); return walk(page.root.findByProps({ "aria-label": "Add device" })); };
 
 for (const type of ["phone", "tablet"] as const) test(`Add device ${type} is pending until the hub reply, then shows Registry readback and replay`, async (t) => {
-  const name = type === "phone" ? "Pixel_Test" : "Tablet_Test";
+  const name = type === "phone" ? "pixel-test" : "tablet-test";
   const model = type === "phone" ? "Pixel 9" : "Pixel Tablet";
   const serial = type === "phone" ? "ABC123" : "TAB456";
   const writes: Array<{ attempt: number; kind: string }> = [];
   let outcome: "pending" | "confirmed" = "pending";
   let already = false;
-  const resource = { id: "res-test", name, kind: type, host: "linux", serial, model };
+  const display = type === "phone" ? "Pixel Test bench" : "Tablet Test bench";
+  const resource = { id: "res-test", name, display_name: display, kind: type, host: "linux", serial, model };
   const { mount, requests } = rig(t, (url, init) => {
     if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [{ id: serial, serial, model, state: "device" }] } });
     if (url.endsWith("/enrollments") && init?.method === "POST") {
       writes.push(JSON.parse(String(init.body)));
       return json({ state: "pending", command_id: "one", receipt: { stream: "BLOODBANK_COMMANDS", seq: 1 } }, 202);
     }
-    if (url.endsWith("/enrollments")) return json({ resources: outcome === "confirmed" ? [resource] : [] });
+    if (url.endsWith("/enrollments")) return json({ name_rules: { pattern: "^[a-z0-9]+(-[a-z0-9]+)*$", max: 28, reserved: ["phone", "adb"] }, resources: outcome === "confirmed" ? [resource] : [] });
     if (url.includes("/enrollments/outcome")) return json({ outcome: writes.length ? { state: outcome, device_id: outcome === "confirmed" ? resource.id : undefined, already_enrolled: already } : null, attempt: writes.at(-1)?.attempt ?? 1 });
     if (url.endsWith("/identity/verify")) return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial, model } });
     return json(url.endsWith("/status") ? snapshot : poolAnswer);
@@ -485,7 +486,8 @@ for (const type of ["phone", "tablet"] as const) test(`Add device ${type} is pen
   await act(async () => button("Add device").props.onClick());
   assert.equal(writes.length, 0);
   await act(async () => button("Verify identity").props.onClick());
-  await act(async () => page.root.findByType("input").props.onChange({ target: { value: name } }));
+  await act(async () => page.root.findByProps({ "aria-label": "Registry name" }).props.onChange({ target: { value: name } }));
+  await act(async () => page.root.findByProps({ "aria-label": "Display name" }).props.onChange({ target: { value: display } }));
   await act(async () => page.root.findByType("select").props.onChange({ target: { value: type } }));
   await act(async () => button("Register").props.onClick());
   assert.deepEqual(writes.map(w => [w.kind, w.attempt]), [[type, 1]]);
@@ -493,7 +495,7 @@ for (const type of ["phone", "tablet"] as const) test(`Add device ${type} is pen
   assert.doesNotMatch(addText(page), /Confirmed: /);
   outcome = "confirmed";
   await act(async () => button("Check outcome").props.onClick());
-  assert.match(addText(page), new RegExp(`Confirmed:[ ]+${name}`));
+  assert.match(addText(page), new RegExp(`Confirmed:[ ]+${display}`));
   assert.match(addText(page), new RegExp(type));
   assert.match(addText(page), /Already enrolled:\s+false/);
   already = true;
@@ -502,7 +504,7 @@ for (const type of ["phone", "tablet"] as const) test(`Add device ${type} is pen
   assert.match(addText(page), /Already enrolled:\s+true/);
   await act(async () => button("Close Add device").props.onClick());
   await act(async () => button("Add device").props.onClick());
-  assert.match(addText(page), new RegExp(`${name}[ ]+—[ ]+${type}`));
+  assert.match(addText(page), new RegExp(`${display}.*${name}.*—[ ]+${type}`));
   assert.equal(writes.length, 2, "refresh and reopen only read");
   assert.ok(requests.some(url => url.includes("/enrollments/outcome")));
 });
@@ -540,7 +542,7 @@ test("Add device keeps failed and unavailable owner replies separate from pendin
   let state: "failed" | "unavailable" = "failed";
   const { mount } = rig(t, (url) => {
     if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [] } });
-    if (url.endsWith("/enrollments")) return json({ resources: [{ id: "res-test", name: "Pixel_Test", kind: "phone", host: "linux", serial: "ABC123", model: "Pixel 9" }] });
+    if (url.endsWith("/enrollments")) return json({ name_rules: { pattern: "^[a-z0-9]+(-[a-z0-9]+)*$", max: 28, reserved: ["phone", "adb"] }, resources: [{ id: "res-test", name: "pixel-test", display_name: "Pixel Test bench", kind: "phone", host: "linux", serial: "ABC123", model: "Pixel 9" }] });
     if (url.endsWith("/identity/verify")) return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial: "ABC123", model: "Pixel 9" } });
     if (url.includes("/enrollments/outcome")) return json({ outcome: { state, error: { code: state === "failed" ? "device_unreachable" : "host_unavailable", message: "hub says so", retryable: state === "failed" } }, attempt: 1 });
     return json(url.endsWith("/status") ? snapshot : poolAnswer);
@@ -556,4 +558,29 @@ test("Add device keeps failed and unavailable owner replies separate from pendin
   assert.match(addText(page), /Enrollment unavailable:  host_unavailable/);
   assert.equal(button("Retry enrollment").props.disabled, true);
   assert.doesNotMatch(addText(page), /Confirmed:/);
+});
+
+test("Add device validates Hub slug rules separately from the human display name", async (t) => {
+  const writes: string[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (url.endsWith("/identity/verify")) return json({ outcome: "verified", verified: true, checked_at: new Date().toISOString(), observed: { serial: "ABC123", model: "Pixel 9" } });
+    if (init?.method === "POST") { writes.push(url); return json({ state: "pending" }, 202); }
+    if (url.endsWith("/enrollments")) return json({ resources: [], name_rules: { pattern: "^[a-z0-9]+(-[a-z0-9]+)*$", max: 28, reserved: ["phone", "res-*", "emulator-<n>"] } });
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [{ id: "ABC123", serial: "ABC123", model: "Pixel 9", state: "device" }] } });
+    return json(url.endsWith("/status") ? snapshot : poolAnswer);
+  });
+  const page = await mount();
+  const button = (label: string) => page.root.findAllByType("button").find(b => b.children.includes(label))!;
+  await act(async () => button("Add device").props.onClick());
+  await act(async () => button("Verify identity").props.onClick());
+  await act(async () => page.root.findByProps({ "aria-label": "Display name" }).props.onChange({ target: { value: "Pixel_Test lab bench" } }));
+  for (const name of ["Pixel_Test", "a".repeat(29), "phone", "res-new", "emulator-7", "bad--slug"]) {
+    await act(async () => page.root.findByProps({ "aria-label": "Registry name" }).props.onChange({ target: { value: name } }));
+    assert.equal(button("Register").props.disabled, true, name);
+    assert.match(addText(page), /reserved names are unavailable/);
+  }
+  await act(async () => page.root.findByProps({ "aria-label": "Registry name" }).props.onChange({ target: { value: "pixel-test" } }));
+  assert.equal(button("Register").props.disabled, false);
+  assert.equal(page.root.findByProps({ "aria-label": "Display name" }).props.value, "Pixel_Test lab bench");
+  assert.equal(writes.length, 0);
 });
