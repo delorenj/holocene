@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
 
 /** Actual web controller and governed Summary owner over the real V2 producer and native audio path. */
 internal class WingmanSummaryContractTest : NativeFixture() {
-    private class Page(private val stopNative: (String, String) -> Unit = { _, _ -> }, completionMs: Int = 90000) : AutoCloseable {
+    private class Page(private val stopNative: (String, String) -> Unit = { _, _ -> }, completionMs: Int = 90000,
+                       arityDelta: Int = 0) : AutoCloseable {
         val arity: Int
         private val process: Process
         private val input: PrintWriter
@@ -28,7 +29,7 @@ internal class WingmanSummaryContractTest : NativeFixture() {
             assertEquals(List(2) { String::class.java }, bridge.declaredMethods.single { it.name == "cancelGovernedSummary" }.parameterTypes.toList())
             val driver = File("../../agent-pad/tests/wingman-summary-native-probe.mjs").canonicalFile
             require(driver.isFile)
-            process = ProcessBuilder("node", driver.path, arity.toString(), completionMs.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            process = ProcessBuilder("node", driver.path, arity.toString(), completionMs.toString(), (arity + arityDelta).toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start()
             input = PrintWriter(process.outputStream, true)
             output = process.inputStream.bufferedReader()
             receive("ready")
@@ -45,12 +46,16 @@ internal class WingmanSummaryContractTest : NativeFixture() {
                 if (value["kind"] == kind) return value
             }
         }
-        fun run(bytes: ByteArray, generation: AudioGeneration?, expectOffer: Boolean = generation != null): List<*>? {
+        fun run(bytes: ByteArray, generation: AudioGeneration?, expectOffer: Boolean = generation != null,
+                audioJson: String? = "\"${Base64.getEncoder().encodeToString(bytes)}\""): List<*>? {
             val from = seen.size
             val meta = generation?.let { ",\"generation\":${wire(it)}" } ?: ""
-            send("""{"kind":"run","key":"green-in-between","answer":{"status":200,"data":{"ok":true,"text":"The complete project summary.","audio_b64":"${Base64.getEncoder().encodeToString(bytes)}","ext":"ogg"$meta}}}""")
-            val call = if (expectOffer) receive("call")["args"] as List<*> else null
+            val audio = audioJson?.let { ",\"audio_b64\":$it" } ?: ""
+            send("""{"kind":"run","key":"green-in-between","answer":{"status":200,"data":{"ok":true,"text":"The complete project summary.","ext":"ogg"$audio$meta}}}""")
             receive("settled")
+            val calls = seen.drop(from).filter { it["kind"] == "call" }
+            assertEquals(if (expectOffer) 1 else 0, calls.size)
+            val call = calls.singleOrNull()?.get("args") as List<*>?
             if (call == null) assertFalse(seen.drop(from).any { it["kind"] == "call" })
             else { assertEquals(arity, call.size); assertEquals("test-page", call[4]); assertFalse(seen.drop(from).any { it["text"] == "Reading summary." }) }
             return call
@@ -121,6 +126,50 @@ internal class WingmanSummaryContractTest : NativeFixture() {
 
     @Test(timeout = 30000) fun renderWithoutPublicationNeverCallsNative() {
         Page().use { p -> assertNull(p.run("OggS".toByteArray(), null)); assertTrue(p.seen.any { it["text"].toString().contains("Audio admission is unavailable.") }) }
+    }
+    private fun assertTextOnly(p: Page) {
+        assertEquals(listOf("The complete project summary."), p.seen.filter { it["kind"] == "text" }.map { it["text"] })
+        assertFalse(p.seen.any { it["kind"] == "call" || it["kind"] == "local-tts" })
+        assertFalse(p.seen.any { it["text"] == "Reading summary." || it["text"] == "Summary read." })
+        assertEquals("", p.seen.last { it["kind"] == "busy" }["key"])
+    }
+    @Test(timeout = 30000) fun missingNullOrEmptyVoxAudioRetainsTextWithoutPlaybackOrLocalTts() {
+        val r = Rig(); val bytes = Fx.audio("summary"); val g = r.producer.publish("summary/test.ogg", bytes)
+        try {
+            for (audio in listOf(null, "null", "\"\"")) {
+                Page().use { p ->
+                    assertNull(p.run(bytes, g, expectOffer = false, audioJson = audio))
+                    assertTrue(p.seen.any { it["kind"] == "status" && it["text"].toString().contains("Vox audio is unavailable.") })
+                    for (phase in listOf("reserved", "started", "ended")) p.phase("unoffered", "late", phase)
+                    assertTextOnly(p)
+                }
+            }
+            r.settle(); assertTrue(r.events.isEmpty()); assertTrue(r.host.backend.clips.isEmpty())
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        } finally { r.host.shutdown() }
+    }
+    @Test(timeout = 30000) fun strictIncompatibleBridgeArityRetainsTextWithoutPlaybackOrLocalTts() {
+        val r = Rig(); val bytes = Fx.audio("summary"); val g = r.producer.publish("summary/test.ogg", bytes)
+        try {
+            // Derive incompatible signatures from the actual reflected native bridge, not a generic injected throw.
+            // This tests our strict JS/JVM harness, not Android WebView argument mismatch semantics.
+            for (delta in listOf(-1, 1)) {
+                Page(stopNative = { handle, page -> r.owner.cancel(page, handle) }, arityDelta = delta).use { p ->
+                    assertNull(p.run(bytes, g, expectOffer = false))
+                    val rejection = p.seen.single { it["kind"] == "arity-rejected" }
+                    assertEquals((p.arity + delta).toString(), rejection["expected"])
+                    assertEquals(p.arity.toString(), rejection["actual"])
+                    val args = rejection["args"] as List<*>
+                    assertEquals(p.arity, args.size); assertEquals(g, WithdrawalAdmission.metadata(args[3] as String))
+                    assertTrue(p.seen.any { it["kind"] == "status" && it["text"].toString().contains("Audio playback could not start.") })
+                    for (phase in listOf("reserved", "started", "ended")) p.phase(args[0] as String, "late", phase)
+                    assertEquals(listOf(listOf("late", "test-page")), p.seen.filter { it["kind"] == "stop" }.map { it["args"] })
+                    assertTextOnly(p)
+                }
+            }
+            r.settle(); assertTrue(r.events.isEmpty()); assertTrue(r.host.backend.clips.isEmpty())
+            assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+        } finally { r.host.shutdown() }
     }
     @Test(timeout = 30000) fun realSummaryPublicationAdmissionAndCompletion() {
         val r = Rig(); val bytes = Fx.audio("summary"); val g = r.producer.publish("summary/test.ogg", bytes)

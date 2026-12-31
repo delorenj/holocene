@@ -4,18 +4,29 @@ import { createInterface } from 'node:readline'
 import { WingmanSummary } from '../src/wingman-summary.ts'
 
 const emit = value => console.log(JSON.stringify(value))
+// A strict negative fixture, NOT Android WebView overload-dispatch emulation.
+// The default matches the JVM-reflected bridge; an override deliberately makes it incompatible.
+const reflectedArity = Number(process.argv[2])
+const expectedArity = Number(process.argv[4] ?? reflectedArity)
 let answer
 const host = {
   __hnDigestNonce: 'test-page',
+  SpeechSynthesisUtterance: class { constructor(text) { this.text = text } },
+  speechSynthesis: { speak: (...args) => emit({ kind: 'local-tts', api: 'speechSynthesis', args }), cancel() {} },
   HoloceneNative: {
     governedSummaryVersion() { return 1 },
     isDigestPageCurrent(nonce) { return nonce === host.__hnDigestNonce },
     offerGovernedSummary(...args) {
-      if (args.length !== Number(process.argv[2])) throw Error('Android bridge arity mismatch')
+      if (args.length !== expectedArity) {
+        emit({ kind: 'arity-rejected', expected: String(expectedArity), actual: String(args.length), args })
+        throw Error('strict fixture arity mismatch')
+      }
       emit({ kind: 'call', args })
     },
     cancelGovernedSummary(...args) { if (args.length !== 2) throw Error('Android cancel arity mismatch'); emit({ kind: 'stop', args }) },
     privateSpeechAdmission() {},
+    speakUi: (...args) => emit({ kind: 'local-tts', api: 'speakUi', args }),
+    speakPrivateUi: (...args) => emit({ kind: 'local-tts', api: 'speakPrivateUi', args }),
   },
 }
 const gate = { ready: true, allowed: true, transitions: [] }

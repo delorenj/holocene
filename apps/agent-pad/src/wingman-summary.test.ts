@@ -13,18 +13,69 @@ const answer = () => ({ status: 200, data: { ok: true, text: 'Summary text', aud
 function fixture(request = async () => answer(), timeouts = {}) {
   let gate = { ready: true, allowed: true, transitions: [] }
   let changed = () => {}
-  const calls: any[][] = [], cancels: any[][] = [], statuses: string[] = [], texts: string[] = []
+  const calls: any[][] = [], cancels: any[][] = [], statuses: string[] = [], texts: string[] = [], localTTS: any[][] = []
   const host: any = { __hnDigestNonce: 'page', HoloceneNative: {
     governedSummaryVersion: () => 1, isDigestPageCurrent: (p: string) => p === host.__hnDigestNonce,
     privateSpeechAdmission() {}, offerGovernedSummary(...args: any[]) { assert.equal(args.length, 5); calls.push(args) },
     cancelGovernedSummary(...args: any[]) { assert.equal(args.length, 2); cancels.push(args) },
+    speakUi(...args: any[]) { localTTS.push(args) }, speakPrivateUi(...args: any[]) { localTTS.push(args) },
   } }
+  host.SpeechSynthesisUtterance = class { text: string; constructor(text: string) { this.text = text } }
+  host.speechSynthesis = { speak: (...args: any[]) => localTTS.push(args), cancel() {} }
   const player = new WingmanSummary({ host, request, ...timeouts, text: (_, text) => texts.push(text), status: s => statuses.push(s), busy() {},
     observer: { admission: () => gate, subscribe: listener => { changed = listener; return () => { changed = () => {} } } } })
   player.open()
   const phase = (n: number, handle: string, phase: string) => host.__hnGovernedSummary?.(calls[n][0], handle, phase)
-  return { player, host, calls, cancels, statuses, texts, phase, hold: () => { gate = { ...gate, allowed: false }; changed() } }
+  return { player, host, calls, cancels, statuses, texts, localTTS, phase, hold: () => { gate = { ...gate, allowed: false }; changed() } }
 }
+for (const audio of [undefined, null, '']) {
+  test(`missing Vox audio (${String(audio)}) retains text without playback or local TTS`, async () => {
+    const a = answer()
+    if (audio === undefined) delete (a.data as any).audio_b64
+    else (a.data as any).audio_b64 = audio
+    const f = fixture(async () => a)
+    try {
+      await f.player.run('pane')
+      assert.deepEqual(f.texts, ['Summary text'])
+      assert.deepEqual(f.calls, [])
+      assert.match(f.statuses.at(-1)!, /Vox audio is unavailable/)
+      // Unsolicited asynchronous native phases cannot turn absent audio into success.
+      for (const phase of ['reserved', 'started', 'ended']) {
+        await new Promise(resolve => setImmediate(resolve))
+        f.host.__hnGovernedSummary?.('unoffered', 'h', phase)
+      }
+      assert.ok(!f.statuses.includes('Reading summary.'))
+      assert.ok(!f.statuses.includes('Summary read.'))
+      assert.deepEqual(f.localTTS, [])
+    } finally { f.player.close() }
+  })
+}
+test('strict incompatible bridge arities retain text and ignore late playback phases', async () => {
+  for (const expected of [arity('offerGovernedSummary') - 1, arity('offerGovernedSummary') + 1]) {
+    const f = fixture(), rejected: any[][] = []
+    f.host.HoloceneNative.offerGovernedSummary = (...args: any[]) => {
+      if (args.length !== expected) { rejected.push(args); throw Error('strict fixture arity mismatch') }
+      f.calls.push(args)
+    }
+    try {
+      await f.player.run('pane')
+      assert.equal(rejected.length, 1)
+      assert.equal(rejected[0].length, arity('offerGovernedSummary'))
+      assert.deepEqual(rejected[0].slice(1), ['T2dnUw==', 'ogg', JSON.stringify(generation), 'page'])
+      assert.deepEqual(f.calls, [])
+      assert.deepEqual(f.texts, ['Summary text'])
+      assert.match(f.statuses.at(-1)!, /Audio playback could not start/)
+      for (const phase of ['reserved', 'started', 'ended']) {
+        await new Promise(resolve => setImmediate(resolve))
+        f.host.__hnGovernedSummary?.(rejected[0][0], 'late', phase)
+      }
+      assert.deepEqual(f.cancels, [['late', 'page']])
+      assert.ok(!f.statuses.includes('Reading summary.'))
+      assert.ok(!f.statuses.includes('Summary read.'))
+      assert.deepEqual(f.localTTS, [])
+    } finally { f.player.close() }
+  }
+})
 test('strict native v1 identity, reservation is not success and same-key retry ignores stale callbacks', async () => {
   const f = fixture(); await f.player.run('pane')
   assert.deepEqual(f.calls[0].slice(1), ['T2dnUw==', 'ogg', JSON.stringify(generation), 'page'])
