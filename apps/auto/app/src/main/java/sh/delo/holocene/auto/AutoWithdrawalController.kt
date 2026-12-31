@@ -128,6 +128,7 @@ internal class AutoWithdrawalController(
     private val unflushed = ConcurrentHashMap.newKeySet<AudioLease>()
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val maintenance = AtomicBoolean(false)
+    private val acknowledging = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     @Volatile private var trusted: String? = null
     @Volatile private var timed: TimedWithdrawalSnapshot? = null
@@ -207,7 +208,20 @@ internal class AutoWithdrawalController(
             if (leases[lease.token] !== lease) { unflushed.remove(lease); continue }
             if (journal.released(lease.token, lease.generationId)) { unflushed.remove(lease); leases.remove(lease.token, lease) }
         }
-        journal.retryReceipts()
+        acknowledge()
+    }
+
+    /**
+     * One receipt per io job, so a backlog never holds up a reservation by more than one request. None while output
+     * lives on a lease: a slow receipt could delay its renewal and cut the clip. Closing that output flushes again.
+     */
+    private fun acknowledge() {
+        if (deadlineGate.leaseMillis() != null && outputNeedsTrust()) return
+        if (journal.retryReceipts(limit = 1) == 0) return
+        if (!acknowledging.compareAndSet(false, true)) return
+        try {
+            io.execute { acknowledging.set(false); try { acknowledge() } catch (_: Throwable) { } }
+        } catch (_: RejectedExecutionException) { acknowledging.set(false) }
     }
 
     private fun retryHandles() {

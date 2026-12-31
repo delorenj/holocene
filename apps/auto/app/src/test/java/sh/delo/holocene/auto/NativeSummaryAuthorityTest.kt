@@ -152,6 +152,23 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         assertTrue(phases.none { it.contains("synthetic audio") || it.contains(first.key) })
     }
 
+    @Test fun realProducerForgetsAcknowledgedWithdrawalsIncludingOnesNeverSeen() {
+        val r = Rig(); val missed = r.publish(200)
+        r.producer.withdraw(missed.key, missed.generationId) // the phone was offline for the whole life of this clip
+        r.controller.maintain(); r.main.pump()
+        assertEquals(listOf("receipt"), r.producer.events.toList())
+        val g = r.publish(200, "summary/b.ogg"); r.play(g)
+        assertEquals(1, r.backend.clips.single().started.get())
+        fun listed() = (StrictJson.parse(r.bridge.latest) as Map<*, *>)["withdrawals"] as List<*>
+        assertTrue("acknowledged: gone from this install's list", listed().isEmpty())
+        r.producer.withdraw(g.key, g.generationId); r.controller.maintain(); r.main.pump()
+        assertEquals(1, listed().size); assertFalse(r.host.player.playing)
+        assertEquals(listOf("receipt", "receipt"), r.producer.events.toList())
+        r.controller.maintain(); r.main.pump(); assertTrue(listed().isEmpty())
+        r.play(missed); r.play(g)
+        assertEquals("neither withdrawn clip plays again", 1, r.backend.clips.size)
+    }
+
     @Test fun realProducerFreshSuccessExactAndLateDeadlineAndV1Deny() {
         val r = Rig(); val g = r.publish()
         r.play(g)

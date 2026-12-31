@@ -89,6 +89,10 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
     private var clockFailed = false
     private var leaseStamp: Pair<Long, Long>? = null
     private var leaseTiming: WithdrawalTiming? = null
+    private val v2 = source.wireVersion == "earshot-withdrawal.v2"
+    /** Receipts that failed in this process, by the order they failed in: they go behind every other one. */
+    private val postponed = mutableMapOf<String, Long>()
+    private var failures = 0L
 
     fun timedCurrent(): TimedWithdrawalSnapshot? = live
     private class Reader(override val routeId: String, override val enrollmentId: String,
@@ -181,6 +185,14 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
             } catch (_: Exception) { live = null; null }
         }
     }
+
+    /**
+     * Drops what no later decision needs. The newest snapshot always stays, so every older one keeps being refused.
+     *
+     * V1 lists every withdrawal forever, and a clip's facts go once its withdrawal is echoed. V2 lists only what this
+     * install has not acknowledged, and the producer never activates a generation twice, so a clip missing from the
+     * newest `active` cannot play again: of the older snapshots only those proving an outstanding token stay.
+     */
     private fun prune(ledger: AutoLedger): AutoLedger {
         if (ledger.history.size < 2) return ledger
         fun entries(raw: String, key: String): List<Map<*, *>> =
@@ -196,11 +208,11 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
             val olderWithdrawals = entries(raw, "withdrawals")
             olderActive.any { entry ->
                 val generation = entry["generation"] as String
-                (generation in outstanding && active[generation] != entry) ||
-                    (active[generation] != entry && generation !in echoedGenerations)
-            } || olderWithdrawals.any { withdrawals[it["request_id"] as String] != it }
+                active[generation] != entry && (generation in outstanding || (!v2 && generation !in echoedGenerations))
+            } || (!v2 && olderWithdrawals.any { withdrawals[it["request_id"] as String] != it })
         } + newest
-        return ledger.copy(history = retained)
+        val listed = retained.flatMap { raw -> entries(raw, "withdrawals").map { it["request_id"] as String } }.toSet()
+        return ledger.copy(history = retained, echoed = ledger.echoed.filter { it in listed }.toSet())
     }
 
     fun refresh(): Boolean = refreshed() != null
@@ -232,34 +244,49 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
     }
 
     /**
-     * Retry only recorded, observed-active and now withdrawn identities without an outstanding token. Eligibility
-     * is decided and the echo is recorded under the monitor; the receipt POST itself runs outside it. A token can
-     * never appear for an already withdrawn generation ([reserve] replays the same history and refuses it), so the
-     * eligibility read cannot be invalidated while the request is in flight.
+     * Send up to [limit] receipts for recorded withdrawals without an outstanding token. Eligibility is decided and
+     * the echo is recorded under the monitor; the receipt POST itself runs outside it. A token can never appear for
+     * an already withdrawn generation ([reserve] replays the same history and refuses it), so the eligibility read
+     * cannot be invalidated while the request is in flight.
+     *
+     * The first failure ends the pass and that receipt goes last from then on, so an unreachable producer costs one
+     * request and one refused receipt cannot hold up the others.
      */
-    fun retryReceipts(): Int {
-        val eligible = eligibleReceipts()
+    fun retryReceipts(limit: Int = Int.MAX_VALUE): Int {
         var count = 0
-        for (request in eligible) {
+        for (request in eligibleReceipts()) {
+            if (count == limit) break
             val echoed = try { source.receipt(request) } catch (_: Exception) { false }
-            if (echoed && recordReceipt(request)) count++
+            if (!echoed || !recordReceipt(request)) {
+                synchronized(mutex) { postponed[request.requestId] = ++failures }
+                break
+            }
+            count++
         }
         return count
     }
 
     private fun eligibleReceipts(): List<NativeWithdrawalReceipt> = synchronized(mutex) {
-            try {
-                val old = decode(store.load()); val state = replay(old)
-                state.requests.values.filter { it.requestId !in old.echoed && it.generation in state.observed &&
-                    it.generation !in old.outputs.values }
-            } catch (_: Exception) { emptyList() }
-        }
+        try {
+            val old = decode(store.load()); val state = replay(old)
+            val eligible = state.requests.values.filter { it.requestId !in old.echoed && acknowledgeable(it, old, state) }
+            postponed.keys.retainAll(eligible.map { it.requestId }.toSet())
+            eligible.sortedBy { postponed[it.requestId] ?: 0L }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /**
+     * No output holds the clip. V2 also acknowledges a clip this install never saw (it was offline): the withdrawal is
+     * durably recorded here, and without a receipt it would stay in the install's list forever.
+     */
+    private fun acknowledgeable(request: NativeWithdrawalReceipt, ledger: AutoLedger, state: Replayed) =
+        request.generation !in ledger.outputs.values && (v2 || request.generation in state.observed)
 
     private fun recordReceipt(request: NativeWithdrawalReceipt): Boolean = synchronized(mutex) {
         try {
             val old = decode(store.load()); val state = replay(old)
             if (state.requests[request.requestId] != request || request.requestId in old.echoed ||
-                request.generation !in state.observed || request.generation in old.outputs.values) return@synchronized false
+                !acknowledgeable(request, old, state)) return@synchronized false
             store.save(encode(old.copy(echoed = old.echoed + request.requestId)))
             true
         } catch (_: Exception) { false }

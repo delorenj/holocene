@@ -66,6 +66,16 @@ and web typechecks.
   later revisions. Durable replay enforces these facts across process restarts.
   V1 history is not silently reinterpreted as V2; changing a nonempty journal's
   protocol/scope needs a separately authorized migration, not a reset here.
+- V2 `withdrawals` is an acknowledgement queue, not a history: the withdrawals this
+  enrollment has not acknowledged, oldest first, at most 256 per reply. An entry leaves
+  only through this enrollment's own receipt, so an install that was offline learns of
+  every one, a page per refresh. A committed receipt raises the route revision, because
+  the list may only change with it. V1 still lists every withdrawal and is unbounded.
+- `active` alone permits playback. The producer never activates a generation twice, so a
+  generation that is in neither list is retired. This relies on never restoring the
+  producer's journal to an older copy.
+- A V2 install also acknowledges a withdrawal of a clip it never saw, once no output
+  token holds that generation. V1 acknowledges only clips it observed as active.
 - Receipts deliberately remain the existing V1 POST `/v1/withdrawal` contract,
   including route/enrollment/request/channel/key/generation/result and exact
   durable echo. There is no new command producer, event feed or receipt type.
@@ -221,7 +231,12 @@ and installs a V2 controller. `SpeechHost` uses the governed Summary path. Live
 outputs schedule renewal before lease expiry. These are source changes, not proof
 of a mobile release or device playback.
 
-The journal prunes redundant history after validation while retaining facts needed
-for outstanding output tokens and unechoed withdrawals. Its 10,000-entry and 32 MiB
-bounds still apply. State that cannot be compacted within those limits fails closed;
-pruning is not an unlimited-storage guarantee. Never reset the journal as a shortcut.
+The V2 journal keeps its newest snapshot, plus older snapshots only where they prove an
+outstanding output token. The newest one keeps every older snapshot refused; dropped
+clips cannot play because they are not in `active`. A token whose process died never
+clears by itself, so its withdrawal keeps one place in the 256-entry page and its
+snapshot stays (HOLOC-156). V1 pruning is unchanged. The 10,000-entry and 32 MiB
+bounds still apply and fail closed. Never reset the journal as a shortcut.
+
+Receipts go out one per worker job, and none while output lives on a lease, so a backlog
+cannot delay a renewal. A failed receipt ends the pass and goes last in the next one.

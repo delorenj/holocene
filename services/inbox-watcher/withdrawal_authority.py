@@ -24,6 +24,9 @@ _MAX = 50 * 1024 * 1024
 # JSON revisions must be exactly representable by every v1 consumer. Keep the
 # ledger's wider counter so withdrawal can still commit at the wire boundary.
 _MAX_WIRE_REVISION = 9007199254740991
+# One V2 page of withdrawals the install has not acknowledged yet. 256 entries of the largest
+# legal size are about 220 KB, so the reply stays bounded however many clips came before.
+_UNACKNOWLEDGED_PAGE = 256
 
 
 def _identity(value):
@@ -919,8 +922,16 @@ class Authority:
                     if len(matches) != 1 or type(matches[0][0]) is not int or not 0 < matches[0][0] <= _MAX_WIRE_REVISION:
                         raise ValueError('summary deadline binding unavailable')
                     row['expires_at'] = matches[0][0]
-            withdrawals = [dict(zip(("request_id", "channel", "key", "generation"), r)) for r in
-                           c.execute("SELECT w.request,g.channel,g.key,g.generation FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? ORDER BY w.request", (route,))]
+            if version == 'earshot-withdrawal.v2':
+                # Only `active` permits playback, so this list is an acknowledgement queue: oldest first,
+                # one page, and an entry leaves it only through this enrollment's own receipt.
+                rows = c.execute("""SELECT w.request,g.channel,g.key,g.generation FROM withdrawals w
+                    JOIN generations g ON g.generation=w.generation WHERE g.route=? AND NOT EXISTS (
+                        SELECT 1 FROM receipts r WHERE r.route=g.route AND r.enrollment=? AND r.request=w.request)
+                    ORDER BY w.rowid LIMIT ?""", (route, enrollment, _UNACKNOWLEDGED_PAGE))
+            else:
+                rows = c.execute("SELECT w.request,g.channel,g.key,g.generation FROM withdrawals w JOIN generations g ON g.generation=w.generation WHERE g.route=? ORDER BY w.request", (route,))
+            withdrawals = [dict(zip(("request_id", "channel", "key", "generation"), r)) for r in rows]
             c.execute("COMMIT")
         payload = dict(version=version, route_id=route, enrollment_id=enrollment, revision=revision,
                        active=active, withdrawals=withdrawals)
@@ -952,6 +963,8 @@ class Authority:
                     'SELECT 1 FROM enrollments WHERE route=? AND enrollment=? AND device=?',
                     (receipt['route_id'], receipt['enrollment_id'], installation)).fetchone():
                 raise ValueError('installation binding conflict')
-            c.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", (receipt["route_id"], receipt["enrollment_id"], receipt["request_id"]))
+            if c.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", (receipt["route_id"], receipt["enrollment_id"], receipt["request_id"])).rowcount:
+                # The receipt changes this install's V2 list, and content may only change with the revision.
+                self._bump(c, receipt["route_id"])
             c.execute("COMMIT")
         return dict(receipt)
