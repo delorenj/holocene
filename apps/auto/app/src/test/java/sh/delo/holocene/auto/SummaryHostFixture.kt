@@ -33,7 +33,7 @@ internal class SummaryHostFixture(context: Context) {
     val player = ReplyPlayer(backend, { 0L }, Executor { it.run() }, main.post)
     val host = SpeechHost(context, controller)
     val arbiter = host.arbiter
-    val path = NativeAudioPath(arbiter, controller, player, main.post)
+    val path = NativeAudioPath(arbiter, controller, player, main.post, RetiredControllers())
     val phases = mutableListOf<String>()
     init {
         set("player", player); set("audio", path)

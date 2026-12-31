@@ -118,6 +118,70 @@ internal class NativeWithdrawalCompositionTest : NativeFixture() {
         host.shutdown()
     }
 
+    @Test fun aReplacedScopesUnreleasedHandleIsRetriedAndFencesEveryNewHost() {
+        val producer = producer(); val bridge = bridge(producer)
+        val bytes = Fx.audio("overlap"); val key = "replies/overlap.ogg"
+        val generation = Fx.generation(producer.publish("replies", key, bytes), key, bytes)
+        val file = journalFile(); val retired = RetiredControllers()
+        val old = Fx.controller(bridge.source(), AutoWithdrawalFileStore(file))
+        old.bootstrap()
+        val first = Host(old, FakeBackend(), Main(), retired = retired)
+        first.reply(key, bytes, generation)
+        assertEquals(1, first.backend.clips.single().started.get())
+        // The old activity goes away while its player refuses to let go.
+        first.backend.releaseAllowed = false
+        retired.retire(old); first.main.pump(); first.shutdown()
+        assertTrue(retired.sounding())
+        assertNull("a replaced controller grants nothing", old.readSnapshot())
+
+        val next = Fx.controller(bridge.source(), AutoWithdrawalFileStore(file)); next.bootstrap()
+        val second = Host(next, FakeBackend(), Main(), retired = retired)
+        second.reply(key, bytes, generation)
+        assertTrue("nothing starts over a handle that may still sound", second.backend.clips.isEmpty())
+        assertTrue(second.phases.any { it.endsWith("player_release_unconfirmed") })
+
+        first.backend.releaseAllowed = true
+        second.path.maintain(); second.main.pump()
+        assertFalse("the replaced controller's handle was retried to a confirmed release", retired.sounding())
+        assertTrue("its durable token is released too", old.outstandingTokens()!!.isEmpty())
+        second.advance(SpeechArbiter.HALT_DRAIN_MS + 1)
+        second.reply(key, bytes, generation)
+        assertEquals(1, second.backend.clips.single().started.get())
+    }
+
+    @Test fun aScopeReplacedWithNothingStillRetriesItsHandle() {
+        val producer = producer(); val bridge = bridge(producer)
+        val bytes = Fx.audio("gone"); val key = "replies/gone.ogg"
+        val generation = Fx.generation(producer.publish("replies", key, bytes), key, bytes)
+        val retired = RetiredControllers()
+        val old = Fx.controller(bridge.source(), AutoWithdrawalFileStore(journalFile())); old.bootstrap()
+        val host = Host(old, FakeBackend(), Main(), retired = retired)
+        host.reply(key, bytes, generation)
+        host.backend.releaseAllowed = false
+        retired.retire(old); host.updateWithdrawal(null)
+        assertTrue(retired.sounding())
+        host.backend.releaseAllowed = true
+        host.path.maintain()
+        assertFalse(retired.sounding())
+    }
+
+    @Test fun aScopeReplacedDuringAReservationNeverGrantsIt() {
+        val producer = producer(); val bridge = bridge(producer)
+        val bytes = Fx.audio("race"); val key = "replies/race.ogg"
+        val generation = Fx.generation(producer.publish("replies", key, bytes), key, bytes)
+        val source = GatedSource(bridge.source()); val lane = pool("replaced-reservation")
+        val controller = Fx.controller(source, AutoWithdrawalFileStore(journalFile()), lane)
+        controller.bootstrap(); drain(lane)
+        val gate = java.util.concurrent.CountDownLatch(1); source.snapshotGate = gate
+        val before = source.snapshotsEntered.get()
+        val granted = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        controller.reserve(generation, bytes, "replies") { granted.add(it != null) }
+        awaitTrue("the reservation reached the network") { source.snapshotsEntered.get() > before }
+        controller.close(); gate.countDown(); drain(lane); drain(lane)
+        assertEquals(listOf(false), granted.toList())
+        assertTrue("no durable token is left behind", controller.outstandingTokens()!!.isEmpty())
+    }
+
     @Test fun corruptionAfterBootstrapDeniesAtOnceAndIsNeverRepaired() {
         val producer = producer(); val bridge = bridge(producer)
         val file = journalFile(); val a = Fx.audio("a")

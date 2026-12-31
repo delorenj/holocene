@@ -66,7 +66,13 @@ Every one keeps the text. A context refusal skips synthesis, so text returns soo
 
 These steps change credentials, permissions or live state and need operator authorization.
 Review privacy, retention, access and disk growth first: the journal stores full Summary
-text and source identifiers.
+text and source identifiers, and nothing trims it.
+
+**Clip files outlive the clip.** Ending a Summary stops playback; it does not delete
+`summary/<random>.ogg` from the bucket. Only the inbox watcher runs the removal worker, and
+only when it is configured with this journal, which step 4 rules out. The bucket serves
+objects without sign-in to anyone who has the exact random name, as it does for replies.
+Set a bucket expiry for `summary/`, or accept that these files stay.
 
 1. Enroll the native install in the device registry through the existing enrollment flow.
    The enrollment ID, installation ID and registry device ID are the same value.
@@ -75,8 +81,11 @@ text and source identifiers.
    enrolled install. It creates a missing schema 4 journal, route and enrollment. It refuses
    incompatible existing state; it does not migrate schema 3. Use `status` with the same
    global arguments to inspect the route.
-3. Configure and link `deploy/systemd/holocene-withdrawal.service`. Put HTTPS routing in
-   front of the service. Link `deploy/systemd/holocene-api.service.d/70-summary-audio.conf`
+3. Configure and link `deploy/systemd/holocene-withdrawal.service`. Route HTTPS to it at the
+   one address the app has built in: host `agent-pad.delo.sh`, exact paths `/v1/withdrawal`
+   (GET and POST; receipts) and `/v2/withdrawal` (GET; the playback check). Both are needed.
+   In the homelab that is a Traefik router beside `agent-pad-digest.yml`, with
+   `http://host.docker.internal:8771` as the service. Link `deploy/systemd/holocene-api.service.d/70-summary-audio.conf`
    to the API and configure its journal, route, bucket and registry for the same scope.
    The API's `HOLOC_SUMMARY_LIFETIME_SECONDS` has no default; use 600 unless the operator
    chooses otherwise. Values below 300 are refused.

@@ -79,13 +79,17 @@ def server(adapter, host='127.0.0.1', port=0):
                 code, result = adapter.handle(method, self.headers['Authorization'], body)
             self._reply(code, result)
 
+        def end_headers(self):
+            # BaseHTTPRequestHandler also generates errors, bypassing _reply.
+            self.close_connection = True
+            self.send_header('Connection', 'close')
+            super().end_headers()
+
         def _reply(self, code, body):
             self.send_response(code)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
-            # The deadline above covers the connection, so a reused one could be cut in the middle of a later request.
-            self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(body)
 

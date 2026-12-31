@@ -7,10 +7,25 @@ import fcntl
 import json
 from dataclasses import dataclass
 from pathlib import Path
+import time
 import uuid
 from device_registry import authorize, read_reference, read_registry, REF
 
 MAX_BODY = 16384
+# Shorter than the client's 5 s call and the server's 4 s connection, so a stalled registry
+# mutation costs a refused request, never a thread that outlives its socket.
+LOCK_WAIT_SECONDS = 1.5
+
+
+def _lock_shared(lock):
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
 
 
 def credential_identity(reference):
@@ -68,7 +83,7 @@ class Adapter:
             # through the durable receipt commit (not across socket I/O).
             path = Path(self.registry_path)
             with open(path.with_name(path.name + '.lock'), 'a+b') as lock:
-                fcntl.flock(lock, fcntl.LOCK_SH)
+                _lock_shared(lock)
                 return self._handle(method, header, body, version=version)
         except Exception:
             return 503, b''

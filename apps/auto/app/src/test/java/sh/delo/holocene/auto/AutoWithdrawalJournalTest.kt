@@ -42,6 +42,30 @@ class AutoWithdrawalJournalTest {
         source.raw = withdrawn(301, "g1"); assertFalse(journal.refresh())
     }
 
+    @Test fun pruningKeepsUnacknowledgedReceiptAcrossRestart() {
+        val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(1, "g1"); assertTrue(journal.refresh())
+        source.echo = false
+        repeat(100) { n -> source.raw = withdrawn(n + 2, "g1"); assertTrue(journal.refresh()) }
+        assertEquals(0, journal.retryReceipts())
+        journal = AutoWithdrawalJournal(source, store); source.echo = true
+        assertEquals(1, journal.retryReceipts())
+        assertEquals("g1", source.receipts.last().generation)
+        assertEquals(0, journal.retryReceipts())
+    }
+
+    @Test fun pruningKeepsOutstandingTokenAcrossRestart() {
+        val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
+        source.raw = active(1, "g1"); assertTrue(journal.refresh())
+        assertTrue(journal.reserve("killed-process", generation("g1"), audio, "replies"))
+        repeat(100) { n -> source.raw = withdrawn(n + 2, "g1"); assertTrue(journal.refresh()) }
+        journal = AutoWithdrawalJournal(source, store)
+        assertEquals(mapOf("killed-process" to "g1"), journal.outstanding())
+        assertEquals(0, journal.retryReceipts())
+        assertTrue(journal.released("killed-process", "g1"))
+        assertEquals(1, journal.retryReceipts())
+    }
+
     @Test fun restartOutstandingOutputAndRetryAfterEchoFailure() {
         val store = Store(); val source = Source(); var journal = AutoWithdrawalJournal(source, store)
         source.raw = active(1, "g1"); assertTrue(journal.refresh())

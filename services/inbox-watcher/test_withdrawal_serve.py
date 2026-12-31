@@ -1,5 +1,13 @@
 """Loopback tests for the per-installation withdrawal service."""
 import base64
+import contextlib
+import fcntl
+import io
+import os
+import shlex
+import signal
+import subprocess
+import sys
 import http.client
 import json
 import socket
@@ -112,7 +120,11 @@ class ServeTests(unittest.TestCase):
     def test_setup_dry_apply_repeat_and_refusals(self):
         db = self.root / 'state' / 'authority.db'
         base = ['--db', str(db), '--route', 'car', '--registry', str(self.registry)]
-        self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0']), 0)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0']), 0)
+        self.assertNotIn('phone-0', output.getvalue())
+        self.assertNotIn(self.refs[0], output.getvalue())
         self.assertFalse(db.exists())
         self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0', '--apply']), 0)
         before = db.read_bytes()
@@ -137,6 +149,166 @@ class ServeTests(unittest.TestCase):
         a.add_enrollment('car', 'different', 'phone-0', credential=credential_identity(self.refs[0]))
         bad = ['--db', str(conflict), '--route', 'car', '--registry', str(self.registry)]
         self.assertEqual(withdrawal_setup.main(bad + ['enroll', 'phone-0', '--apply']), 1)
+
+        def refused_unchanged(path):
+            before = path.read_bytes()
+            output, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                result = withdrawal_setup.main(['--db', str(path), '--route', 'car', '--registry', str(self.registry),
+                                                'enroll', 'phone-0', '--apply'])
+            self.assertEqual(result, 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertNotIn('phone-0', output.getvalue() + errors.getvalue())
+            self.assertNotIn(self.refs[0], output.getvalue() + errors.getvalue())
+        for path in (corrupt, other, conflict):
+            with self.subTest(path=path.name):
+                refused_unchanged(path)
+
+    def test_incomplete_journal_is_refused_unchanged(self):
+        for name, damage in {'removals': 'DROP TABLE removal_obligations', 'cancellations': 'DROP TABLE owner_cancellations',
+                             'index': 'DROP INDEX active_key', 'column': 'ALTER TABLE removal_obligations DROP COLUMN error'}.items():
+            with self.subTest(name=name):
+                path = self.root / (name + '.db')
+                Authority.initialize(path).add_route('car', kind='car')
+                with contextlib.closing(sqlite3.connect(path)) as db:
+                    db.execute(damage); db.commit()
+                before = path.read_bytes()
+                base = ['--db', str(path), '--route', 'car', '--registry', str(self.registry)]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(withdrawal_setup.main(base + ['enroll', 'phone-0', '--apply']), 1)
+                    self.assertEqual(withdrawal_setup.main(base + ['status']), 1)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_held_registry_lock_refuses_and_frees_every_handler(self):
+        with open(self.registry.with_name(self.registry.name + '.lock'), 'a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            before, start = threading.active_count(), time.monotonic()
+            answers = []
+            def ask():
+                conn = http.client.HTTPConnection('127.0.0.1', self.http.server_port, timeout=6)
+                conn.request('GET', '/v2/withdrawal', headers={'Authorization': 'Bearer ' + self.secrets[0]})
+                answers.append(conn.getresponse().status)
+                conn.close()
+            clients = [threading.Thread(target=ask) for _ in range(4)]
+            for client in clients: client.start()
+            for client in clients: client.join(6)
+            self.assertEqual(answers, [503] * 4)
+            self.assertLess(time.monotonic() - start, 3.5)
+            while threading.active_count() > before and time.monotonic() - start < 5:
+                time.sleep(0.05)
+            self.assertLessEqual(threading.active_count(), before)
+        self.assertEqual(self.request()[0], 200)
+
+    def test_connection_close_all_replies_and_keepalive_client(self):
+        conn = http.client.HTTPConnection('127.0.0.1', self.http.server_port, timeout=6)
+        for index in range(2):
+            conn.request('GET', '/v2/withdrawal', headers={'Authorization': 'Bearer ' + self.secrets[0], 'Connection': 'keep-alive'})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader('Connection'), 'close')
+            response.read()
+            self.assertTrue(response.isclosed())
+            if not index:
+                time.sleep(3)
+        conn.close()
+        for request in (b'GET /v2/withdrawal HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ' + self.secrets[0].encode() + b'\r\nConnection: keep-alive\r\n\r\n',
+                        b'GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n',
+                        b'PUT / HTTP/1.1\r\nHost: localhost\r\n\r\n',
+                        b'GET / HTTP/1.1\r\nBad Header\r\n\r\n'):
+            with self.subTest(request=request), socket.create_connection(('127.0.0.1', self.http.server_port), timeout=6) as sock:
+                sock.sendall(request)
+                response = b''
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    response += chunk
+                self.assertIn(b'Connection: close\r\n', response)
+                expected = rb'HTTP/1\.[01] 200' if b'Authorization:' in request else rb'HTTP/1\.[01] [45]'
+                self.assertRegex(response.split(b'\r\n', 1)[0], expected)
+
+    def test_trickled_body_deadline_does_not_block_other_client(self):
+        with socket.create_connection(('127.0.0.1', self.http.server_port), timeout=6) as sock:
+            sock.settimeout(6)
+            sock.sendall(b'POST /v1/withdrawal HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ' +
+                         self.secrets[0].encode() + b'\r\nContent-Length: 100\r\n\r\nx')
+            start = time.monotonic()
+            for _ in range(3):
+                time.sleep(0.7)
+                sock.sendall(b'x')
+                self.assertEqual(self.request()[0], 200)
+            self.assertEqual(sock.recv(1024), b'')
+            self.assertLess(time.monotonic() - start, 5.5)
+
+    def test_withdrawal_moves_active_to_withdrawals(self):
+        self.authority.bind_namespace('car', 'https://fixture.invalid/bucket')
+        generation = self.authority.begin_publication('car', 'replies', 'replies/a.ogg', 'a' * 64, 1)
+        self.authority.admit_transport(generation)
+        self.authority.finish_publication(generation, 1, '2026-12-17T00:00:00.000Z')
+        self.authority.mark_announced(generation)
+        before = self.request()[1]
+        self.assertEqual(len(before['active']), 1)
+        self.assertEqual(before['withdrawals'], [])
+        self.authority.withdraw('car', 'replies', 'replies/a.ogg', generation)
+        after = self.request()[1]
+        self.assertEqual(after['active'], [])
+        self.assertEqual(len(after['withdrawals']), 1)
+        self.assertEqual(after['withdrawals'][0]['generation'], generation)
+
+    def test_real_process_lifecycle(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('HOLOC_', 'HOLOCENE_'))}
+        script = str(Path(__file__).with_name('withdrawal_serve.py'))
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        def run(extra):
+            return subprocess.run([sys.executable, '-B', script], env=dict(env, **extra), capture_output=True, timeout=10)
+        self.assertEqual(run({}).returncode, 0)
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', port))
+        self.assertNotEqual(run({'HOLOC_WITHDRAWAL_PORT': str(port)}).returncode, 0)
+        settings = dict(HOLOC_WATCHER_AUTHORITY_DB=str(self.authority.path), HOLOC_WATCHER_CAR_ROUTE='car',
+                        HOLOCENE_DEVICE_REGISTRY=str(self.registry), HOLOC_WITHDRAWAL_BIND='127.0.0.1',
+                        HOLOC_WITHDRAWAL_PORT=str(port))
+        child = subprocess.Popen([sys.executable, '-B', script], env=dict(env, **settings), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+                    conn.request('GET', '/v2/withdrawal')
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 400)
+                    response.read(); conn.close()
+                    break
+                except ConnectionRefusedError:
+                    if time.monotonic() >= deadline or child.poll() is not None:
+                        raise
+                    time.sleep(0.05)
+            child.send_signal(signal.SIGTERM)
+            self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=5)
+
+    def test_systemd_dropin_passes_bridge_configuration(self):
+        dropin = Path(__file__).resolve().parents[2] / 'deploy/systemd/holocene-api.service.d/70-summary-audio.conf'
+        env = {}
+        for line in dropin.read_text().splitlines():
+            if line.startswith('Environment='):
+                for assignment in shlex.split(line.partition('=')[2]):
+                    key, value = assignment.split('=', 1)
+                    env[key] = value.replace('%h', str(self.root))
+        for key, path in (('HOLOC_WATCHER_AUTHORITY_DB', self.authority.path),
+                          ('HOLOC_WATCHER_LOCK_DIR', self.root / 'locks'),
+                          ('HOLOC_WATCHER_SCRATCH_DIR', self.root / 'scratch'),
+                          ('HOLOCENE_DEVICE_REGISTRY', self.registry)):
+            env[key] = str(path)
+        (self.root / 'locks').mkdir(); (self.root / 'scratch').mkdir()
+        producer, lifetime = summary_bridge._compose(env, fx.FakeMc(self.root), 'holocene-auto')
+        self.assertEqual(producer.route, 'car')
+        self.assertEqual(lifetime, 600)
 
     def test_bridge_generation_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:

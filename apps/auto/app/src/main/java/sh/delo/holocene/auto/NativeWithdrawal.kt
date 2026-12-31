@@ -1,9 +1,24 @@
 package sh.delo.holocene.auto
 
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The one place a native audio trust root is handed to speech hosts. Null from [controller] means deny. */
 internal fun interface NativeWithdrawalProvider { fun controller(): AutoWithdrawalController? }
+
+/**
+ * Controllers a scope change replaced. They grant nothing, but a handle they started may still be sounding, so they
+ * keep retrying its release, and no host of this process starts a clip until each one is confirmed gone.
+ */
+internal class RetiredControllers {
+    private val held = CopyOnWriteArrayList<AutoWithdrawalController>()
+
+    fun retire(controller: AutoWithdrawalController) { controller.close(); held.addIfAbsent(controller); maintain() }
+    /** True while a replaced controller's output is not confirmed released. */
+    fun sounding(): Boolean { prune(); return held.any { it.handlesOutstanding() } }
+    fun maintain() { prune(); held.forEach { it.maintain() } }
+    private fun prune() { for (c in held) if (c.outstandingLeases().none { it.live }) held.remove(c) }
+}
 
 /**
  * Explicit native composition. The installer derives scope only from native enrollment and provisions its journal
@@ -15,6 +30,7 @@ internal fun interface NativeWithdrawalProvider { fun controller(): AutoWithdraw
  */
 internal object NativeWithdrawal {
     @Volatile private var installed: NativeWithdrawalProvider? = null
+    val retired = RetiredControllers()
     private val listeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -24,7 +40,7 @@ internal object NativeWithdrawal {
     fun install(provider: NativeWithdrawalProvider?) {
         val previous = current()
         val next = try { provider?.controller() } catch (_: Exception) { null }
-        if (previous !== next) previous?.close()
+        if (previous !== next) previous?.let { retired.retire(it) }
         installed = provider
         listeners.forEach { try { it() } catch (_: Exception) { } }
     }

@@ -22,6 +22,7 @@ internal class NativeAudioPath(
     private val controller: AutoWithdrawalController?,
     val player: ReplyPlayer,
     private val post: (() -> Unit) -> Unit,
+    private val retired: RetiredControllers = NativeWithdrawal.retired,
 ) {
     /** Native trust only: the controller's committed snapshot. A page snapshot can never be installed here. */
     val admission = WithdrawalAdmission(controller)
@@ -63,8 +64,8 @@ internal class NativeAudioPath(
     fun permits(bytes: ByteArray, generation: AudioGeneration?, channel: String) = fence.permits(bytes, generation, channel)
 
     /** The page told us something may have changed: a trigger for native work, never a source of trust. */
-    fun withdrawalSignal(raw: String) { if (controller != null) controller.maintain() else fence.snapshot(raw) }
-    fun maintain() { controller?.maintain() }
+    fun withdrawalSignal(raw: String) { if (controller != null) maintain() else { retired.maintain(); fence.snapshot(raw) } }
+    fun maintain() { controller?.maintain(); retired.maintain() }
 
     // ---- entry: durable intent first, queue second ----
 
@@ -234,9 +235,10 @@ internal class NativeAudioPath(
         val lease = clip.lease
         if (lease == null || !lease.live) { fail(UNAVAILABLE); return }
         // A handle whose release could not be confirmed (by any earlier player or host of this process) may still be
-        // sounding: nothing new starts over it. The controller keeps retrying it; the next clip finds it gone.
-        if (controller?.stuckHandles() == true) {
-            controller.maintain(); lease.discard(); fail("player_release_unconfirmed"); return
+        // sounding: nothing new starts over it. Its controller, current or replaced, keeps retrying it; the next clip
+        // finds it gone.
+        if (controller?.stuckHandles() == true || retired.sounding()) {
+            maintain(); lease.discard(); fail("player_release_unconfirmed"); return
         }
         player.playLeased(id, clip.bytes, clip.ext, keepFocus, channel == "summary", null,
             { valid() && permits(clip.bytes, clip.generation, channel) }, lease)

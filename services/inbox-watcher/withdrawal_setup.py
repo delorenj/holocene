@@ -10,7 +10,7 @@ from pathlib import Path
 from device_registry import read_registry
 from withdrawal_adapter import credential_identity
 from withdrawal_authority import Authority, _identity
-from withdrawal_serve import validate_journal
+from withdrawal_serve import require_schema, validate_journal
 
 
 def inspect(db, route):
@@ -24,10 +24,7 @@ def inspect(db, route):
         row = conn.execute('SELECT kind,revision FROM routes WHERE id=?', (route,)).fetchone()
         if row and row[0] != 'car':
             raise ValueError('route kind conflict')
-        # Validate the other required schema even when the route is absent.
-        for table in ('enrollments', 'generations', 'withdrawals', 'receipts', 'publication_intents',
-                      'unresolved', 'summary_contexts', 'summary_attempts'):
-            conn.execute('SELECT * FROM ' + table + ' LIMIT 0')
+        require_schema(conn)
         return row
 
 
@@ -76,7 +73,7 @@ def main(argv=None):
                     raise ValueError('enrollment conflict')
             else:
                 rows = []
-            print(f'{"apply" if args.apply else "dry run"}: route={route} device={args.device[:8]}... journal={"existing" if db.exists() else "create"} route_action={"existing" if state else "create"} enrollment={"existing" if rows else "create"}')
+            print(f'{"apply" if args.apply else "dry run"}: route={route} journal={"existing" if db.exists() else "create"} route_action={"existing" if state else "create"} enrollment={"existing" if rows else "create"}')
             if args.apply:
                 for directory in (db.parent, db.parent / 'locks', db.parent / 'scratch'):
                     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

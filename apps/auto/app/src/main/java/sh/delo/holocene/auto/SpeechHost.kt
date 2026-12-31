@@ -38,7 +38,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
     private val player = ReplyPlayer.forAndroid(context) { main.post(it) }
     val arbiter = SpeechArbiter({ SystemClock.elapsedRealtime() }, this)
     private var withdrawal = nativeWithdrawal
-    private var audio = NativeAudioPath(arbiter, nativeWithdrawal, player) { main.post(it) }
+    private var audio = NativeAudioPath(arbiter, nativeWithdrawal, player, { main.post(it) })
 
     /** Main-thread only. Quiesce the old scope before accepting any grant from the new one. */
     internal fun updateWithdrawal(controller: AutoWithdrawalController?) {
@@ -47,7 +47,7 @@ class SpeechHost internal constructor(context: Context, nativeWithdrawal: AutoWi
         reset()
         audio.destroy(destroyPlayer = false)
         withdrawal = controller
-        audio = NativeAudioPath(arbiter, controller, player) { main.post(it) }
+        audio = NativeAudioPath(arbiter, controller, player, { main.post(it) })
     }
     internal val governedAttempts = GovernedReplyAttempts(
         allowed = { arbiter.privateAllowed() },

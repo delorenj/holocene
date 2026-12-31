@@ -167,10 +167,11 @@ internal class AutoWithdrawalController(
         if (raw == null) return null
         val token = UUID.randomUUID().toString().replace("-", "")
         if (!journal.reserve(token, generation, bytes, channel)) return null
-        return AudioLease(this, token, generation.generationId).also {
-            leases[token] = it
-            synchronized(trustLock) { scheduleRenewal() }
-        }
+        val lease = AudioLease(this, token, generation.generationId)
+        leases[token] = lease
+        if (closed.get()) { lease.discard(); return null } // replaced while the snapshot was being fetched
+        synchronized(trustLock) { scheduleRenewal() }
+        return lease
     }
 
     /**
@@ -180,9 +181,12 @@ internal class AutoWithdrawalController(
      */
     fun bootstrap() = maintain()
 
-    /** Event / explicit retry: refresh trust, finish journal releases, drain eligible receipts, retry stuck handles. */
+    /**
+     * Event / explicit retry: refresh trust, finish journal releases, drain eligible receipts, retry stuck handles.
+     * After [close] trust stays gone, but output this controller started is still followed to its confirmed release.
+     */
     fun maintain() {
-        if (closed.get() || !maintenance.compareAndSet(false, true)) return
+        if (!maintenance.compareAndSet(false, true)) return
         try {
             io.execute {
                 maintenance.set(false)
@@ -192,8 +196,7 @@ internal class AutoWithdrawalController(
     }
 
     private fun maintainNow() {
-        if (closed.get()) return
-        setTrust(journal.refreshed())
+        if (!closed.get()) setTrust(journal.refreshed())
         flush()
         retryHandles()
     }
@@ -289,6 +292,9 @@ internal class AutoWithdrawalController(
 
     /** True while any handle of this process (whichever player or host made it) has an unconfirmed release. */
     fun stuckHandles(): Boolean = leases.values.any { it.stuck() }
+
+    /** True while a player still owns bytes of this controller, whether or not a release was already refused. */
+    fun handlesOutstanding(): Boolean = leases.values.any { it.state() == LeaseState.HANDED }
 
     /** Every lease that is not yet confirmed closed in the journal (diagnostics and tests). */
     fun outstandingLeases(): List<AudioLease> = leases.values.toList()

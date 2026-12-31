@@ -66,6 +66,8 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
     private class Bridge(val producer: Producer, val clock: Clock) : AutoCloseable {
         val server = MockWebServer()
         var offline = false
+        /** How many of the next requests are lost, as on a bad mobile link. */
+        @Volatile var lose = 0
         var delay = 0L
         var cached: String? = null
         var mutate: (String) -> String = { it }
@@ -76,6 +78,7 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(r: RecordedRequest): MockResponse {
                     if (offline) return MockResponse().setResponseCode(503)
+                    if (lose > 0) { lose--; return MockResponse().setResponseCode(503) }
                     gate?.let { waiting = true; check(it.await(8, TimeUnit.SECONDS)); waiting = false }
                     val version = if (r.path == "/v2/withdrawal") "earshot-withdrawal.v2" else "earshot-withdrawal.v1"
                     val (code, wire) = producer.http(r.method!!, r.getHeader("Authorization") ?: "", r.body.readByteArray(), version)
@@ -204,6 +207,32 @@ internal class NativeSummaryAuthorityTest : NativeFixture() {
         val requests = r.bridge.server.requestCount
         repeat(5) { r.advance(2000) }
         assertEquals("no refresh after release", requests, r.bridge.server.requestCount)
+    }
+
+    @Test fun oneLostRenewalIsRepeatedInsideTheLeaseButTwoEndTheClip() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        r.bridge.lose = 1
+        r.advance(2500)
+        assertEquals("the request was lost", 0, r.bridge.lose)
+        repeat(4) { r.advance(2000); assertTrue("one lost request never stops a clip", r.host.player.playing) }
+        r.bridge.lose = 2
+        r.advance(2500)
+        assertFalse(r.host.player.playing)
+        assertTrue(r.controller.outstandingTokens()!!.isEmpty())
+    }
+
+    @Test fun aStuckHandleIsNotOutputThatKeepsRenewing() {
+        val r = Rig(); val g = r.publish(200); r.play(g)
+        r.backend.releaseAllowed = false
+        r.host.stopReply(g.key)
+        assertTrue(r.controller.stuckHandles())
+        r.advance(2500)
+        val requests = r.bridge.server.requestCount
+        repeat(10) { r.advance(2000) }
+        assertEquals("a stopped clip asks for nothing", requests, r.bridge.server.requestCount)
+        r.backend.releaseAllowed = true
+        r.controller.maintain(); r.main.pump()
+        assertFalse(r.controller.stuckHandles())
     }
 
     @Test fun missingRefreshAndCachedRefreshNeverRenewLeaseDelayedArrivalDenies() {

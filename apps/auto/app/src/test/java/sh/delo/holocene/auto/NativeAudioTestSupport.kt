@@ -183,7 +183,9 @@ internal class FakeBackend : ReplyBackend {
  * (`start`, `startChunk`, `noteDecision`, `afterReset`, `destroy`), which this host calls identically.
  */
 internal class Host(val controller: AutoWithdrawalController?, val backend: FakeBackend, val main: Main,
-                    worker: Executor = Executor { it.run() }, wallClock: () -> Long = { System.currentTimeMillis() }) {
+                    worker: Executor = Executor { it.run() }, wallClock: () -> Long = { System.currentTimeMillis() },
+                    /** The process-wide list in the app; private to a test here unless it is the subject. */
+                    val retired: RetiredControllers = RetiredControllers()) {
     val phases = CopyOnWriteArrayList<String>()
     val denied = CopyOnWriteArrayList<String>()
     var observeDecision: (SpeechDecision) -> Unit = {}
@@ -209,7 +211,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
             override fun halt(u: Utterance, reason: String) { self.player.stop() }
             override fun decision(d: SpeechDecision) { self.observeDecision(d); self.path.noteDecision() }
         }, wallClock)
-        path = NativeAudioPath(arbiter, controller, player, main.post)
+        path = NativeAudioPath(arbiter, controller, player, main.post, retired)
         self = this
         player.onPhase = { id, phase, detail -> onClip(id, phase, detail) }
     }
@@ -251,7 +253,7 @@ internal class Host(val controller: AutoWithdrawalController?, val backend: Fake
     fun updateWithdrawal(next: AutoWithdrawalController?) {
         reset()
         path.destroy(destroyPlayer = false)
-        path = NativeAudioPath(arbiter, next, player, main.post)
+        path = NativeAudioPath(arbiter, next, player, main.post, retired)
     }
     /** SpeechHost.shutdown(): reset, then destroy the output path. */
     fun shutdown() { reset(); path.destroy(); main.pump() }

@@ -1,8 +1,10 @@
 """Opt-in process for the withdrawal HTTP endpoint; never provisions state."""
+import contextlib
 import os
 import signal
 import sqlite3
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -15,6 +17,24 @@ KEYS = ('HOLOC_WATCHER_AUTHORITY_DB', 'HOLOC_WATCHER_CAR_ROUTE',
         'HOLOCENE_DEVICE_REGISTRY', 'HOLOC_WITHDRAWAL_BIND', 'HOLOC_WITHDRAWAL_PORT')
 
 
+def _schema(db):
+    tables = [name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    indexes = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")}
+    return {name: [tuple(row[1:]) for row in db.execute(f'PRAGMA table_info("{name}")')] for name in tables}, indexes
+
+
+def require_schema(db):
+    """Read-only. Every table, column and index a new journal gets, taken from the authority itself."""
+    with tempfile.TemporaryDirectory() as scratch:
+        reference = Path(scratch) / 'reference.db'
+        Authority.initialize(reference)
+        with contextlib.closing(sqlite3.connect(reference)) as fresh:
+            tables, indexes = _schema(fresh)
+    have_tables, have_indexes = _schema(db)
+    if any(have_tables.get(name) != columns for name, columns in tables.items()) or not indexes <= have_indexes:
+        raise ValueError('incomplete journal schema')
+
+
 def validate_journal(path, route):
     path = Path(path)
     if not path.is_absolute() or not path.is_file():
@@ -25,17 +45,7 @@ def validate_journal(path, route):
         row = db.execute('SELECT kind FROM routes WHERE id=?', (route,)).fetchone()
         if row != ('car',):
             raise ValueError('existing car route required')
-        # Verify required tables and columns without mutating the journal.
-        for table, columns in {
-            'enrollments': 'route,enrollment,device,credential,current',
-            'generations': 'generation,route,channel,key,sha,size,published_at,active',
-            'withdrawals': 'request,generation', 'receipts': 'route,enrollment,request',
-            'publication_intents': 'generation,route,state,announced',
-            'unresolved': 'generation,reason',
-            'summary_contexts': 'route,scope,revision,binding',
-            'summary_attempts': 'attempt,route,scope,revision,binding,deadline,state,generation',
-        }.items():
-            db.execute(f'SELECT {columns} FROM {table} LIMIT 0')
+        require_schema(db)
     return Authority(path)
 
 

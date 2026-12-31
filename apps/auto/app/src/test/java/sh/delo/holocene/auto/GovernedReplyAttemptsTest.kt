@@ -46,7 +46,7 @@ internal class GovernedReplyAttemptsTest {
             override fun decision(d: SpeechDecision) { decisions.add(d); owner.decision(d); path.noteDecision() }
         })
         init {
-            path = NativeAudioPath(arbiter, controller, player, main.post)
+            path = NativeAudioPath(arbiter, controller, player, main.post, RetiredControllers())
             owner = GovernedReplyAttempts({ allowed },
                 { id, data, ext, g, permit, denied -> path.replyAttempt(id, data, ext, g, permit, denied) },
                 { id -> path.noteStop(id); arbiter.cancel(id) },
