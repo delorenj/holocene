@@ -138,6 +138,8 @@ internal class AutoWithdrawalController(
     private var deadlineEpoch = 0L
     private var cancelRenewal: (() -> Unit)? = null
     private var renewalEpoch = 0L
+    @Volatile private var deadGone = false
+    @Volatile private var deadWaiting = false
 
     /** Nonblocking: the latest snapshot that was fetched AND durably committed, or null (deny). */
     override fun readSnapshot(): String? = trusted
@@ -183,6 +185,21 @@ internal class AutoWithdrawalController(
     fun bootstrap() = maintain()
 
     /**
+     * Output tokens of a process that was killed mid-clip: nobody is left to confirm those players, so the journal
+     * releases them once [OutputProcess] proves they are gone. Before the refresh, which then compacts the journal,
+     * and before the receipts, which then go out. Asked again at the next maintenance while it cannot be proven.
+     */
+    private fun releaseDead() {
+        if (deadGone) return
+        val wait = journal.releaseDead()
+        if (wait == 0L) deadGone = true
+        else if (wait != null && !deadWaiting) {
+            deadWaiting = true
+            deadlines.after(wait) { deadWaiting = false; maintain() }
+        }
+    }
+
+    /**
      * Event / explicit retry: refresh trust, finish journal releases, drain eligible receipts, retry stuck handles.
      * After [close] trust stays gone, but output this controller started is still followed to its confirmed release.
      */
@@ -197,6 +214,7 @@ internal class AutoWithdrawalController(
     }
 
     private fun maintainNow() {
+        releaseDead()
         if (!closed.get()) setTrust(journal.refreshed())
         flush()
         retryHandles()

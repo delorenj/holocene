@@ -14,12 +14,16 @@ import java.util.concurrent.ConcurrentHashMap
 /** Non-secret scope ledger. Missing is an error, never an empty enrollment. */
 internal interface AutoWithdrawalStore {
     val coordinationKey: Any
+    /** Tells a dead process's tokens from a living one's. Null: no such proof, so unknown tokens stay. */
+    val process: OutputProcess? get() = null
     fun load(): ByteArray
     fun save(bytes: ByteArray)
 }
 
 /** Only explicit native provisioning may create a journal. This class never creates a missing ledger. */
-internal class AutoWithdrawalFileStore(private val file: File) : AutoWithdrawalStore {
+internal class AutoWithdrawalFileStore(
+    private val file: File, override val process: OutputProcess = OutputProcess.of(file),
+) : AutoWithdrawalStore {
     override val coordinationKey: Any = file.canonicalPath
     override fun load(): ByteArray {
         require(file.isFile && file.length() in 1..MAX_LEDGER.toLong())
@@ -75,7 +79,8 @@ private data class AutoLedger(val history: List<String>, val outputs: Map<String
 /**
  * Serialized durable facts only. Not a playback controller: callers must not send a receipt
  * until every queue/preparation/native handle is represented by an intent and confirmed released.
- * Unknown durable tokens deliberately survive reconstruction and cannot be discarded by this API.
+ * Unknown durable tokens deliberately survive reconstruction. Only [releaseDead] may drop one without its player's
+ * confirmation, and only with [OutputProcess]'s proof that the process holding that player is gone.
  */
 internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, private val store: AutoWithdrawalStore) {
     private val route = source.routeId
@@ -228,6 +233,7 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
             require(Regex("[A-Za-z0-9_-]{1,128}").matches(token))
             val old = decode(store.load()); val replay = replay(old)
             require(token !in old.outputs && replay.gate.permitsCurrent(generation, bytes, channel))
+            store.process?.mint(token)
             store.save(encode(old.copy(outputs = old.outputs + (token to generation.generationId))))
             true
         } catch (_: Exception) { false }
@@ -241,6 +247,21 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
             store.save(encode(old.copy(outputs = old.outputs - token)))
             true
         } catch (_: Exception) { false }
+    }
+
+    /**
+     * Drops the tokens an earlier process left when it was killed mid-clip. 0: none is left. Otherwise the milliseconds
+     * until they may go, or null when that cannot be proven now (another process lives, no lock, an unreadable store).
+     */
+    fun releaseDead(): Long? = synchronized(mutex) {
+        try {
+            val process = store.process ?: return@synchronized 0L
+            val old = decode(store.load()); replay(old)
+            if (old.outputs.keys.all { process.minted(it) }) return@synchronized 0L
+            val wait = process.settleMillis()
+            if (wait == 0L) store.save(encode(old.copy(outputs = old.outputs.filterKeys { process.minted(it) })))
+            wait
+        } catch (_: Exception) { null }
     }
 
     /**
