@@ -792,6 +792,27 @@ test("a detached turn's completion names the detach and the model the gateway ap
   assert.match(d.hops.find(h => h.id === "agent_done")!.detail, /detached at the wall clock after 300.2 s, ran on \(357 s in all\) · model automaticai\/personal\/sol-6.1$/);
 });
 
+test("a turn Hermes answered with a fallback model says so, next to the model that was asked for", () => {
+  const WANTED = "automaticai/personal/claude-sonnet-5.5";
+  const done = (model_actual: unknown, model_override?: unknown) => buildMemoDetail(MEMO, [uploaded(), received(), transcribed(), dispatched(), started(),
+    fact("agent.invocation.completed", 55, { command_id: CMD, model_actual, ...(model_override ? { model_override } : {}) }, MEMO, "hermes-agent:holocene-pm"), replied(60)], now(120))!;
+  const detail = (d: ReturnType<typeof done>) => d.hops.find(h => h.id === "agent_done")!.detail;
+
+  const fell = done({ requested: WANTED, answered: [{ model: "glm-5.3", provider: "zai", calls: 4 }], fallback: true,
+    fallbacks: [{ from: WANTED, to: "glm-5.3", reason: "format_error" }] }, { requested: WANTED, applied: true });
+  assert.equal(detail(fell), `invocation completed · asked for model ${WANTED}, fell back (format_error): glm-5.3 answered`);
+  assert.deepEqual(fell.modelFallback, { requested: WANTED, answered: ["glm-5.3"], reason: "format_error" });
+  assert.deepEqual(toSummary(fell).modelFallback, fell.modelFallback);
+
+  const normal = done({ requested: "automaticai/auto", answered: [{ model: "automaticai/auto", calls: 2 }], fallback: false });
+  assert.equal(detail(normal), "invocation completed · model automaticai/auto");
+  assert.equal(normal.modelFallback, undefined);
+
+  const refused = done({ requested: "automaticai/auto", answered: [{ model: "automaticai/auto", reported_model: "glm-5.3", calls: 1 }], fallback: false },
+    { requested: WANTED, applied: false, reason: "rejected" });
+  assert.equal(detail(refused), `invocation completed · model ${WANTED} not applied (rejected), glm-5.3 answered`);
+});
+
 test("a quick answer with a running follow-up is answered, and the follow-up is its own record", () => {
   const d = buildMemoDetail(MEMO, [uploaded(), received(), transcribed(), dispatched(), started(), completed(), quickAnswer(), fuDispatched(), fuStarted()], now(120))!;
   assert.equal(d.status, "complete");

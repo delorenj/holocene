@@ -172,6 +172,7 @@
 .hub-root .voice-flag.is-late { color: var(--working); }
 /* detached: the turn ran past the wall clock and kept going (informational); follow-up: the background half of a reply */
 .hub-root .voice-flag.is-detached { color: var(--stuck); }
+.hub-root .voice-flag.is-fallback-model { color: var(--stuck); text-transform: none; }
 .hub-root .voice-flag.is-followup { color: var(--working); }
 .hub-root .voice-flag.is-followup.is-spoken { color: var(--cleared); }
 .hub-root .voice-flag.is-followup.is-failed { color: var(--broken); }

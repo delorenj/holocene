@@ -537,14 +537,14 @@ Behaviour worth knowing:
   non-voice desks got the same 400 and fell back. The route is unscoped again from `hermes` and
   `hermes-delonet-director`. To retry: enable extra usage on the Claude account, give the car desks a token auto cannot
   use (not the shared `hermes` one), scope the route there, then set both env vars in the unit and restart the watcher
-  between memos. The `model_override` fact says `applied` when `/model` took, even if Hermes then fell back; read the
-  profile's `agent.log` (`API call #n: model=`) for the model that answered. The gateway runs that one turn on it through an
+  between memos. The `model_override` fact says `applied` when `/model` took, even if Hermes then fell back;
+  `model_actual` next to it names the models that answered and why Hermes fell back (BB-31). The gateway runs that one turn on it through an
   internal `/model <route> --once` (bloodbank `docs/interactive-command-lane.md` section 10). On the real heavy step of a
   crank circuit (20.7k-token prompt): glm-5.3@max (where `automaticai/auto` lands for the desks' tokens) 51 s, kimi-2.8
   11-27 s, sol-6.1 8.4 s at high and 13-15 s at the providers' xhigh, sonnet-5.5 5.1 s (what goes on the wire: effort is
   not a per-turn knob on this provider, the route is). Hermes' fallback chain (glm-5.3, kimi-2.8) takes over when the
   route answers 403/429. `dispatched` and `replied` carry `model`, `replied` the gateway's `model_override {requested,
-  applied, reason}`. Empty `MEMO_VOICE_MODEL` = the profile's own model.
+  applied, reason}` and `model_actual {requested, answered, fallback, fallbacks}`. Empty `MEMO_VOICE_MODEL` = the profile's own model.
 - **A revive tells the journey.** Every `memo:retry` / rescue revive at a stage other than `receive` publishes a small
   `audio.memo.received` fact with `revived=true`, `revived_to` and `revive_why` (no detection data; ntfy-router mutes
   `received`). `memo:trace`, `memo:list` and Holocene `/voice` treat a failed or cancelled fact older than a later stage

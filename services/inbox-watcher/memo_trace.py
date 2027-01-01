@@ -295,6 +295,16 @@ def earshot_hops(ekey: str | None, tkey: str | None = None, skipped: str | None 
 PROGRESS_SHOWN = 8  # a turn with more progress lines than this shows the first and last few and counts the rest
 
 
+def answered_by(actual: dict | None) -> str:
+    """Which models the gateway says replied: " answered by glm-5.3 FELL BACK from X (format_error)"; "" on an older fact."""
+    if not isinstance(actual, dict):
+        return ""
+    names = list(dict.fromkeys(a.get("reported_model") or a.get("model") for a in actual.get("answered") or []))
+    fell = (actual.get("fallbacks") or [{}])[0] if actual.get("fallback") else None
+    return (f" answered by {', then '.join(names) or 'no model'}"
+            + (f" FELL BACK from {fell.get('from')} ({fell.get('reason')})" if fell is not None else ""))
+
+
 def progress_hops(by_type: dict[str, list[dict]], command_id: str | None) -> list[Hop]:
     """One optional hop per progress line of this command (agent:progress#<seq>) and per narration the watcher spoke for
     it (car:narrated#<n>), interleaved by time. A long turn shows its first and last lines with a count between."""
@@ -696,7 +706,8 @@ def build(key: str) -> tuple[list[Hop], dict]:
                             + (f" (detached after {d.get('detached_after_seconds')}s, {d.get('elapsed_seconds')}s in all)"
                                if d.get("detached") else "")
                             + (f" model {mo.get('requested')}: {'applied' if mo.get('applied') else 'NOT applied'}"
-                               + (f" ({mo.get('reason')})" if mo.get("reason") else "") if mo else "")))
+                               + (f" ({mo.get('reason')})" if mo.get("reason") else "") if mo else "")
+                            + answered_by(d.get("model_actual"))))
         elif row and row["state"] == "completed" and row.get("outcome") == "success":
             hops.append(Hop("agent:invocation.done", OK, c.parse_iso(row["updated_at"]), "journal completed/success (fact not in Candystore)"))
         else:

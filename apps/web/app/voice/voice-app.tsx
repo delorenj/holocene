@@ -170,6 +170,7 @@ function MemoList({ memos, selected, now, onSelect }: { memos: MemoSummary[]; se
                 {m.lane ? <LaneChip lane={m.lane} reason={m.laneReason} /> : null}
                 {m.late ? <LateChip /> : null}
                 {m.detached ? <DetachedChip /> : null}
+                {m.modelFallback ? <ModelFallbackChip fallback={m.modelFallback} /> : null}
                 {m.followup ? <FollowupChip followup={m.followup} /> : null}
                 {m.audio ? <span className={`voice-level${m.audio.silent ? " is-silent" : ""}`} title="loudest sample of the recording, measured before transcribing">{audioChip(m.audio)}</span> : null}
                 {m.status === "stuck" ? <span className="voice-badge is-stuck">stuck</span> : null}
@@ -202,6 +203,11 @@ function LateChip() {
 
 function DetachedChip() {
   return <span className="voice-flag is-detached" title="the interactive turn passed the gateway's 300 s wall clock and was let run on (no kill, no batch re-run); its reply is spoken late">detached</span>;
+}
+
+function ModelFallbackChip({ fallback }: { fallback: NonNullable<MemoSummary["modelFallback"]> }) {
+  const answered = fallback.answered.join(", then ") || "no model";
+  return <span className="voice-flag is-fallback-model" title={`asked for ${fallback.requested ?? "another model"}, but ${answered} answered (${fallback.reason ?? "no reason given"})`}>answered by {answered}</span>;
 }
 
 const FOLLOWUP_WORD: Record<FollowUp["status"], string> = { running: "running", spoken: "spoken", failed: "failed" };
@@ -307,6 +313,7 @@ function Timeline({ memo, now, error, watcher }: { memo: MemoDetail; now: number
               {memo.lane ? <> · <LaneChip lane={memo.lane} reason={memo.laneReason} /></> : null}
               {memo.late ? <> · <LateChip /></> : null}
               {memo.detached ? <> · <DetachedChip /></> : null}
+              {memo.modelFallback ? <> · <ModelFallbackChip fallback={memo.modelFallback} /></> : null}
               {memo.followup ? <> · <FollowupChip followup={memo.followup} /></> : null}
               {memo.audio ? <> · <span className={`voice-level${memo.audio.silent ? " is-silent" : ""}`} title="loudest sample of the recording, measured before transcribing">{audioChip(memo.audio)}</span></> : null}
               {captureChip(memo.capture) ? <> · <span className={`voice-level${memo.capture?.silent ? " is-silent" : ""}`} title="level the device's recorder reported">{captureChip(memo.capture)}</span></> : null}

@@ -105,14 +105,26 @@ class VoiceTurnModel(MemoHarness, unittest.TestCase):
         key, m = self.to_await("vm-applied")
         journal(m["command_id"], "holocene-pm")
         mo = {"requested": iw.VOICE_MODEL, "applied": True, "reason": "applied"}
+        actual = {"requested": iw.VOICE_MODEL, "answered": [{"model": "glm-5.3", "calls": 2}], "fallback": True,
+                  "fallbacks": [{"from": iw.VOICE_MODEL, "to": "glm-5.3", "reason": "billing"}]}
         db = sqlite3.connect(GATEWAY_DB)
         db.execute("UPDATE executions SET terminal_events=? WHERE command_id=?",
-                   (json.dumps([{"type": "bloodbank.agent.invocation.completed", "data": {"model_override": mo}}]), m["command_id"]))
+                   (json.dumps([{"type": "bloodbank.agent.invocation.completed", "data": {"model_override": mo, "model_actual": actual}}]),
+                    m["command_id"]))
         db.commit(); db.close()
         hermes_session("holocene-pm", m["memo_id"], "Fast answer.", ts=time.time())
         self.tick_until(lambda: m["status"] == "done")
         r = self.of_type("replied", key)[-1]
-        self.assertEqual((r["model"], r["model_override"]), (iw.VOICE_MODEL, mo))
+        self.assertEqual((r["model"], r["model_override"], r["model_actual"]), (iw.VOICE_MODEL, mo, actual))
+
+    def test_the_trace_names_who_answered(self):
+        from memo_trace import answered_by
+        self.assertEqual(answered_by(None), "")
+        self.assertEqual(answered_by({"answered": [{"model": "a"}, {"model": "b"}, {"model": "a"}], "fallback": False}),
+                         " answered by a, then b")
+        self.assertEqual(answered_by({"answered": [{"model": "glm-5.3"}], "fallback": True,
+                                      "fallbacks": [{"from": "x", "to": "glm-5.3", "reason": "billing"}]}),
+                         " answered by glm-5.3 FELL BACK from x (billing)")
 
     def test_empty_env_leaves_the_profile_model(self):
         with unittest.mock.patch.object(iw, "VOICE_MODEL", ""):

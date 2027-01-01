@@ -3329,10 +3329,11 @@ class Watcher:
             out["profile"] = row.get("profile")
             st, oc = row["state"], row.get("outcome")
             if st == "completed" and oc == "success":
-                mo = next((((e or {}).get("data") or {}).get("model_override") for e in row.get("terminal", [])
-                           if isinstance(((e or {}).get("data") or {}).get("model_override"), dict)), None)
+                facts = [(e or {}).get("data") or {} for e in row.get("terminal", [])]
+                models = {k: v for k in ("model_override", "model_actual")
+                          if (v := next((d[k] for d in facts if isinstance(d.get(k), dict)), None))}
                 return {**out, "state": "done", "source": "journal", "detail": f"journal completed/success ({row['updated_at']})",
-                        **({"model_override": mo} if mo else {})}
+                        **models}
             timeout = mc_.turn_timeout_data(row) if st == "completed" else None
             if timeout is not None:
                 # The gateway stopped the Hermes turn at its wall clock: a distinct, final outcome.
@@ -3469,6 +3470,8 @@ class Watcher:
             m["agent_done_ts"] = time.time()
             # what the gateway did with data.model: {requested, applied, reason} (absent from a gateway without it)
             m["model_override"] = st.get("model_override")
+            # who really answered: {requested, answered, fallback, fallbacks} (Hermes can fall back mid-turn)
+            m["model_actual"] = st.get("model_actual")
             if memo_escalated(m) or detached_now(m) or fu is not None:
                 # the answer to a long ask comes back on the batch lane, from a detached turn or as the follow-up of a
                 # quick answer: it is spoken as a late reply
@@ -4638,7 +4641,7 @@ class Watcher:
                 "followup": up.get("followup"), "followup_failed": bool(m.get("followup_failed")) or None,
                 "followup_of_command_id": (live_followup(m) or {}).get("of_command_id"),
                 "detached": bool(up.get("detached")), "model": m.get("turn_model"),
-                "model_override": m.get("model_override"),
+                "model_override": m.get("model_override"), "model_actual": m.get("model_actual"),
                 # the fast desk's turn this reply belongs to (only on a memo the desk decided)
                 **({"conv": {k: m["conv"].get(k) for k in ("conv_id", "sid", "turn", "action", "path")}}
                    if isinstance(m.get("conv"), dict) else {})}
@@ -4684,7 +4687,7 @@ class Watcher:
                         "voiced_first_ts", "voiced_first_s", "voiced_last_s", "earshot_key", "earshot_text_key",
                         "earshot_attempted", "earshot_skipped", "earshot_reason", "prompt_match", "agent_seconds",
                         "agent_done_ts", "progress_cmd", "progress_seq", "progress_text", "progress_ts", "progress_full",
-                        "model_override", "voice_lock", "cue_voice_lock", "profile")
+                        "model_override", "model_actual", "voice_lock", "cue_voice_lock", "profile")
 
     def start_followup(self, m: dict, kind: str = "background", closing_owner: dict | None = None) -> None:
         """Under the lock, right after the quick answer's replied fact: mint follow-up N for the memo's BACKGROUND: plan and

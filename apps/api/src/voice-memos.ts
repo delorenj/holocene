@@ -633,6 +633,8 @@ export type MemoSummary = {
   late?: boolean;
   /** The interactive turn passed the gateway's wall clock and ran on (slot released, no kill, no batch re-run). */
   detached?: boolean;
+  /** Hermes answered this memo with another model than the one asked for. */
+  modelFallback?: ModelFallback;
   /** The reply was a quick answer that handed the long part to a background follow-up. */
   background?: boolean;
   /** The newest background follow-up (or delegation) and where it is. */
@@ -770,6 +772,39 @@ export function isCancelFact(d: Record<string, unknown>): boolean {
   return str(d.stage) === CANCELLED || str(d.error_code) === CANCELLED;
 }
 
+export type ModelFallback = { requested?: string; answered: string[]; reason?: string };
+
+/** The gateway's `model_actual`: who really replied in the turn (absent on facts from before 2027-01-01). */
+function modelActualOf(d: Record<string, unknown>): (ModelFallback & { fallback: boolean }) | undefined {
+  const actual = rec(d.model_actual);
+  if (!Array.isArray(actual.answered)) return undefined;
+  const names = actual.answered.map(a => str(rec(a).reported_model) ?? str(rec(a).model)).filter((n): n is string => n !== undefined);
+  const first = Array.isArray(actual.fallbacks) ? rec(actual.fallbacks[0]) : {};
+  return { requested: str(rec(d.model_override).requested) ?? str(actual.requested) ?? str(first.from),
+    answered: [...new Set(names)], reason: str(first.reason), fallback: actual.fallback === true };
+}
+
+export function modelFallbackOf(d: Record<string, unknown>): ModelFallback | undefined {
+  const actual = modelActualOf(d);
+  if (!actual?.fallback) return undefined;
+  const { fallback: _fallback, ...rest } = actual;
+  return rest;
+}
+
+/** "model X", "model X not applied (rejected), Y answered", or "asked for model X, fell back (format_error): Y answered". */
+function modelDetail(d: Record<string, unknown>): string | undefined {
+  const mo = rec(d.model_override);
+  const actual = modelActualOf(d);
+  const asked = str(mo.requested);
+  const answered = actual?.answered.join(", then ");
+  if (actual?.fallback) {
+    return `asked for model ${actual.requested ?? "?"}, fell back (${actual.reason ?? "?"}): ${answered ? `${answered} answered` : "no model answered"}`;
+  }
+  if (!asked) return answered ? `model ${answered}` : undefined;
+  if (mo.applied === true) return `model ${asked}`;
+  return `model ${asked} not applied (${str(mo.reason) ?? "?"})${answered ? `, ${answered} answered` : ""}`;
+}
+
 export function replyInfoOf(d: Record<string, unknown>): ReplyInfo {
   const skipped = str(d.earshot_skipped);
   const reason = str(d.earshot_reason);
@@ -837,11 +872,10 @@ function hopDetail(id: HopId, e: JourneyEvent | undefined): string {
     case "agent_done":
     case "batch_done": {
       if (!e.type.endsWith(".completed")) return agentFailure(e).message ?? e.type;
-      const mo = rec(d.model_override);
       return [
         "invocation completed",
         d.detached === true ? `detached at the wall clock after ${num(d.detached_after_seconds) ?? "?"} s, ran on (${num(d.elapsed_seconds) ?? "?"} s in all)` : undefined,
-        str(mo.requested) ? `model ${str(mo.requested)}${mo.applied === true ? "" : ` not applied (${str(mo.reason) ?? "?"})`}` : undefined
+        modelDetail(d)
       ].filter(Boolean).join(" · ");
     }
     case "played": {
@@ -1014,6 +1048,8 @@ export function buildMemoDetail(memoId: string, input: JourneyEvent[], now: numb
   const detach: Detach | undefined = detachedFact
     ? { at: detachedFact.at, elapsedSeconds: num(detachedFact.data.elapsed_seconds), ceilingSeconds: num(detachedFact.data.ceiling_seconds) }
     : detachedDone ? { at: detachedDone.at, elapsedSeconds: num(detachedDone.data.detached_after_seconds) } : undefined;
+  const modelFallback = relevant.filter((e) => ofLive(e) && e.type.startsWith("bloodbank.agent.invocation."))
+    .map((e) => modelFallbackOf(e.data)).find((f) => f !== undefined);
 
   // The fast desk's decision (the newest, should a restarted stage publish it again). A fast turn has no agent hops.
   const routedFact = memoFacts.filter((e) => e.type === ROUTED_TYPE).at(-1);
@@ -1338,6 +1374,7 @@ export function buildMemoDetail(memoId: string, input: JourneyEvent[], now: numb
     ...(escalated ? { escalated } : {}),
     ...(reply?.late ? { late: true } : {}),
     ...(detach || reply?.detached ? { detached: true } : {}),
+    ...(modelFallback ? { modelFallback } : {}),
     ...(reply?.background ? { background: true } : {}),
     ...(fu ? { followup: { n: fu.n, status: fu.status, seconds: fu.seconds,
       ...(fu.kind === "delegation" ? { kind: fu.kind, target: fu.targetName ?? fu.target, title: fu.title } : {}) } } : {}),
@@ -1411,7 +1448,7 @@ export function toSummary(detail: MemoDetail): MemoSummary {
     stuckAt: detail.stuckAt, lane: detail.lane, laneReason: detail.laneReason, escalated: detail.escalated, late: detail.late, cancelled: detail.cancelled,
     audio: detail.audio, capture: detail.capture, transcriptPreview: detail.transcriptPreview, replyPreview: detail.replyPreview, error: detail.error,
     latestProgress: detail.latestProgress, progressCount: detail.progressCount, narrationCount: detail.narrationCount,
-    detached: detail.detached, background: detail.background, followup: detail.followup, conv: detail.conv
+    detached: detail.detached, modelFallback: detail.modelFallback, background: detail.background, followup: detail.followup, conv: detail.conv
   };
 }
 

@@ -118,6 +118,8 @@ export type MemoSummary = {
   late?: boolean;
   /** The interactive turn passed the gateway's wall clock and ran on (no kill, no batch re-run). */
   detached?: boolean;
+  /** Hermes answered this memo with another model than the one asked for. */
+  modelFallback?: { requested?: string; answered: string[]; reason?: string };
   /** The reply was a quick answer that handed the long part to a background follow-up. */
   background?: boolean;
   followup?: { n: number; status: FollowUp["status"]; seconds?: number; kind?: FollowUp["kind"]; target?: string; title?: string };
