@@ -4,6 +4,7 @@ config({ path: new URL("../../../.env", import.meta.url) });
 import Fastify from "fastify";
 import { liveArtifactCatalog, registerArtifactRoutes } from "./artifacts.js";
 import { registerReviewRoutes } from "./reviews.js";
+import { signingKeyProblem } from "./signing-key.js";
 import { registerHookHubRoutes } from "./hook-hub.js";
 import { registerVoiceRoutes } from "./voice-routes.js";
 import { registerGenesisRoutes } from "./genesis-routes.js";
@@ -593,6 +594,8 @@ startToolingCollectors(app.log);
 app.listen({ port, host }).then(
   () => {
     // Build the polled snapshots before the first page asks, so a restart does not make it wait.
+    const signing = signingKeyProblem();
+    if (signing) app.log.error(signing);
     warmFleetSnapshot();
     warmHubSnapshot(eventCollector.store);
     warmWaxCatalog();

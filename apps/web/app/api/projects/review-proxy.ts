@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { signingKey } from "../signing-key";
 
 // HOLOC-70: the one signed hop from the authenticated Holocene router to the review API.
 // The edge (Traefik google-auth) sets X-Forwarded-User to the signed-in email on every request
@@ -29,7 +30,7 @@ export function mutationAllowed(request: Request): boolean {
 
 export async function proxyReview(request: Request, segments: string[]) {
   const json = (status: number, error: string) => Response.json({ error }, { status, headers: { "Cache-Control": "private, no-store" } });
-  const secret = process.env.TELEGRAM_HQ_BOT_TOKEN;
+  const secret = signingKey();
   if (!secret) return json(503, "Reviews unavailable");
   const user = (request.headers.get("x-forwarded-user") ?? "").trim().toLowerCase();
   if (!USER.test(user)) return json(401, "Sign in to review");

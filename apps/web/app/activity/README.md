@@ -93,7 +93,7 @@ HOLOC77_FIXTURE_ACK=local-synthetic-only \
 # Terminal B
 HOLOCENE_API_INTERNAL_URL=http://127.0.0.1:20477 \
 HARVEST_WORKER_URL=http://127.0.0.1:20477 NEXT_TELEMETRY_DISABLED=1 \
-TELEGRAM_HQ_BOT_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')" \
+HOLOCENE_INTERNAL_SIGNING_KEY="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')" \
   pnpm --filter @holocene/web exec next start --hostname 127.0.0.1 -p 20478
 ```
 
