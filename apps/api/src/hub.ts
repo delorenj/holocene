@@ -17,6 +17,7 @@ import {
   normalizePath,
   projectTickets,
   buildPadActivity,
+  projectDomains,
   registryMemoRoutable,
   type AsmRow,
   type Component,
@@ -137,6 +138,8 @@ async function readProjects(extraPaths: string[], preserveClaims = false): Promi
       if (!record(snap) || !text(snap.repo_path) || (snap.project_id != null && !text(snap.project_id))) throw new Error("invalid registry project");
       const rec = recordFromManifest({ ...snap, project_id: snap.project_id ?? key }, text(snap.repo_path) ?? "", true);
       if (!rec) throw new Error("invalid registry project identity");
+      const domains = projectDomains(snap.domains, body.domains);
+      if (domains.length) rec.domains = domains;
       claims.push(rec);
       projects.set(rec.id, rec);
     }

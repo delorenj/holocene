@@ -53,7 +53,30 @@ export type ProjectRecord = {
   boardId?: string;
   workspace?: string;
   indexed: boolean;
+  /** Registered domains that list this project, resolved against the registry's `domains` map. */
+  domains?: ProjectDomain[];
 };
+
+/** A registered pjangler domain (a subject with a specialist, not a project). */
+export type ProjectDomain = { id: string; name: string; specialist?: string; repoPath?: string };
+
+const isRow = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/**
+ * The registry derives `project.domains` as ids; the top-level `domains` map holds what each one is.
+ * An id the map does not know keeps its id as the name, so a chip is never silently dropped.
+ */
+export function projectDomains(ids: unknown, registryDomains: unknown): ProjectDomain[] {
+  if (!Array.isArray(ids)) return [];
+  const known = isRow(registryDomains) ? registryDomains : {};
+  return [...new Set(ids.map(str).filter((id): id is string => !!id))].map((id) => {
+    const row = Object.hasOwn(known, id) && isRow(known[id]) ? known[id] : {};
+    const specialist = isRow(row.domain) ? str(row.domain.specialist) : undefined;
+    const repoPath = str(row.repo_path);
+    return { id, name: str(row.name) ?? id, ...(specialist ? { specialist } : {}), ...(repoPath ? { repoPath } : {}) };
+  });
+}
 
 export type AsmRow = {
   scope: string;
@@ -550,6 +573,7 @@ export type HubProject = {
   registered: boolean;
   what?: string;
   pm?: { id: string; name: string; state: string; signal: Signal; heldSeconds?: number; basis: string };
+  domains?: ProjectDomain[];
   tickets: Ticket[];
 };
 
@@ -620,6 +644,7 @@ export function buildProjects(input: ProjectInputs): { projects: HubProject[]; e
     indexed: !!project?.indexed,
     registered: !!project,
     pm: pmOf(project),
+    ...(project?.domains?.length ? { domains: project.domains } : {}),
     tickets: ticketsFor(project)
   });
 

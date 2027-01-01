@@ -39,6 +39,7 @@ const ROW = {
   title: "Hopes for a Smooth Wedding Day", summary: "The speaker hopes it goes well.",
   effective_at: "2026-10-29T10:22:42Z", duration_s: 15.087, word_count: 20, speaker_count: 0,
   origin: "wax", source_hint: "rec", tags: ["family"], project_ids: ["holocene"], projects: ["Holocene"],
+  domain_ids: ["product", "3d-art"], domains: ["Product", "3D Art"],
   language: "en", diarized: false, audio_available: true,
   harvest: { state: "none", run_count: 0, ticket_count: 0, item_count: 0, last_harvested_at: null },
   // Planted: none of these may ever pass the projection.
@@ -104,6 +105,18 @@ test("the row projection drops body, path, frontmatter, S3 and dsn keys", () => 
   for (const leak of ["content", "note_path", "frontmatter", "audio_s3_uri", "dsn"]) assert.equal(leak in row, false, leak);
   assert.equal(JSON.stringify(row).includes("SECRET BODY TEXT"), false);
   assert.equal(JSON.stringify(row).includes("sk-leak"), false);
+});
+
+test("domains pass the projection, an older wax without them reads as none, and search filters by one", () => {
+  assert.deepEqual(projectRow(ROW)?.domain_ids, ["product", "3d-art"]);
+  assert.deepEqual(projectRow(ROW)?.domains, ["Product", "3D Art"]);
+  const { domain_ids: _ids, domains: _names, ...old } = ROW;
+  assert.deepEqual(projectRow(old)?.domain_ids, []);
+  const args = searchArgs("drum kit", "monolog", "midi");
+  assert.deepEqual(args.slice(args.indexOf("--domain"), args.indexOf("--domain") + 2), ["--domain", "midi"]);
+  assert.ok(args.indexOf("--domain") < args.indexOf("--"));
+  assert.throws(() => searchArgs("x", undefined, "--view"), RangeError);
+  assert.equal(searchArgs("x").includes("--domain"), false);
 });
 
 test("a healthy read returns rows with a live source; unknown kinds become unsorted", async (t) => {

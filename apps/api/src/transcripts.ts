@@ -60,6 +60,9 @@ export type TranscriptRow = {
   tags: string[];
   project_ids: string[];
   projects: string[];
+  /** Registered pjangler domains (Wax's domain-extraction), names index-aligned with ids. */
+  domain_ids: string[];
+  domains: string[];
   language: string | null;
   diarized: boolean;
   audio_available: boolean;
@@ -169,6 +172,8 @@ const ROW_FIELDS: FieldSpec = {
   tags: { kind: "strs", cap: 60 },
   project_ids: { kind: "strs", cap: 80 },
   projects: { kind: "strs", cap: 120 },
+  domain_ids: { kind: "strs", cap: 80 },
+  domains: { kind: "strs", cap: 120 },
   language: { kind: "str", cap: 16 },
   diarized: { kind: "bool" },
   audio_available: { kind: "bool" }
@@ -366,11 +371,15 @@ export function listArgs(q: ListQuery): string[] {
   return args;
 }
 
-export function searchArgs(query: string, view?: string): string[] {
+export function searchArgs(query: string, view?: string, domain?: string): string[] {
   const args = ["--json", "transcripts", "search", "--lexical", "-n", String(SEARCH_LIMIT)];
   if (view && view !== "all" && view !== "unsorted") {
     if (!asClassification(view)) throw new RangeError("view is not a kind");
     args.push("--classification", view);
+  }
+  if (domain) {
+    if (!PROJECT_ID.test(domain)) throw new RangeError("domain must be a domain id");
+    args.push("--domain", domain);
   }
   // "--" ends the options, so a query that starts with a dash is still a query.
   args.push("--", ...query.split(/\s+/u).filter(Boolean));
@@ -551,11 +560,11 @@ export async function readTranscriptDetail(id: number, options: Options = {}): P
 }
 
 /** Lexical search (no embedding call per keystroke). Hits are mapped onto the loaded rows by the page. */
-export async function readTranscriptSearch(query: string, view: string | undefined, options: Options = {}): Promise<TranscriptSearchPayload> {
+export async function readTranscriptSearch(query: string, view: string | undefined, options: Options = {}, domain?: string): Promise<TranscriptSearchPayload> {
   const q = query.trim();
   if (!q) throw new RangeError("q must not be empty");
   if (q.length > 200) throw new RangeError("q must be at most 200 characters");
-  const args = searchArgs(q, view);
+  const args = searchArgs(q, view, domain);
   const out = await cached<SearchSnapshot>({ map: caches.search, key: args.join(" "), args, project: (b) => projectSearch(b, q) }, options);
   return {
     generated_at: new Date(out.at).toISOString(),
@@ -595,14 +604,14 @@ export function registerTranscriptRoutes(app: FastifyInstance, store?: JobSource
     }
   });
 
-  app.get<{ Querystring: { q?: string; view?: string } }>("/api/modules/transcripts/search", async (req, reply) => {
+  app.get<{ Querystring: { q?: string; view?: string; domain?: string } }>("/api/modules/transcripts/search", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
-    const { q, view } = req.query;
+    const { q, view, domain } = req.query;
     if (view !== undefined && !isView(view)) {
       return reply.status(400).send({ error: `Invalid view '${view}'. Use ${VIEWS.join(", ")}.` });
     }
     try {
-      return await readTranscriptSearch(q ?? "", view);
+      return await readTranscriptSearch(q ?? "", view, routeOptions.wax, domain);
     } catch (err) {
       if (err instanceof RangeError) return reply.status(400).send({ error: err.message });
       throw err;

@@ -5,6 +5,7 @@ import { Brand, ThemeToggle, usePoll, useTheme } from "../hub/hub-app";
 import { CopyRef, SourceStrip, formatDuration, sinceSeconds } from "../hub/ui";
 import { HubShell } from "../hub/hub-shell";
 import type { Source } from "../hub/types";
+import { domainChoices, domainNames, domainParam, inDomain, kindCounts } from "./domain-model";
 import { postHarvest } from "./harvest-api";
 import type {
   HarvestJob,
@@ -23,7 +24,7 @@ import type {
 // the Harvest button publishes one Bloodbank command (bloodbank.audio.harvest.start) and
 // the pilot-owned worker does the rest; its events come back as each row's `harvest_job`. The listing is fetched once for all kinds, so switching
 // the kind or the grouping is instant and client-side; the expanded panel fetches the
-// one transcript's tickets. State (kind, grouping, search, open row) lives in the URL.
+// one transcript's tickets. State (kind, grouping, domain, search, open row) lives in the URL.
 
 const POLL_MS = 15_000;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -38,7 +39,7 @@ const KIND_NOUN: Record<KindView, [string, string]> = {
 const KIND_ORDER: KindView[] = ["monolog", "meeting", "phone_call", "other", "unsorted"];
 
 type Group = "list" | "project";
-type UrlState = { view: ViewId; group: Group; q: string; hermes: boolean; open?: number };
+type UrlState = { view: ViewId; group: Group; domain: string; q: string; hermes: boolean; open?: number };
 
 // ---------- URL state ----------
 
@@ -51,6 +52,7 @@ function readUrl(): UrlState {
   return {
     view: view === "all" && group === "list" ? "monolog" : view,
     group,
+    domain: domainParam(q.get("domain")),
     q: q.get("q") ?? "",
     hermes: q.get("hermes") === "1",
     open: Number.isSafeInteger(open) && open > 0 ? open : undefined
@@ -61,6 +63,7 @@ function writeUrl(s: UrlState) {
   const q = new URLSearchParams();
   if (s.view !== "monolog") q.set("view", s.view);
   if (s.group !== "list") q.set("group", s.group);
+  if (s.domain) q.set("domain", s.domain);
   if (s.q) q.set("q", s.q);
   if (s.hermes) q.set("hermes", "1");
   if (s.open) q.set("open", String(s.open));
@@ -245,6 +248,7 @@ function RowMeta({ row, view }: { row: TranscriptRow; view: ViewId }) {
       {extra}
       {kind === "monolog" ? <Chips items={row.tags} /> : null}
       <Chips items={row.projects.length ? row.projects : row.project_ids} className="tr-chips is-projects" />
+      <Chips items={domainNames(row)} className="tr-chips is-domains" />
     </span>
   );
 }
@@ -367,6 +371,7 @@ function Panel({ row, detail, id }: { row: TranscriptRow; detail?: DetailState; 
         ))}
         {row.tags.length ? <div><dt>Tags</dt><dd><Chips items={row.tags} /></dd></div> : null}
         {row.project_ids.length ? <div><dt>Projects</dt><dd><Chips items={row.projects.length ? row.projects : row.project_ids} className="tr-chips is-projects" /></dd></div> : null}
+        {row.domain_ids.length ? <div><dt>Domains</dt><dd><Chips items={domainNames(row)} className="tr-chips is-domains" /></dd></div> : null}
       </dl>
       <div className="tr-refs">
         {row.wax_item_id ? <CopyRef value={row.wax_item_id} label={`item ${row.wax_item_id.slice(0, 12)}`} /> : null}
@@ -516,11 +521,11 @@ function ProjectCard({ card, view, openId, details, onToggle }: {
 
 export function TranscriptsApp() {
   const [theme, toggleTheme] = useTheme();
-  const [state, setState] = useState<UrlState>({ view: "monolog", group: "list", q: "", hermes: false });
+  const [state, setState] = useState<UrlState>({ view: "monolog", group: "list", domain: "", q: "", hermes: false });
   const [ready, setReady] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [details, setDetails] = useState<Record<number, DetailState>>({});
-  const [hits, setHits] = useState<{ query: string; list: SearchHit[]; error?: string } | undefined>();
+  const [hits, setHits] = useState<{ query: string; domain: string; list: SearchHit[]; error?: string } | undefined>();
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
@@ -586,18 +591,19 @@ export function TranscriptsApp() {
     const ctl = new AbortController();
     const params = new URLSearchParams({ q: state.q });
     if (searchView) params.set("view", searchView);
+    if (state.domain) params.set("domain", state.domain);
     (async () => {
       try {
         const res = await fetch(`/api/modules/transcripts/search?${params}`, { cache: "no-store", signal: ctl.signal });
         if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
         const body = (await res.json()) as TranscriptSearchPayload;
-        setHits({ query: state.q, list: body.results, ...(body.source.down ? { error: body.source.detail ?? "search is down" } : {}) });
+        setHits({ query: state.q, domain: state.domain, list: body.results, ...(body.source.down ? { error: body.source.detail ?? "search is down" } : {}) });
       } catch (err) {
-        if (!ctl.signal.aborted) setHits({ query: state.q, list: [], error: err instanceof Error ? err.message : String(err) });
+        if (!ctl.signal.aborted) setHits({ query: state.q, domain: state.domain, list: [], error: err instanceof Error ? err.message : String(err) });
       }
     })();
     return () => ctl.abort();
-  }, [state.q, searchView]);
+  }, [state.q, searchView, state.domain]);
 
   // The expanded row's tickets. A new harvest event for that row (publish lands tickets) re-reads them.
   const openJobAt = data?.rows.find((r) => r.transcript_id === state.open)?.harvest_job?.at ?? null;
@@ -620,23 +626,27 @@ export function TranscriptsApp() {
     return () => ctl.abort();
   }, [state.open, openJobAt]);
 
-  const rows = useMemo(() => [...(data?.rows ?? [])].sort(byNewest), [data]);
+  const loaded = useMemo(() => [...(data?.rows ?? [])].sort(byNewest), [data]);
+  const domains = useMemo(() => domainChoices(loaded, state.domain), [loaded, state.domain]);
+  const domainName = domains.find((d) => d.id === state.domain)?.name ?? state.domain;
+  const rows = useMemo(() => inDomain(loaded, state.domain), [loaded, state.domain]);
   const names = useMemo(() => new Map((data?.projects ?? []).map((p) => [p.project_id, p.name])), [data]);
   const anyProject = rows.some((r) => r.project_ids.length > 0);
 
   const visible = useMemo(() => {
     let out = state.view === "all" ? rows : rows.filter((r) => kindOf(r) === state.view);
-    if (state.q && hits && hits.query === state.q) {
+    if (state.q && hits && hits.query === state.q && hits.domain === state.domain) {
       const rank = new Map(hits.list.map((h, i) => [h.transcript_id, i]));
       out = out.filter((r) => rank.has(r.transcript_id));
       if (state.group === "list") out = [...out].sort((a, b) => (rank.get(a.transcript_id) ?? 0) - (rank.get(b.transcript_id) ?? 0));
     }
     return out;
-  }, [rows, state.view, state.q, state.group, hits]);
+  }, [rows, state.view, state.q, state.group, state.domain, hits]);
   const hitById = useMemo(() => new Map((hits?.list ?? []).map((h) => [h.transcript_id, h])), [hits]);
-  const searching = state.q !== "" && (!hits || hits.query !== state.q);
+  const searching = state.q !== "" && (!hits || hits.query !== state.q || hits.domain !== state.domain);
 
-  const counts = data?.counts ?? {};
+  // The store counts every recording; a domain filter counts the loaded rows it keeps.
+  const counts: TranscriptsPayload["counts"] = state.domain ? { ...kindCounts(rows), hidden_hermes: data?.counts.hidden_hermes } : data?.counts ?? {};
   const tabs: Array<{ id: ViewId; label: string; count?: number }> = [
     ...(state.group === "project" ? [{ id: "all" as ViewId, label: "All kinds", count: rows.length }] : []),
     ...KIND_ORDER.filter((k) => k !== "unsorted" || (counts.unsorted ?? 0) > 0 || state.view === "unsorted").map((k) => ({ id: k as ViewId, label: KIND_LABEL[k], count: counts[k] ?? 0 }))
@@ -720,6 +730,17 @@ export function TranscriptsApp() {
                 </button>
               ))}
             </div>
+            {domains.length ? (
+              <select
+                className="tr-domain"
+                aria-label="Filter by domain"
+                value={state.domain}
+                onChange={(e) => update({ domain: e.target.value, open: undefined })}
+              >
+                <option value="">All domains</option>
+                {domains.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.count})</option>)}
+              </select>
+            ) : null}
             <input
               type="search"
               className="tr-search"
@@ -738,7 +759,7 @@ export function TranscriptsApp() {
 
         {state.q ? (
           <p className="tr-searchline" role="status">
-            {searching ? "Searching…" : hits?.error ? `Search failed: ${hits.error}` : `${plural(visible.length, "match", "matches")} for “${state.q}” in ${kindWord}.`}
+            {searching ? "Searching…" : hits?.error ? `Search failed: ${hits.error}` : `${plural(visible.length, "match", "matches")} for “${state.q}” in ${kindWord}${state.domain ? `, ${domainName} domain` : ""}.`}
           </p>
         ) : null}
 
@@ -789,10 +810,10 @@ export function TranscriptsApp() {
           ) : data.source.down ? null : searching ? null : (
             <div className="hub-placeholder">
               <span className="hub-label">Empty view</span>
-              <p>{state.q ? `No ${kindWord} match “${state.q}”.` : `No ${kindWord}.`}</p>
+              <p>{`No ${kindWord}${state.domain ? ` in the ${domainName} domain` : ""}${state.q ? ` match “${state.q}”` : ""}.`}</p>
             </div>
           )}
-          {data?.truncated ? <p className="tr-note">Showing the newest {rows.length} recordings; older ones are not loaded.</p> : null}
+          {data?.truncated ? <p className="tr-note">Showing the newest {loaded.length} recordings; older ones are not loaded.</p> : null}
         </div>
 
         <footer className="hub-foot">

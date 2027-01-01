@@ -99,6 +99,9 @@ export type AgentsPayload = {
   stats: { agents: number; active: number; noProject: number; contractors: number; waiting: number };
 };
 
+/** A registered domain that lists the project; its specialist is an agent id. */
+export type ProjectDomain = { id: string; name: string; specialist?: string; repoPath?: string };
+
 export type Project = {
   id: string;
   name: string;
@@ -111,6 +114,7 @@ export type Project = {
   registered: boolean;
   what?: string;
   pm?: { id: string; name: string; state: string; signal: Signal; heldSeconds?: number; basis: string };
+  domains?: ProjectDomain[];
   tickets: Ticket[];
 };
 
