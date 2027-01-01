@@ -132,6 +132,9 @@ class RemovalBase(unittest.TestCase):
     def withdrawn(self, a, route='car'):
         return [row for row in a.publications(route) if row['request']]
 
+    def active(self, a, route='car'):
+        return [row['generation'] for row in a.publications(route) if row['state'] == 'active']
+
     def complete_quorum(self, a, route='car', enrollments=None):
         if a.inventory_status(route) != 'complete':
             a.set_inventory_complete(route, True)
@@ -820,6 +823,46 @@ class WorkerAndVisibility(RemovalBase):
         self.assertIn(job['ckey'], self.persisted_intents(m))
         self.reopen()
         self.assertNotIn(job['ckey'], self.persisted_intents(m))
+
+    def test_bookkeeping_that_fails_at_startup_is_still_owed_to_the_next_pass(self):
+        a, store = self.make(durable=True)
+        [(m, job)] = self.removable(a)
+        with patch.object(self.w, '_forget_removed_intent', side_effect=Crash('died')):
+            with self.assertRaises(Crash):
+                self.w._remove_withdrawn_audio(budget_s=5)
+        with patch.object(Authority, 'removed_publications', side_effect=OSError('disk')):
+            watcher, _ = self.reopen()
+        self.assertIn(job['ckey'], self.persisted_intents(m))
+        self.drain(watcher)
+        self.settle(watcher)
+        self.assertNotIn(job['ckey'], self.persisted_intents(m))
+
+    def test_retract_reports_a_cancellation_that_did_not_happen(self):
+        a, store = self.make()
+        m = self.new_memo()
+        job = self.published_chunk(m)
+        with patch.object(a, 'cancel_owner', side_effect=OSError('disk')):
+            with self.assertRaises(OSError):
+                self.w.retract_reply(m, job['rkey'], None, owner=job['owner'])
+        self.assertEqual(len(self.active(a)), 1)  # the clip really is still playable
+        self.drain()
+        self.assertEqual(self.active(a), [])
+
+    def test_retract_is_not_failed_by_another_memos_cancellation(self):
+        a, store = self.make()
+        m = self.new_memo()
+        job = self.published_chunk(m)
+        real = a.cancel_owner
+        self.w.s.data['authority_cancellations'] = [
+            dict(route='car', memo_key='other', owner=self.w._owner_binding(job['owner']))]
+
+        def cancel(route, memo_key, owner):
+            if memo_key == 'other':
+                raise OSError('disk')
+            return real(route, memo_key, owner)
+        with patch.object(a, 'cancel_owner', side_effect=cancel):
+            self.w.retract_reply(m, job['rkey'], None, owner=job['owner'])
+        self.assertEqual(self.active(a), [])
 
     def test_an_earshot_route_is_removed_from_its_own_bucket(self):
         a, store = self.make()

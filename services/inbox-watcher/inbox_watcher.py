@@ -3639,7 +3639,14 @@ class Watcher:
             if not stale:
                 self._withdraw_round(m, prefix, rkey=rkey, ekey=ekey, owner=owner, capture_current=False)
             self.s.save()
-        self._drain_withdrawn_audio()
+        failure = self._drain_withdrawn_audio()
+        if failure is not None and owner:
+            binding = self._owner_binding(owner)
+            with self.mu:
+                owed = any(task['memo_key'] == m['key'] and task['owner'] == binding
+                           for task in self.s.data.get('authority_cancellations', []))
+            if owed:  # this round is still playable: never report it retracted
+                raise failure
 
     def _tile_voice(self, agent: str | None, key: str | None, default: str, m: dict | None = None) -> str:
         """Compatibility for callers without a memo; assignment inheritance is not car-only."""
@@ -4068,7 +4075,7 @@ class Watcher:
             self._queue_audio_withdrawal(m, keys, owner=owner)
         return keys
 
-    def _drain_withdrawn_audio(self) -> None:
+    def _drain_withdrawn_audio(self) -> Exception | None:
         """Outside mu: settle queued withdrawals, then start removing what the authority quorum allows (HOLOC-109).
 
         A status upload is never a consumer withdrawal receipt, and an absent object is never proof that a consumer
@@ -4079,15 +4086,21 @@ class Watcher:
         * Authority: queued owner cancellations are flushed first (they turn a withdrawn round into exact retired
           generations with removal obligations), then _remove_withdrawn_audio removes each eligible generation on its
           own thread, so a slow object store never holds up the tick.
+
+        Returns the first cancellation failure, if any. The tick only needs it logged, because the next tick retries;
+        retract_reply must not report success while its own round is still playable.
         """
+        failure = None
         try:
             self._flush_authority_cancellations()
         except Exception as e:  # noqa: BLE001 - still queued, so the next drain retries it; removals go on meanwhile
+            failure = e
             log('authority_cancellation_failed', 'warn', error=f'{type(e).__name__}: {e}'[:200])
         if getattr(self, 'withdrawal_coordinator', None) is None:
             self._log_removal_containment()
-            return
+            return failure
         self._start_removal()
+        return failure
 
     def _start_removal(self, reason: str = 'drain') -> None:
         """Run one removal pass on its own thread and return at once. While one is running, the next tick asks again."""
@@ -4145,10 +4158,13 @@ class Watcher:
             authority = coordinator.authority
             for route in sorted(r for r in self._authority_routes() if r):
                 try:
-                    if reason == 'startup':
+                    swept = self.__dict__.setdefault('_removal_swept', set())
+                    if route not in swept:
                         # A crash after a recorded removal but before its bookkeeping would strand the key intent.
+                        # Once per process, but owed until it succeeds: a failed first pass must not skip it.
                         for row in authority.removed_publications(route):
                             self._forget_removed_intent(route, row)
+                        swept.add(route)
                     for row in coordinator.reconcile(route):  # HOLOC-127: dead uploads must not fence the route forever
                         log('audio_fence_released', 'warn', route=route, reason=reason, **row)
                     due = authority.eligible_removals(route, now=removal_now())

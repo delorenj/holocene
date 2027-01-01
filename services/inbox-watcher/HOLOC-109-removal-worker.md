@@ -75,7 +75,8 @@ takes one of two branches:
 A pass starts from `tick`, from `retract_reply` (after its mu section) and at the end
 of `Watcher.__init__` (coordinator mode only), so a crash between enqueue and rm is
 drained on restart. The startup pass also finishes the `state.json` bookkeeping of
-removals that were recorded just before a crash. Every
+removals that were recorded just before a crash; if that step fails, each later pass
+tries it again until it succeeds. Every
 cancel, retract and attempt cleanup still goes through `_withdraw_round` →
 `_queue_audio_withdrawal`. No other `mc rm` remains in the watcher.
 
@@ -107,6 +108,12 @@ and nothing on the route is removed. `Coordinator.reconcile(route)` settles it:
    An upload that lands after its removal is a stray object that nothing plays.
 
 An upload that was reserved but never started is simply `aborted`.
+
+Only the V2 wire can finish such a removal. A V1 consumer acknowledges nothing it never
+saw active, so the withdrawal stays listed for it and the obligation stays queued: the
+route plays again, and the bytes are kept. Holocene Auto always uses V2
+(`NativeWithdrawal.kt`). V1 has the same limit for any clip withdrawn while the phone was
+offline.
 
 The watcher reconciles every route at the start of each removal pass and logs
 `audio_fence_released`. The Summary bridge does it after a failed upload, on a cancel,
