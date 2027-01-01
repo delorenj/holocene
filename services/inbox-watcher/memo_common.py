@@ -485,6 +485,14 @@ def s3_stat(key: str) -> dict | None:
             "etag": (o.get("etag") or "").strip('"') or None}
 
 
+TEXT_MEMO_KEY = re.compile(r"/\d{6}Z-text-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.txt\Z")
+
+
+def is_text_memo(key: str) -> bool:
+    """A spoken answer admitted as words (auto_reply_bridge). Its key is an identity only: no object is in the bucket."""
+    return bool(TEXT_MEMO_KEY.search(key))
+
+
 def s3_find_inbox_key(fragment: str) -> str | None:
     """Resolve a key, a file name, or a memo_id (full or 8+ char prefix) to an inbox key."""
     frag = fragment.strip()

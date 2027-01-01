@@ -17,7 +17,7 @@ import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive,
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
 import { ActionNavigator, NavigationReadback, navigationProtocol, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
-import { rosterDb, putCommitted, claimOnce } from './pad-store'
+import { rosterDb, putCommitted } from './pad-store'
 import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
@@ -942,17 +942,10 @@ function App() {
   // is no longer owed. Units still owed below the marker stay in the ledger's open set.
   const settle = (key: string) => {
     const w = window as any
-    const memo = memoOfReply(key)
-    const offerKey = `agentpad.drive-offered.${key}`
     const admissionKeys = [key, ...Object.values(units.current.get(key)?.chunks || {})]
-    const stillAdmitted = () => admissionKeys.some(k => withdrawalAdmission.allows(k))
-    try {
-      if (memo && ledger.current.owned[memo] && stillAdmitted() && w.HoloceneNative?.driveReplyVersion?.() === 1 && typeof w.HoloceneNative.offerDriveReply === 'function' && typeof w.__hnDigestNonce === 'string') {
-        void claimOnce(offerKey).then(claimed => {
-          if (claimed && stillAdmitted()) offerDrive(w.HoloceneNative, w.__hnDigestNonce, key, ledger.current, DEVICE.id, id => agentsRef.current.find(a => a.id === id)?.name || id, renderedAt(key), true)
-        })
-      }
-    } catch { /* unsupported host */ }
+    const admitted = admissionKeys.some(k => withdrawalAdmission.allows(k))
+    // The app keeps the offer durably and ignores a repeat of the same reply, so a second settle is harmless.
+    offerDrive(w.HoloceneNative, w.__hnDigestNonce, key, ledger.current, DEVICE.id, id => agentsRef.current.find(a => a.id === id)?.name || id, renderedAt(key), admitted)
     if (key > lastDone.current) {
       lastDone.current = key
       markerSet(key)

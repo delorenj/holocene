@@ -1883,8 +1883,17 @@ class Watcher:
                      "text_request_id": request["request_id"], "reply_preview": record.get("reply_preview", "")[:300],
                      "sender": {"ok": True, "device": request["device"], "host": "car"}}
                 self.s.memos[key] = m
+                age = time.time() - request["spoken_at"] / 1000
+                if age > MAX_AGE_S:  # the same rule as a recording: an old answer is never sent by surprise
+                    why = f"older than {MAX_AGE_S // 3600}h ({int(age)}s) when first seen"
+                    m.update(status="skipped", stage="skipped", failed_stage="receive", failed_code="too_old")
+                    log("skipped", "warn", memo_id=m["memo_id"], key=key, agent=m["agent"], stage="receive", reason=why)
+                    self.fact("failed", m, {"stage": "receive", "error_code": "too_old", "error_message": why,
+                                            "retryable": False, "attempt": 1})
+                else:
+                    log("discovered", memo_id=m["memo_id"], key=key, agent=m["agent"], stage="receive", source="spoken-answer")
+                    self.status(m)
                 self.s.save()
-                self.status(m)
             except Exception:  # noqa: BLE001 - a broken spool must never stop the tick
                 continue
 
@@ -2329,7 +2338,9 @@ class Watcher:
                         raise ValueError("spool mismatch")
                     work = {"text": text, "meta": {"backend": "spoken-answer"}, "took": 0, "audio_s": None}
                 except (OSError, ValueError, TypeError, KeyError) as e:
-                    raise StageError("transcribe", "text_spool_unavailable", "text memo spool unavailable") from e
+                    # the spool is pruned after 48 h and never comes back: say so once, do not retry against nothing
+                    raise StageError("transcribe", "text_spool_unavailable", "the spoken answer's words are no longer kept",
+                                     retryable=False) from e
             else:
                 work = self._transcribe_work(key, mid, agent, timeouts, want)
         except StageError as e:
@@ -2592,6 +2603,9 @@ class Watcher:
         threading.Thread(target=work, name="converse-prefetch", daemon=True).start()
 
     def _sender(self, key: str) -> dict:
+        if mc_.is_text_memo(key):  # no object to ask: the sender came with the answer
+            with self.mu:
+                return dict((self.s.memos.get(key) or {}).get("sender") or {"ok": False})
         slot = self.prefetch.get(key)
         if slot is not None:
             slot["done"].wait(2.0)

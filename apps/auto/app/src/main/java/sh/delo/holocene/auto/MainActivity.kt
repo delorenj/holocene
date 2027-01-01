@@ -71,7 +71,7 @@ class MainActivity : Activity() {
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
     private val microphoneConsent = MicrophoneConsent()
-    private val driveReplies by lazy { DriveReplyHost.from(applicationContext) }
+    private var driveReplies: DriveReplyHost? = null // created in onCreate and shared with the pad
     private val microphoneReadiness = MicrophoneReadiness()
     private var microphoneOfferId: String? = null
     private var microphoneOfferGeneration = 0
@@ -159,7 +159,8 @@ class MainActivity : Activity() {
         voice = SpeechHost(this)
         enrollmentWorker.execute { nativeAccess.withdrawalInstaller.install() }
         voice.onArbiterDecision = ::onMicrophoneSpeechDecision
-        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent, driveReplies)
+        val replies = DriveReplyHost.from(this).also { driveReplies = it }
+        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent, replies)
         settings = DriveSettings(this)
         val loadedMapping = settings.loadMapping()
         controls.mapping = loadedMapping.mapping
@@ -720,14 +721,14 @@ class MainActivity : Activity() {
     }
 
     /** The refusal keeps its words; while an agent's reply card is really up, the driver also hears how to answer it. */
-    private fun withReplyHint(text: String) = listOfNotNull(text, driveReplies.hint()).joinToString(" ")
+    private fun withReplyHint(text: String) = listOfNotNull(text, driveReplies?.hint()).joinToString(" ")
 
     /** Called only by its own menu entry: never on resume, and never as a second dialog behind another one. */
     private fun carVoiceReplies() {
         val how = "When an agent has replied while you drive, press the car's voice button and say, read my messages."
         when {
             microphoneGranted() -> sayAction("The microphone is granted. Record your answer to an agent directly.")
-            driveReplies.notificationsAllowed() -> sayAction("Car voice replies are on. $how")
+            driveReplies?.notificationsAllowed() == true -> sayAction("Car voice replies are on. $how")
             hostUxForPermission().noSetup -> sayAction("Car voice replies need notifications. Choose this again when parked.")
             microphoneConsent.pending != null -> sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes.")
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -1677,11 +1678,11 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) {
             val result = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
                 "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available."
-            val other = if (!microphoneGranted() && !driveReplies.notificationsAllowed()) " To answer agents by car voice instead, choose Car voice replies in the menu." else ""
+            val other = if (!microphoneGranted() && driveReplies?.notificationsAllowed() == false) " To answer agents by car voice instead, choose Car voice replies in the menu." else ""
             speakMicrophoneResult(result + other)
         }
         if (requestCode == REQUEST_CAR_VOICE) sayAction(
-            if (driveReplies.notificationsAllowed()) "Car voice replies are on. When an agent has replied while you drive, press the car's voice button and say, read my messages."
+            if (driveReplies?.notificationsAllowed() == true) "Car voice replies are on. When an agent has replied while you drive, press the car's voice button and say, read my messages."
             else "Notifications stay off. If the car asks no more, turn them on for Holocene Auto in its settings.")
     }
 

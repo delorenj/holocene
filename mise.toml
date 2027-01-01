@@ -231,4 +231,4 @@ run = "journalctl --user -u holocene-inbox-watcher.service -f -o cat"
 [tasks."memo:test"]
 description = "Run the voice memo pipeline tests (state machine with all external hops faked, upload fact contract)"
 dir = "{{config_root}}/services"
-run = "/usr/bin/python3 -B -m unittest discover -s inbox-watcher -p 'test_*.py' && /usr/bin/python3 -B -m unittest discover -s upload-proxy -p 'test_*.py'"
+run = "PYTHONPATH=inbox-watcher MEMO_NATS_MONITOR_URL=http://127.0.0.1:1 /usr/bin/python3 -B -m unittest discover -s inbox-watcher -p 'test_*.py' && /usr/bin/python3 -B -m unittest discover -s upload-proxy -p 'test_*.py'"

@@ -502,8 +502,13 @@ def build(key: str) -> tuple[list[Hop], dict]:
 
     # 1. S3 object
     st = None
+    text = c.is_text_memo(key)
+    if text:  # a spoken answer arrives as words through the API: there is no object and no upload to look for
+        hops.append(Hop("spoken_answer", OK if rec else MISSING, c.parse_iso((rec or {}).get("uploaded_at")),
+                        f"{key}  {(rec or {}).get('size')} bytes of text, no recording" if rec
+                        else "the watcher has no record of this spoken answer"))
     try:
-        st = c.s3_stat(key)
+        st = None if text else c.s3_stat(key)
     except Exception as e:  # noqa: BLE001
         hops.append(Hop("s3_object", UNKNOWN, detail=f"mc stat error: {e}"))
     if st:
@@ -513,8 +518,10 @@ def build(key: str) -> tuple[list[Hop], dict]:
 
     # 2. upload proxy log line
     try:
-        ts, line = upload_log_line(key, memo_id)
-        if ts:
+        ts, line = (None, None) if text else upload_log_line(key, memo_id)
+        if text:
+            pass
+        elif ts:
             hops.append(Hop("upload_proxy_log", OK, c.parse_iso(ts), line[:160], optional=True))
         else:
             hops.append(Hop("upload_proxy_log", MISSING, detail=line or f"no line mentioning the key in `docker logs {c.UPLOAD_CONTAINER}` "
@@ -1006,7 +1013,7 @@ def verdict(hops: list[Hop], ctx: dict) -> tuple[str, bool]:
             ctx["in_progress"] = True
             return f"IN PROGRESS {busy} (not stopped: waiting on {h.name})", False
         return f"STOPPED AT {h.name}: {h.detail}{stage_hint}", False
-    s3 = next((h for h in hops if h.name == "s3_object"), None)
+    s3 = next((h for h in hops if h.name in ("s3_object", "spoken_answer")), None)
     end = next((h for h in hops if h.name == "reply_object" and h.ts), None)
     if s3 and s3.ts and end and end.ts:
         pad = next((h for h in hops if h.name == "played_on_pad" and h.status == OK and h.ts), None)
@@ -1093,15 +1100,23 @@ def render(hops: list[Hop], ctx: dict) -> None:
         print(f"\ntiming   {timing}")
 
 
+def text_memos() -> list[dict]:
+    """The spoken answers the watcher holds, shaped like the bucket listing (they have no object there)."""
+    return [{"key": k, "size": m.get("size"), "last_modified": c.parse_iso(m.get("uploaded_at"))}
+            for k, m in (watcher_state().get("memos") or {}).items() if c.is_text_memo(k) and m.get("uploaded_at")]
+
+
 def resolve_key(arg: str) -> str:
     if arg == "latest":
-        objs = c.s3_list_inbox()
+        objs = c.s3_list_inbox() + text_memos()
         if not objs:
             raise SystemExit("inbox is empty")
         return max(objs, key=lambda o: o["last_modified"])["key"]
     if arg.startswith(f"{c.INBOX_PREFIX}/"):
         return arg
-    key = c.s3_find_inbox_key(arg)
+    frag = arg.strip().lower()
+    key = next((o["key"] for o in text_memos() if c.memo_id_for(o["key"]).startswith(frag) or o["key"].endswith("/" + frag)), None)
+    key = key or c.s3_find_inbox_key(arg)
     if not key and re.fullmatch(r"[0-9a-fA-F-]{8,36}", arg):
         # The object may be gone (deleted, or never existed: a phantom key). The bus still remembers it.
         try:
@@ -1225,7 +1240,7 @@ def furthest(events: list[dict], rec: dict | None) -> str:
 
 
 def cmd_list(args) -> int:
-    objs = sorted(c.s3_list_inbox(), key=lambda o: o["last_modified"], reverse=True)[: args.n]
+    objs = sorted(c.s3_list_inbox() + text_memos(), key=lambda o: o["last_modified"], reverse=True)[: args.n]
     print(f"{'time (UTC)':<21} {'agent':<16} {'memo_id':<10} {'lane':<12} {'furthest stage':<26} key")
     for o in objs:
         mid = c.memo_id_for(o["key"])
