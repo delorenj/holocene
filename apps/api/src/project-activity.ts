@@ -78,8 +78,6 @@ export type ProjectActivityDeps = {
   declaration(project: ProjectRecord): Promise<{ raw?: string; commit: string }>;
   events(afterIso: string, limit: number): EventRead;
   sourceRecord?(id: string): { id: string; type: string; time: string | null; producer: string | null; source: string | null; cursor: number; collectedAt: string } | null;
-  collectionCursor?(): number;
-  collectionGeneration?(): string;
   sourceTarget?(fromIso: string, nowMs: number, projects: ProjectRecord[], id: string): Promise<TargetAnswer & Omit<EventRead, "rows" | "capped">>;
   /** Attributed work for the window. Defaults to attributing `events` rows in process. */
   work?(fromIso: string, nowMs: number, projects: ProjectRecord[]): Promise<WorkRead>;
@@ -128,6 +126,8 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
       }
     } catch { /* An unreadable marker is still a gap, not observation proof. */ }
     if (store.meta("history_gap") && !historyGapAt) historyGapAt = afterIso;
+    // Events were missed before the gap was noticed; a gap noticed before this window opened is not in it.
+    if (historyGapAt && Date.parse(historyGapAt) < Date.parse(afterIso)) historyGapAt = undefined;
     const policy = retentionFromEnv();
     // Per-work-type retention lower bounds, not oldest any-type (durable repo
     // facts outlive telemetry). Sparse/missing types cannot prove continuity.
@@ -151,7 +151,7 @@ export function storeEventMeta(store: EventStore, afterIso: string, observation?
  * or through the reader thread for the live store. Freshness metadata is read after the answer. */
 export function storeWork(store: EventStore, opts: { observation?: () => CollectionObservation; thread?: boolean; maxRows?: number; scratchBase?: string } = {}): NonNullable<ProjectActivityDeps["work"]> & { target: NonNullable<ProjectActivityDeps["sourceTarget"]>; warm?(fromIso: string): void; close?(): Promise<void> } {
   if (!opts.thread) {
-    const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows, sourceProof: true });
+    const local = cachedWork(store, { untilComplete: true, maxRows: opts.maxRows });
     return Object.assign(async (fromIso: string, nowMs: number, projects: ProjectRecord[]) => {
       const answer = local.answer({ fromIso, nowMs, projects });
       return { summary: answer.summary, capped: !answer.complete, warming: !answer.complete && !answer.truncated, reader: { heldRows: answer.rows, materializedRows: answer.materializedRows, ms: answer.ms }, ...storeEventMeta(store, fromIso, opts.observation) };
@@ -197,8 +197,8 @@ export function defaultProjectActivityDeps(sources: {
   work.warm?.(new Date(Date.now() - WORK_WINDOW_MS).toISOString());
   return {
     projects: sources.projects, crank: defaultCrankReader(), declaration: committedDeclaration,
-    events: storeEvents(sources.store, sources.collection), sourceRecord: storeSourceRecord(sources.store), collectionCursor: () => sources.store.cursor,
-    collectionGeneration: () => `${sources.store.db.prepare("PRAGMA data_version").get()!.data_version}:${sources.store.db.prepare("SELECT total_changes() AS n").get()!.n}`, sourceTarget: work.target, work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
+    events: storeEvents(sources.store, sources.collection), sourceRecord: storeSourceRecord(sources.store),
+    sourceTarget: work.target, work, serveStaleMs: SNAPSHOT_MAX_AGE_MS, snapshotTtlMs: LIVE_SNAPSHOT_TTL_MS,
     boardUrl: (p) => p.boardId && p.workspace ? `${planeUrl}/${p.workspace}/projects/${p.boardId}/issues/` : undefined,
     now: Date.now, close: async () => { await work.close?.(); }
   };
@@ -315,7 +315,6 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
   async function collect() {
     const now = deps.now();
     const fromIso = new Date(now - WORK_WINDOW_MS).toISOString();
-    const cursorBefore = deps.collectionCursor?.(), generationBefore = deps.collectionGeneration?.();
     const [reg, cr] = await Promise.all([registry(now), crank(now)]);
     const keys = new Set(reg.projects.map((p) => `${p.id}:${p.repoPath}`));
     for (const key of modeCache.keys()) if (!keys.has(key)) modeCache.delete(key);
@@ -341,7 +340,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       ...("ms" in time ? { snapshotAt: read.lastEventAt, ageSeconds: Math.max(0, Math.floor((readNow - time.ms) / 1000)) } : {})
     };
     const sources: ProjectSources = { registry: reg.source, crank: cr.source, events };
-    return { now, fromIso, reg, attribution, presence, coverage, sources, cursorBefore, cursorAfter: deps.collectionCursor?.(), generationBefore, generationAfter: deps.collectionGeneration?.() };
+    return { now, fromIso, reg, attribution, presence, coverage, sources };
   }
   // One bounded source snapshot for ALL routes/windows. Mixed concurrent GETs
   // share the executable/registry/event read and the same observation time.
@@ -350,12 +349,11 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
   let inflight: Promise<Snapshot> | undefined;
   async function snapshot(): Promise<Snapshot> {
     const age = cached ? deps.now() - cached.at : Infinity;
-    const changed = !!cached && ((deps.collectionCursor && cached.value.cursorAfter !== deps.collectionCursor()) || (deps.collectionGeneration && cached.value.generationAfter !== deps.collectionGeneration()));
-    if (!changed && age < (deps.snapshotTtlMs ?? CACHE_TTL_MS)) return cached!.value;
+    if (age < (deps.snapshotTtlMs ?? CACHE_TTL_MS)) return cached!.value;
     inflight ??= collect().then((value) => { cached = { at: deps.now(), value }; return value; }).finally(() => { inflight = undefined; });
     // Attribution of a busy window takes seconds on the reader thread: keep serving the
     // last snapshot while the next one is computed, as long as it is recent.
-    if (!changed && cached && age < (deps.serveStaleMs ?? 0)) { inflight.catch(() => undefined); return cached.value; }
+    if (cached && age < (deps.serveStaleMs ?? 0)) { inflight.catch(() => undefined); return cached.value; }
     return inflight;
   }
   let listCache: { snapshot: Snapshot; value: ProjectActivityPayload } | undefined;
@@ -411,40 +409,31 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
     return { generatedAt: new Date(s.now).toISOString(), source: s.sources.registry,
       projects: s.reg.projects.map(({ id, name }) => ({ id, name })), conflicts: s.reg.conflicts };
   }
-  // Source inspection never starts a fleet-wide attribution. It requires the
-  // already-built timeline snapshot and revalidates its cursor and registry.
+  // Source inspection never starts a fleet-wide attribution and never leans on the page's
+  // snapshot: the reader re-attributes the one fact from its causal component as of now. The bus
+  // never pauses, so new unrelated events must not refuse it (HOLOC-133).
   const registryIdentity = (projects: ProjectRecord[]) => JSON.stringify(projects.map(p => [p.id, p.repoPath]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
   async function source(segment: string, window: TimelineWindow, id: string) {
     const parsed = parseProjectSegment(segment);
     if ("error" in parsed || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(id)) return { status: 400, error: "Invalid source identity." };
     try {
-      if (!deps.collectionCursor || !deps.sourceRecord || !deps.sourceTarget) return { status: 503, error: "Source unavailable." };
-      const before = deps.collectionCursor(), generation = deps.collectionGeneration?.();
-      const s = cached?.value;
-      if (!s || s.cursorBefore !== before || s.cursorAfter !== before || (deps.collectionGeneration && (s.generationBefore !== generation || s.generationAfter !== generation)) || deps.now() - cached!.at >= (deps.snapshotTtlMs ?? CACHE_TTL_MS))
-        return { status: 503, error: "Timeline proof unavailable or changed; refresh." };
-      if (s.reg.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting project identity." };
-      if (s.sources.registry.state !== "ok" || s.sources.events.state !== "ok" || s.coverage.capped)
-        return { status: 503, error: "Source stale, partial or changing; retry." };
-      if (!s.reg.projects.some(p => p.id === parsed.id)) return { status: 404, error: "Project unavailable." };
-      const selectedWindow = s.attribution.byProject.get(parsed.id)?.windows[window];
-      if (selectedWindow && selectedWindow.total > selectedWindow.facts.length)
-        return { status: 503, error: "Source window sampled; retry with a narrower window." };
-      const matches = selectedWindow?.facts.filter(f => f.id === id) ?? [];
-      if (matches.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
-      const target = await deps.sourceTarget(s.fromIso, deps.now(), s.reg.projects, id);
-      const current = await registry(deps.now());
+      if (!deps.sourceRecord || !deps.sourceTarget) return { status: 503, error: "Source unavailable." };
+      const before = await registry(deps.now());
+      if (before.conflicts.includes(parsed.id)) return { status: 409, error: "Conflicting project identity." };
+      if (before.source.state !== "ok") return { status: 503, error: "Project registry unavailable; retry." };
+      if (!before.projects.some(p => p.id === parsed.id)) return { status: 404, error: "Project unavailable." };
+      const asked = deps.now();
+      const target = await deps.sourceTarget(new Date(asked - WORK_WINDOW_MS).toISOString(), asked, before.projects, id);
+      const after = await registry(deps.now());
       const now = deps.now(), observed = validFactTime(target.lastEventAt, now);
-      if (cached?.value !== s || now - cached.at >= (deps.snapshotTtlMs ?? CACHE_TTL_MS) || current.source.state !== "ok" || registryIdentity(current.projects) !== registryIdentity(s.reg.projects) ||
-          deps.collectionCursor() !== before || (deps.collectionGeneration && deps.collectionGeneration() !== generation) || !target.complete || target.historyGapAt || target.collection?.state !== "live" ||
-          target.collection.catching_up || target.collection.pending !== 0 || !("ms" in observed) || now - observed.ms > SOURCE_STALE_MS)
+      if (after.source.state !== "ok" || registryIdentity(after.projects) !== registryIdentity(before.projects) || !target.complete || target.historyGapAt ||
+          target.collection?.state !== "live" || target.collection.catching_up || target.collection.pending !== 0 || !("ms" in observed) || now - observed.ms > SOURCE_STALE_MS)
         return { status: 503, error: "Source stale, partial or changing; retry." };
-      const fact = matches[0], found = target.facts;
-      if (found.length !== 1 || found[0].projectId !== parsed.id || JSON.stringify(found[0].fact) !== JSON.stringify(fact))
-        return { status: 409, error: "Source attribution changed; refresh." };
-      const row = deps.sourceRecord(id);
-      if (!row || (deps.collectionGeneration && deps.collectionGeneration() !== generation) || row.type !== fact.type || !row.time || Date.parse(row.time) !== Date.parse(fact.at) ||
-          Date.parse(fact.at) < now - TIMELINE_WINDOW_MS[window] || Date.parse(fact.at) > now || deps.collectionCursor() !== before)
+      const found = target.facts.filter(f => f.projectId === parsed.id);
+      if (found.length !== 1 || target.facts.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
+      const fact = found[0].fact, row = deps.sourceRecord(id);
+      if (!row || row.type !== fact.type || !row.time || Date.parse(row.time) !== Date.parse(fact.at) ||
+          Date.parse(fact.at) < now - TIMELINE_WINDOW_MS[window] || Date.parse(fact.at) > now)
         return { status: 409, error: "Source expired or changed; retry." };
       return { projectId: parsed.id, id: fact.id, type: fact.type, at: fact.at, actor: fact.actor, basis: fact.basis,
         kind: fact.kind, outcome: fact.outcome, ...(fact.taskKey ? { taskKey: fact.taskKey } : {}),

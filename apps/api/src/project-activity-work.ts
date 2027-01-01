@@ -46,47 +46,32 @@ export type WorkAnswer = { summary: WorkSummary; complete: boolean; truncated: b
 export type TargetAnswer = ReturnType<ReturnType<typeof cachedWork>["target"]>;
 
 /** Scalar indexing is incremental and time-retained. Every answer streams the
- * index in complete causal components into bounded per-project summaries. */
-export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; chunk?: number; maxRows?: number; scratchRoot?: string; sourceProof?: boolean } = {}) {
+ * index in complete causal components into bounded per-project summaries.
+ * Event rows are only ever added or pruned, and index.sync notices a prune by
+ * count, so a write elsewhere in the database never discards the index: on a
+ * live bus that would keep it from ever finishing (HOLOC-133). */
+export function cachedWork(store: EventStore, opts: { untilComplete?: boolean; chunk?: number; maxRows?: number; scratchRoot?: string } = {}) {
   const index = new WorkIndex(store, opts.chunk, opts.maxRows, opts.scratchRoot);
   // The window slides with the clock: background steps ask for the window ending now,
   // not the one the last request saw, or a pruned-by-retention edge would look like a deletion.
   let seen: { fromMs: number; at: number } | undefined;
   const slid = () => new Date(seen!.fromMs + Date.now() - seen!.at).toISOString();
-  // SQLite data_version is local to this connection, so compare it only here.
-  // total_changes covers writes through the same connection (including :memory:).
-  const generation = () => `${store.db.prepare("PRAGMA data_version").get()!.data_version}:${store.db.prepare("SELECT total_changes() AS n").get()!.n}`;
-  let proof: { generation: string; cursor: number; fromIso: string } | undefined;
-  let indexedGeneration: string | undefined;
-  const prepare = () => {
-    const g = generation(), cursor = store.cursor;
-    if (opts.sourceProof && indexedGeneration !== undefined && g !== indexedGeneration) index.invalidate();
-    indexedGeneration = g;
-    return { g, cursor };
-  };
   return {
     get rebuilds() { return index.rebuilds; },
     answer(req: WorkRequest): WorkAnswer {
       const started = performance.now(); seen = { fromMs: Date.parse(req.fromIso), at: Date.now() };
-      const before = prepare(); proof = undefined;
       const state = index.sync(req.fromIso, opts.untilComplete ? Infinity : BACKFILL_SLICE_MS);
       const answer = index.summarize(req, Date.now() + REQUEST_TIMEOUT_MS - BACKFILL_SLICE_MS);
-      const stable = before.g === generation() && before.cursor === store.cursor;
-      if (state.complete && stable) proof = { generation: before.g, cursor: before.cursor, fromIso: req.fromIso };
-      return { ...answer, complete: state.complete && (!opts.sourceProof || stable), truncated: false, ms: Math.round(performance.now() - started) };
+      return { ...answer, complete: state.complete, truncated: false, ms: Math.round(performance.now() - started) };
     },
+    /** One fact, attributed from its own causal component on an index caught up to this moment. */
     target(req: WorkRequest, id: string) {
-      const started = performance.now();
-      const valid = () => !!proof && proof.fromIso === req.fromIso && proof.generation === generation() && proof.cursor === store.cursor;
-      if (!valid()) return { facts: [], rows: 0, complete: false, ms: Math.round(performance.now() - started), readerOps: { ...index.stats } };
-      const result = index.target(req, id);
-      return { ...result, complete: valid(), ms: Math.round(performance.now() - started), readerOps: { ...index.stats } };
+      const started = performance.now(); seen = { fromMs: Date.parse(req.fromIso), at: Date.now() };
+      const state = index.sync(req.fromIso, opts.untilComplete ? Infinity : BACKFILL_SLICE_MS);
+      const result = state.complete ? index.target(req, id) : { facts: [], rows: 0 };
+      return { ...result, complete: state.complete, ms: Math.round(performance.now() - started), readerOps: { ...index.stats } };
     },
-    step(): boolean {
-      if (seen === undefined) return false;
-      if (proof) return false;
-      prepare(); return !index.sync(slid(), 1).complete;
-    },
+    step(): boolean { return seen !== undefined && !index.sync(slid(), 1).complete; },
     warm(from: string) { seen = { fromMs: Date.parse(from), at: Date.now() }; index.sync(from, 0); },
     close() { index.close(); }
   };
