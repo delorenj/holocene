@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import { EventStore } from "./event-store.js";
+import { cachedWork } from "./project-activity-work.js";
 import { registerHttpPolicy } from "./http-policy.js";
 import { createProjectActivity, defaultProjectActivityDeps, registerProjectActivityRoutes, storeEvents, storeSourceRecord, storeWork } from "./project-activity.js";
 
@@ -26,7 +27,7 @@ test("source GET enforces identity, membership, freshness and strict metadata al
   store.ingest({ stream: "fixture", sequence: 1, subject: "fixture", data: new TextEncoder().encode(JSON.stringify(envelope)) });
   const observation = () => ({ state: "live", catching_up: false, pending: 0 });
   const work = storeWork(store, { observation });
-  const deps = { projects: async () => ({ projects: [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }, { id: "beta", name: "Beta", repoPath: "/repos/beta", indexed: true }] }), crank: async () => "[]", declaration: async () => ({ commit: "x" }), events: storeEvents(store, observation), work, sourceTarget: work.target, sourceRecord: storeSourceRecord(store), collectionCursor: () => store.cursor, now: () => Date.now() };
+  const deps = { projects: async () => ({ projects: [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }, { id: "beta", name: "Beta", repoPath: "/repos/beta", indexed: true }] }), crank: async () => "[]", declaration: async () => ({ commit: "x" }), events: storeEvents(store, observation), work, sourceTarget: work.target, sourceRecord: storeSourceRecord(store), now: () => Date.now() };
   const app = Fastify(); registerProjectActivityRoutes(app, createProjectActivity(deps), auth); registerHttpPolicy(app);
   const path = "/api/modules/project-activity/alpha/source/24h/event-1";
   try {
@@ -42,16 +43,17 @@ test("source GET enforces identity, membership, freshness and strict metadata al
     store.db.prepare("UPDATE events SET collected_at=? WHERE event_id=?").run(new Date(Date.now() - 180_000).toISOString(), "event-1");
     assert.equal((await app.inject({ url: path, headers })).statusCode, 503, "stale collection fails closed");
     store.db.prepare("UPDATE events SET collected_at=? WHERE event_id=?").run(new Date().toISOString(), "event-1");
-    deps.collectionCursor = () => store.cursor + Math.random();
-    assert.equal((await app.inject({ url: path, headers })).statusCode, 503, "changing collection fails closed");
-    deps.collectionCursor = () => store.cursor;
+    store.setMeta("history_gap", JSON.stringify({ detected_at: new Date(Date.now() - 3600_000).toISOString() }));
+    assert.equal((await app.inject({ url: path, headers })).statusCode, 503, "a gap inside the window fails closed");
+    store.setMeta("history_gap", JSON.stringify({ detected_at: new Date(Date.now() - 5 * 86400_000).toISOString() }));
+    assert.equal((await app.inject({ url: path, headers })).statusCode, 200, "a gap from before the window does not hide it");
     assert.notEqual((await app.inject({ url: path + "?x=1", headers })).statusCode, 200);
     store.db.prepare("DELETE FROM events WHERE event_id=?").run("event-1");
     assert.notEqual((await app.inject({ url: path, headers })).statusCode, 200);
   } finally { await app.close(); store.close(); }
 });
 
-test("source refuses registry remaps and sampled windows, coalescing concurrent reads", async () => {
+test("source refuses registry remaps and answers a shown fact of a sampled, moving window", async () => {
   const store = new EventStore(":memory:");
   const ingest = (id: string, offset = 10_000) => {
     const envelope = { id, type: "bloodbank.conversation.turn.completed", time: new Date(Date.now() - offset).toISOString(), producer: "hermes-agent:director", source: "fixture", data: { working_directory: "/repos/alpha", prompt: "PRIVATE_PROMPT" } };
@@ -62,7 +64,7 @@ test("source refuses registry remaps and sampled windows, coalescing concurrent 
   const realWork = storeWork(store, { observation });
   let projects = [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }, { id: "beta", name: "Beta", repoPath: "/repos/beta", indexed: true }];
   let gate: Promise<void> | undefined, entered: (() => void) | undefined, executions = 0;
-  const deps = { projects: async () => ({ projects: projects.map(p => ({ ...p })) }), crank: async () => "[]", declaration: async () => ({ commit: "x" }), events: storeEvents(store, observation), work: async (...args: Parameters<typeof realWork>) => { executions++; return realWork(...args); }, sourceTarget: async (...args: Parameters<typeof realWork.target>) => { entered?.(); await gate; return realWork.target(...args); }, sourceRecord: storeSourceRecord(store), collectionCursor: () => store.cursor, now: () => Date.now() };
+  const deps = { projects: async () => ({ projects: projects.map(p => ({ ...p })) }), crank: async () => "[]", declaration: async () => ({ commit: "x" }), events: storeEvents(store, observation), work: async (...args: Parameters<typeof realWork>) => { executions++; return realWork(...args); }, sourceTarget: async (...args: Parameters<typeof realWork.target>) => { entered?.(); await gate; return realWork.target(...args); }, sourceRecord: storeSourceRecord(store), now: () => Date.now() };
   const app = Fastify(); registerProjectActivityRoutes(app, createProjectActivity(deps), auth); registerHttpPolicy(app);
   const path = "/api/modules/project-activity/alpha/source/24h/event-1";
   const request = (url = path) => app.inject({ url, headers });
@@ -80,12 +82,12 @@ test("source refuses registry remaps and sampled windows, coalescing concurrent 
     const results = await Promise.all([request(), request(), request()]);
     assert.ok(results.every(r => r.statusCode === 200)); assert.equal(executions - startCount, 0);
     for (let i = 0; i < 501; i++) ingest(`burst-${i}`, 20_000);
-    assert.equal((await request()).statusCode, 503, "cursor change invalidates the prior timeline");
+    assert.equal((await request()).statusCode, 200, "new events elsewhere do not refuse a selected fact");
     await new Promise(resolve => setTimeout(resolve, 5100));
     const timeline = await app.inject({ url: "/api/modules/project-activity/alpha/timeline?window=24h" });
     assert.equal(timeline.statusCode, 200); assert.equal(timeline.json().workCapped, true);
     const selected = timeline.json().work[0].id as string;
-    assert.equal((await request(path.replace("event-1", selected))).statusCode, 503);
+    assert.equal((await request(path.replace("event-1", selected))).statusCode, 200, "a fact the sampled timeline shows can be inspected");
   } finally { await app.close(); await realWork.close?.(); store.close(); }
 });
 
@@ -122,7 +124,7 @@ test("targeted source reader works through the file-backed reader thread", async
   } finally { await work.close?.(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("file worker route refreshes proof on unrelated append without source range traversals", async () => {
+test("file worker route keeps answering while unrelated events arrive, without summarizing the window", async () => {
   const dir = mkdtempSync(join(tmpdir(), "holoc133-route-")); const store = new EventStore(join(dir, "events.sqlite"));
   let seq = 0;
   const put = (id: string, type: string, data: object, extra: object = {}) => {
@@ -147,18 +149,35 @@ test("file worker route refreshes proof on unrelated append without source range
     const simultaneous = await Promise.all([get(source), get(source), get(source)]);
     assert.ok(simultaneous.every(r => r.statusCode === 200));
     for (const result of measurements.slice(-3)) {
-      assert.equal(result.rows, 2); assert.equal(result.readerOps.sync, baseline.readerOps.sync); assert.equal(result.readerOps.summarize, baseline.readerOps.summarize);
+      assert.equal(result.rows, 2); assert.equal(result.readerOps.summarize, baseline.readerOps.summarize);
     }
     for (let i = 0; i < 3; i++) {
       put(`extra-${i}`, "bloodbank.conversation.turn.completed", { working_directory: "/repos/beta" });
-      assert.equal((await get(source)).statusCode, 503);
-      const fresh = await get(timeline); assert.equal(fresh.statusCode, 200); assert.ok(fresh.json().work.some((f: { id: string }) => f.id === "child"));
-      const recovered = await get(source); assert.equal(recovered.statusCode, 200, recovered.body);
-      const before = measurements.at(-1)!.readerOps; assert.equal((await get(source)).statusCode, 200);
-      const after = measurements.at(-1)!.readerOps; assert.equal(after.sync, before.sync); assert.equal(after.summarize, before.summarize);
+      const answered = await get(source); assert.equal(answered.statusCode, 200, answered.body);
+      assert.equal(measurements.at(-1)!.readerOps.summarize, baseline.readerOps.summarize);
     }
     store.db.prepare("DELETE FROM events WHERE event_id=?").run("anchor");
     assert.notEqual((await get(source)).statusCode, 200);
     await get(timeline); assert.notEqual((await get(source)).statusCode, 200);
   } finally { await app.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the reader finishes loading while another connection keeps writing, and never rebuilds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "holoc133-live-")); const path = join(dir, "events.sqlite"); const store = new EventStore(path);
+  let seq = 0;
+  const put = () => { const id = `live-${++seq}`;
+    store.ingest({ stream: "fixture", sequence: seq, subject: "fixture", data: new TextEncoder().encode(JSON.stringify({ id, type: "bloodbank.conversation.turn.completed", time: new Date(Date.now() - 1000).toISOString(), producer: "fixture", data: { working_directory: "/repos/alpha" } })) }); };
+  for (let i = 0; i < 400; i++) put();
+  const reader = new EventStore(path, { readOnly: true });
+  const work = cachedWork(reader, { chunk: 20, scratchRoot: dir });
+  const projects = [{ id: "alpha", name: "Alpha", repoPath: "/repos/alpha", indexed: true }];
+  try {
+    work.warm(new Date(Date.now() - 3 * 86400_000).toISOString());
+    let steps = 0;
+    do { put(); steps++; } while (work.step() && steps < 2000);
+    assert.ok(steps < 2000, "the backward read completes on a moving store");
+    put();
+    const target = work.target({ fromIso: new Date(Date.now() - 3 * 86400_000).toISOString(), nowMs: Date.now(), projects }, "live-1");
+    assert.equal(target.complete, true); assert.equal(target.facts[0]?.projectId, "alpha"); assert.equal(work.rebuilds, 0);
+  } finally { work.close(); reader.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

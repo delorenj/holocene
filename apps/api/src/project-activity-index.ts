@@ -79,7 +79,6 @@ export class WorkIndex {
       this.db.exec("COMMIT");
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
-  invalidate() { this.reset(this.store.cursor); this.rebuilds++; }
   private reset(head: number) {
     this.db.exec("DELETE FROM facts; DELETE FROM keys"); this.low = head + 1; this.high = head;
   }
