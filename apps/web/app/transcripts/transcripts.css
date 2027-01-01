@@ -142,7 +142,7 @@
 
 .hub-root .tr-row-head {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr) auto;
+  grid-template-columns: 172px minmax(0, 1fr) auto;
   gap: 4px 14px;
   align-items: start;
   width: 100%;
