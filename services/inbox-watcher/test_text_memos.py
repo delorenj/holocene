@@ -88,6 +88,16 @@ class TextMemos(ConverseHarness, unittest.TestCase):
         self.ticks()
         self.assertEqual(len(self.cmds(body["key"])), 1)
 
+    def test_the_words_stay_out_of_the_service_log(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            _, body = self.answer("the gate code is 4417")
+            self.w.discover_text_memos()
+            m = self.state.memos[body["key"]]
+            self.tick_until(lambda: m["stage"] == "await_agent")
+        self.assertIn("transcribed", out.getvalue())
+        self.assertNotIn("4417", out.getvalue())
+
     def test_the_fast_desk_takes_it_like_any_car_memo(self):
         self.flag(mode="on", agents=AGENT, routes=self.routes)
         self.hyper.decision = decision(say="Option two it is.")

@@ -2546,7 +2546,8 @@ class Watcher:
         route = self.converse_route(m)
         self.done_stage(m, "transcribed", "converse" if route == "on" else "dispatch", ms=took * 1000, chars=len(text),
                         audio_s=meta.get("duration_seconds") or w["audio_s"], model=meta.get("model"),
-                        backend=meta.get("backend"), device=meta.get("device"), text=text[:120])
+                        backend=meta.get("backend"), device=meta.get("device"),
+                        text=None if m.get("text_request_id") else text[:120])  # the car promised these words go to the agent only
         if route == "shadow":
             self.start_shadow(m)
 

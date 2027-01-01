@@ -4,7 +4,7 @@ import { durableGet, durableSet } from './durable'
 import { type Capture, meter01, normCapture, round1, silenceAction, toDb } from './capture'
 import { InFlight, UploadRejected, isFinalRefusal, rejectionCode, rejectionReason, rejectionText, replyExt, retryable, stripDataUrl, REJECTED_RETRY_MS } from './flight'
 import { type Agent, type RosterMeta, type SpeakEvent, type Speaking, ROSTER_URL, avatarRetryDelay, driveTiles, normRoster, replyPollMs, restoreSelection, rosterGeneratedAt, rosterStaleness, sameRoster, savedAgentId, serverClockOffset, speakNext, step, stalenessText } from './roster'
-import { drainDrive, offerDrive, withdrawDrive } from './drive-reply'
+import { driveDrainer, offerDrive, withdrawDrive } from './drive-reply'
 import { type Conv, type MemoStatus, elapsedSeconds, isFinal, keyDay, mayPlayProgress, newestProgress, normStatus, progressPrefix, statusKey, statusLine } from './status'
 import { displayStatus, humanStatus, limitLabel, statusCode } from './display'
 import { convReplyUnit, noteConv, onDeferred } from './convo'
@@ -1588,10 +1588,11 @@ function App() {
   // Native replies have no browser autoplay gate. Browser mount tries quietly; a real key retries if blocked.
   useEffect(() => { void unlockAudio(false) }, [unlockAudio])
 
+  const drainer = useRef(driveDrainer())
   const driveDrain = async () => {
     await ready.current
     const w = window as any
-    await drainDrive(w.HoloceneNative, w.__hnDigestNonce, async memo => {
+    await drainer.current(w.HoloceneNative, w.__hnDigestNonce, async memo => {
       const day = keyDay(memo.key)
       if (!day) return false
       setLedger(own(ledger.current, memo.memo_id, Date.now()))
@@ -1614,10 +1615,9 @@ function App() {
         }
         pump.current()
       } catch { return false }
-      if (!(await putCommitted('ledger', ledger.current))) return false
       noteSent()
       return true
-    })
+    }, () => putCommitted('ledger', ledger.current))
   }
   const driveDrainRef = useRef(driveDrain)
   driveDrainRef.current = driveDrain

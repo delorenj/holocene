@@ -88,7 +88,11 @@ internal class DriveReplyHost private constructor(private val context: Context) 
     /** The answer is stored before anything else happens. False when there is nothing to send. */
     fun answered(requestId: String, words: String): Boolean {
         val offer = replies.find(requestId)
-        return when (replies.answer(requestId, words, System.currentTimeMillis())) {
+        // The retry job comes first: if the process dies right after the words are stored, something still sends them.
+        // Without a stored answer that job finds nothing to do.
+        val now = System.currentTimeMillis()
+        offer?.takeIf { it.state == DriveReplies.State.OPEN || it.state == DriveReplies.State.CLOSED }?.let { schedule(it.copy(spokenAt = now), null) }
+        return when (replies.answer(requestId, words, now)) {
             DriveReplies.Answer.STORED -> { offer?.let { takeDown(it.agent) }; true }
             DriveReplies.Answer.REPEATED -> false
             DriveReplies.Answer.REFUSED -> { notSent(offer); false }
@@ -99,7 +103,6 @@ internal class DriveReplyHost private constructor(private val context: Context) 
     fun sendNow(done: () -> Unit) {
         val ended = AtomicBoolean()
         val finish = { if (ended.compareAndSet(false, true)) done() }
-        replies.unsent().firstOrNull()?.let { schedule(it, null) }
         Handler(Looper.getMainLooper()).postDelayed({ finish() }, BROADCAST_BUDGET_MS)
         worker.execute { deliver(null); finish() }
     }

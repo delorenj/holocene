@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { drainDrive, offerDrive, withdrawDrive } from './drive-reply.ts'
+import { drainDrive, driveDrainer, offerDrive, withdrawDrive } from './drive-reply.ts'
 import { emptyLedger, own } from './ledger.ts'
 
 const memo = '12345678-1234-1234-1234-123456789abc'
@@ -35,4 +35,26 @@ test('acknowledges only after durable acceptance and retries failures', async ()
   await drainDrive(host, 'nonce', async got => { assert.deepEqual(got, row); return true })
   assert.deepEqual(ack, [memo])
   await drainDrive(undefined, undefined, async () => { throw Error('must not run') })
+})
+
+test('an answer is taken over once, however often the page wakes or the commit fails', async () => {
+  const ack: string[] = [], taken: string[] = []
+  let commits = [false, true]
+  const host = { driveReplyVersion: () => 1, pendingDriveMemos: () => JSON.stringify([row]), ackDriveMemo: (id: string) => ack.push(id) }
+  const drain = driveDrainer()
+  const run = () => drain(host, 'nonce', async got => { taken.push(got.memo_id); await Promise.resolve(); return true }, async () => commits.shift()!)
+  await Promise.all([run(), run()])
+  assert.deepEqual([taken, ack], [[memo], []])
+  await run()
+  assert.deepEqual([taken, ack], [[memo], [memo]])
+})
+
+test('an answer that could not be taken over is tried again', async () => {
+  const ack: string[] = [], answers = [false, true]
+  const host = { driveReplyVersion: () => 1, pendingDriveMemos: () => JSON.stringify([row]), ackDriveMemo: (id: string) => ack.push(id) }
+  const drain = driveDrainer(), run = () => drain(host, 'nonce', async () => answers.shift()!, async () => true)
+  await run()
+  assert.deepEqual(ack, [])
+  await run()
+  assert.deepEqual(ack, [memo])
 })

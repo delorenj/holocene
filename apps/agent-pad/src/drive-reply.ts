@@ -21,6 +21,22 @@ export function withdrawDrive(host: DriveBridge | undefined, nonce: unknown, key
   const bridge = driveBridge(host, nonce)
   try { bridge?.host.withdrawDriveReply?.(key, bridge.nonce) } catch { /* host independently enforces withdrawal */ }
 }
+/**
+ * One drain at a time, and each answer is taken over once per page. Taking it reopens the agent's reply for playback, so a
+ * second take (two wake-ups at once, or a commit that failed after the first) would play the same reply again.
+ */
+export function driveDrainer() {
+  const taken = new Set<string>()
+  let running: Promise<void> | null = null
+  return (host: DriveBridge | undefined, nonce: unknown, take: (memo: DriveMemo) => Promise<boolean>, commit: () => Promise<boolean>): Promise<void> =>
+    running ??= drainDrive(host, nonce, async memo => {
+      if (!taken.has(memo.memo_id)) {
+        if (!(await take(memo))) return false
+        taken.add(memo.memo_id)
+      }
+      return commit()
+    }).finally(() => { running = null })
+}
 export async function drainDrive(host: DriveBridge | undefined, nonce: unknown, accept: (memo: DriveMemo) => Promise<boolean>): Promise<void> {
   const bridge = driveBridge(host, nonce)
   if (!bridge?.host.pendingDriveMemos || !bridge.host.ackDriveMemo) return
