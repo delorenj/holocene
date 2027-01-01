@@ -37,8 +37,13 @@ export function isEvaluationPrivatePath(url: string): boolean {
   const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   return [path, decoded].some(value => /^\/api\/modules\/evaluations\/private(?:\/|$)/i.test(value));
 }
+export function isAutoReplyPath(url: string): boolean {
+  const path = url.split("?")[0];
+  const decoded = path.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  return [path, decoded].some(value => /^\/api\/auto-reply(?:\/|$)/i.test(value));
+}
 function isRestricted(req: FastifyRequest): boolean {
-  return isEvaluationPrivatePath(req.routeOptions.url ?? "") || isEvaluationPrivatePath(req.url) || isProjectSourcePath(req.routeOptions.url ?? "") || isProjectSourcePath(req.url) || isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
+  return isAutoReplyPath(req.routeOptions.url ?? "") || isAutoReplyPath(req.url) || isEvaluationPrivatePath(req.routeOptions.url ?? "") || isEvaluationPrivatePath(req.url) || isProjectSourcePath(req.routeOptions.url ?? "") || isProjectSourcePath(req.url) || isFocusRequest(req) || isEnrollmentPath(req.routeOptions.url ?? "") || isEnrollmentPath(req.url) ||
     isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url);
 }
 /** Shared by the production server and injected route tests, not a test-only CORS approximation. */
@@ -47,7 +52,7 @@ export function registerHttpPolicy(app: FastifyInstance) {
     if (isRestricted(req)) {
       reply.header("Cache-Control", isGenesisPrivatePath(req.routeOptions.url ?? "") || isGenesisPrivatePath(req.url) ? "private, no-store" : "no-store");
       // Reject encoded aliases before the global anonymous OPTIONS short circuit, in either hook order.
-      if (noncanonicalFocusPath(req)) return reply.code(404).send({ error: "not_found" });
+      if (noncanonicalFocusPath(req) && !isAutoReplyPath(req.url)) return reply.code(404).send({ error: "not_found" });
       return;
     }
     reply.header("Access-Control-Allow-Origin", "*");

@@ -15,7 +15,7 @@ if 'holocene-pm/cache/scratch' not in str(scratch):
 work = pathlib.Path(tempfile.mkdtemp(prefix='native-boundaries-', dir=scratch))
 stubs = {
 'android/os/SystemClock.java': 'package android.os; public final class SystemClock { public static long now=1000; public static boolean advance; public static long elapsedRealtime(){long t=now;if(advance)now++;return t;} public static long uptimeMillis(){return now;} }',
-'android/os/Looper.java': 'package android.os; public class Looper { public static Looper getMainLooper(){return new Looper();} }',
+'android/os/Looper.java': 'package android.os; public class Looper { private static final Looper MAIN=new Looper(); public static Looper getMainLooper(){return MAIN;} public static Looper myLooper(){return MAIN;} }',
 'android/os/Build.java': 'package android.os; public class Build {public static String HARDWARE="fixture";}',
 'android/content/Context.java': 'package android.content; public class Context {public final android.media.AudioManager fixtureAudio=new android.media.AudioManager(); public Context getApplicationContext(){return this;} public <T> T getSystemService(Class<T> c){return c.cast(fixtureAudio);} public java.io.File getCacheDir(){return new java.io.File(System.getenv("TMPDIR"));}}',
 'android/content/ContextWrapper.java': 'package android.content; public class ContextWrapper extends Context {public ContextWrapper(Context base){}}',

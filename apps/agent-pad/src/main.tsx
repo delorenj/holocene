@@ -4,6 +4,7 @@ import { durableGet, durableSet } from './durable'
 import { type Capture, meter01, normCapture, round1, silenceAction, toDb } from './capture'
 import { InFlight, UploadRejected, isFinalRefusal, rejectionCode, rejectionReason, rejectionText, replyExt, retryable, stripDataUrl, REJECTED_RETRY_MS } from './flight'
 import { type Agent, type RosterMeta, type SpeakEvent, type Speaking, ROSTER_URL, avatarRetryDelay, driveTiles, normRoster, replyPollMs, restoreSelection, rosterGeneratedAt, rosterStaleness, sameRoster, savedAgentId, serverClockOffset, speakNext, step, stalenessText } from './roster'
+import { drainDrive, offerDrive, withdrawDrive } from './drive-reply'
 import { type Conv, type MemoStatus, elapsedSeconds, isFinal, keyDay, mayPlayProgress, newestProgress, normStatus, progressPrefix, statusKey, statusLine } from './status'
 import { displayStatus, humanStatus, limitLabel, statusCode } from './display'
 import { convReplyUnit, noteConv, onDeferred } from './convo'
@@ -16,7 +17,7 @@ import { type CallState, CALL_FETCH_MS, CALL_UNKNOWN, callShift, failsToForgive,
 import { ACTIVITY_POLL_MS, type ActivitySnapshot, fetchActivity, liveActivity, activityOrder, hiddenWorking, cueVisible } from './roster'
 import { TileStability } from './tile-stability'
 import { ActionNavigator, NavigationReadback, navigationProtocol, commandKey, normHost, readHost, sayUi, SOUND_STATUS, type DrivingAction, type HostInfo, type NavigationConfirm } from './driving'
-import { rosterDb } from './pad-store'
+import { rosterDb, putCommitted, claimOnce } from './pad-store'
 import { getOperatorObserver } from './operator'
 import { sayPrivateUi } from './private-speech'
 import { CrankGrid } from './crank-grid.tsx'
@@ -707,7 +708,13 @@ function App() {
       for (const [unit, value] of units.current) {
         if (!removed || keys.has(unit) || Object.values(value.chunks).some(key => keys.has(key))) affectedUnits.add(unit)
       }
-      if (removed) { try { n?.revokeGenerations?.(JSON.stringify(removed.generations)) } catch { /* host independently denies */ } }
+      if (removed) {
+        for (const key of keys) {
+          const unit = parseReplyKey(key)?.unit
+          if (unit) withdrawDrive(n, (window as any).__hnDigestNonce, unit)
+        }
+        try { n?.revokeGenerations?.(JSON.stringify(removed.generations)) } catch { /* host independently denies */ }
+      }
       else {
         try { n?.invalidateWithdrawalAuthority?.() } catch { /* host independently denies */ }
         try { n?.stopReply?.() } catch { /* legacy host */ }
@@ -934,6 +941,18 @@ function App() {
   // A reply the pad is done with (played, failed for good, skipped, or not this pad's): the marker moves up to it and it
   // is no longer owed. Units still owed below the marker stay in the ledger's open set.
   const settle = (key: string) => {
+    const w = window as any
+    const memo = memoOfReply(key)
+    const offerKey = `agentpad.drive-offered.${key}`
+    const admissionKeys = [key, ...Object.values(units.current.get(key)?.chunks || {})]
+    const stillAdmitted = () => admissionKeys.some(k => withdrawalAdmission.allows(k))
+    try {
+      if (memo && ledger.current.owned[memo] && stillAdmitted() && w.HoloceneNative?.driveReplyVersion?.() === 1 && typeof w.HoloceneNative.offerDriveReply === 'function' && typeof w.__hnDigestNonce === 'string') {
+        void claimOnce(offerKey).then(claimed => {
+          if (claimed && stillAdmitted()) offerDrive(w.HoloceneNative, w.__hnDigestNonce, key, ledger.current, DEVICE.id, id => agentsRef.current.find(a => a.id === id)?.name || id, renderedAt(key), true)
+        })
+      }
+    } catch { /* unsupported host */ }
     if (key > lastDone.current) {
       lastDone.current = key
       markerSet(key)
@@ -1576,11 +1595,55 @@ function App() {
   // Native replies have no browser autoplay gate. Browser mount tries quietly; a real key retries if blocked.
   useEffect(() => { void unlockAudio(false) }, [unlockAudio])
 
+  const driveDrain = async () => {
+    await ready.current
+    const w = window as any
+    await drainDrive(w.HoloceneNative, w.__hnDigestNonce, async memo => {
+      const day = keyDay(memo.key)
+      if (!day) return false
+      setLedger(own(ledger.current, memo.memo_id, Date.now()))
+      if (!(await putCommitted('ledger', ledger.current))) return false
+      if (!flights.current.has(memo.memo_id)) {
+        flights.current.set(memo.memo_id, { memoId: memo.memo_id, agentId: memo.agent, agentName: memo.agent_name, key: memo.key, day, sentAt: memo.sent_at, status: null, fetchedAt: 0, echoed: false, progressSeq: 0, listedAt: 0, finalAt: 0 })
+        refreshFlights()
+      }
+      // A reply can have been passed over before native delivered ownership. Reopen it
+      // even when the normal high-water marker has already moved beyond it.
+      try {
+        const keys = await listRepliesAfter(`${REPLIES_PREFIX}/${day}/`)
+        for (const key of keys) {
+          const ref = parseReplyKey(key)
+          if (ref && memoOfReply(ref.unit) === memo.memo_id) {
+            enqueued.current.delete(ref.unit)
+            setLedger(openUnit(ledger.current, ref.unit, Date.now()))
+            ingestReply(key)
+          }
+        }
+        pump.current()
+      } catch { return false }
+      if (!(await putCommitted('ledger', ledger.current))) return false
+      noteSent()
+      return true
+    })
+  }
+  const driveDrainRef = useRef(driveDrain)
+  driveDrainRef.current = driveDrain
+  useEffect(() => {
+    const w = window as any
+    const wake = () => { if (document.visibilityState === 'visible') void driveDrainRef.current() }
+    w.__holoceneDriveMemos = () => { void driveDrainRef.current() }
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('pageshow', wake)
+    wake()
+    return () => { delete w.__holoceneDriveMemos; document.removeEventListener('visibilitychange', wake); window.removeEventListener('pageshow', wake) }
+  }, [])
+
   // Poll for replies newer than lastDone (across UTC midnight and any number of keys), queue the fresh ones in
   // order, and say so (beacon 'skipped') about any recent reply the pad chooses not to play.
   useEffect(() => {
     const tick = async () => {
       await ready.current // the ledger (which replies are this pad's) is read before any reply is judged
+      await driveDrainRef.current() // native may install the page nonce after the initial mount
       try {
         await reopenOwed()
         // First run on this device (nothing stored): old replies are history, not missed news. Skip them

@@ -20,6 +20,7 @@ class SessionFocusClient internal constructor(private val endpoint: String?, pri
             path == "/api/session-focus/projects" -> method == "GET"
             path == "/api/session-focus/sessions" -> method in setOf("GET", "POST")
             ITEM.matches(path) -> method in setOf("GET", "PATCH", "PUT", "DELETE")
+            path == "/api/auto-reply/memos" -> method == "POST"
             path == "/api/wingman/panes" -> method == "GET"
             path in setOf("/api/wingman/summary", "/api/wingman/crank/transcribe", "/api/wingman/crank/send") -> method == "POST"
             else -> false

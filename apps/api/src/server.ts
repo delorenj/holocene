@@ -40,6 +40,7 @@ import { registerDeviceEnrollmentRoutes } from "./device-enrollment.js";
 import { registerPadActivityRoute } from "./pad-activity.js";
 import { registerSessionFocusRoutes } from "./session-focus.js";
 import { registerWingmanRoutes } from "./wingman.js";
+import { registerAutoReplyRoutes } from "./auto-reply.js";
 import { registerEvaluationRoutes } from "./evaluations.js";
 import { registerHttpPolicy } from "./http-policy.js";
 import { enrollmentSafeRequestLog } from "./auto-enrollment-log.js";
@@ -92,6 +93,7 @@ await registerReviewRoutes(app, artifactCatalog);
 registerPadActivityRoute(app, () => getPadActivity(eventCollector.store));
 registerSessionFocusRoutes(app);
 registerWingmanRoutes(app);
+registerAutoReplyRoutes(app);
 // The Stop button on running gateway turns: Holocene's third and last command producer (HOLOC-21).
 registerInvocationControlRoutes(app, eventCollector.store);
 eventCollector.start();

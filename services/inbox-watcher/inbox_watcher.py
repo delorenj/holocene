@@ -48,7 +48,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1858,6 +1858,36 @@ class Watcher:
                 self.status(m)
             self.s.save()
 
+    def discover_text_memos(self) -> None:
+        """Admit durable, authenticated text spools without looking in the audio bucket."""
+        directory = self.s.dir / "text-memos"
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            return
+        for path in paths:
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                request, result = record["request"], record["result"]
+                key = result["key"]
+                if path.stem != request["request_id"] or memo_id_for(key) != result["memo_id"]:
+                    continue
+                if key in self.s.memos:
+                    if (time.time() - path.stat().st_mtime > 48 * 3600
+                            and self.s.memos[key].get("stage") not in ("receive", "transcribe")):
+                        path.unlink()
+                    continue
+                m = {"memo_id": result["memo_id"], "key": key, "agent": result["agent"],
+                     "size": len(request["text"].encode()), "uploaded_at": iso(datetime.fromtimestamp(request["spoken_at"] / 1000, timezone.utc)),
+                     "detected_ts": time.time(), "attempts": {}, "next_at": 0.0, "status": "active", "stage": "receive",
+                     "text_request_id": request["request_id"], "reply_preview": record.get("reply_preview", "")[:300],
+                     "sender": {"ok": True, "device": request["device"], "host": "car"}}
+                self.s.memos[key] = m
+                self.s.save()
+                self.status(m)
+            except Exception:  # noqa: BLE001 - a broken spool must never stop the tick
+                continue
+
     # ---- control + rescue ------------------------------------------------
 
     @staticmethod
@@ -2089,6 +2119,7 @@ class Watcher:
                 self.flush_outbox()
             if listing is not None:
                 self.discover(listing)
+            self.discover_text_memos()
             self.rescue_late()
             for m in self.active():
                 if STOP:
@@ -2277,7 +2308,7 @@ class Watcher:
         if route["ok"] is False:
             raise StageError("dispatch", "unknown_agent", route["reason"], retryable=False)
         m["display_name"] = mc_.spoken_name(m["agent"], route)
-        if self.desk.wants(m["agent"]):
+        if self.desk.wants(m["agent"]) and not m.get("text_request_id"):
             # the fast desk may take this memo: who sent it (car or browser, which device) and the agent's card are
             # fetched now, in parallel with the download and Whisper, so the desk has them the moment the transcript lands
             self.start_prefetch(m)
@@ -2290,7 +2321,17 @@ class Watcher:
             key, mid, agent, timeouts = m["key"], m["memo_id"], m["agent"], m.get("timeouts", 0)
             want = {"size": m.get("size"), "etag": m.get("etag")}
         try:
-            work = self._transcribe_work(key, mid, agent, timeouts, want)
+            if m.get("text_request_id"):
+                try:
+                    record = json.loads((self.s.dir / "text-memos" / (m["text_request_id"] + ".json")).read_text(encoding="utf-8"))
+                    text = record["request"]["text"]
+                    if record["result"]["key"] != key or not isinstance(text, str):
+                        raise ValueError("spool mismatch")
+                    work = {"text": text, "meta": {"backend": "spoken-answer"}, "took": 0, "audio_s": None}
+                except (OSError, ValueError, TypeError, KeyError) as e:
+                    raise StageError("transcribe", "text_spool_unavailable", "text memo spool unavailable") from e
+            else:
+                work = self._transcribe_work(key, mid, agent, timeouts, want)
         except StageError as e:
             if e.code == "timeout":
                 with self.mu:
@@ -2473,6 +2514,9 @@ class Watcher:
                              "a prompt is never sent shortened", retryable=False)
         m["transcript"] = text
         m["prompt"] = build_prompt(text)
+        if m.get("text_request_id"):
+            preview = str(m.get("reply_preview") or "")[:300]
+            m["prompt"] += "\n\nThis is a spoken answer to your own earlier reply. Earlier reply preview: " + json.dumps(preview, ensure_ascii=False)
         m["prompt_sha256"] = hashlib.sha256(m["prompt"].encode()).hexdigest()  # saved with the step, before any publish
         self.fact_fast("transcribed", m, {
             "transcript_text": m["transcript"], "transcript_chars": len(text),
@@ -4532,7 +4576,8 @@ class Watcher:
                 self._stage_replied_fact(m, replied_payload, up['voice_owner'])
             fu = live_followup(m)
             if fu is not None:
-                fu.update(state="failed" if m.get("followup_failed") else "spoken", reply_key=rkey, ended_at=iso(now_utc()))
+                fu.update(state="failed" if m.get("followup_failed") else "spoken", reply_key=rkey,
+                          reply_text=(m.get("reply_text") or "")[:300], ended_at=iso(now_utc()))
                 m.pop("followup_failed", None)
                 if fu.get("kind") == "delegation":
                     self.delegation_result(m, fu)

@@ -1,5 +1,9 @@
 # Voice memo pipeline (inbox-watcher)
 
+## Spoken answers to replies
+
+The device-authenticated `POST /api/auto-reply/memos` accepts a spoken answer to an existing reply. The API passes the JSON over stdin to `auto_reply_bridge.py`; the bridge reads watcher state without modifying it and exclusively creates a request-id spool file under the watcher state directory. Identical submissions are idempotent and different submissions with the same id conflict. The watcher consumes this spool in its normal tick, routes the text through the existing transcription application and conversation path, and removes processed spool files after 48 hours. Text does not enter the public audio upload path. The bounded earlier-reply preview is agent prompt context, not transcript text. `deploy/agent-pad-auto-reply.yml` is the Traefik source template; it is not installed by this feature.
+
 Holocene Auto / Agent Pad records a voice memo, an agent answers it aloud.
 This directory is the service that runs the middle of that journey and the
 tools to see every hop of it.

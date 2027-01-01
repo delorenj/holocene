@@ -1,0 +1,23 @@
+# Source only; install via the deployment process, not from this file directly.
+http:
+  routers:
+    agent-pad-auto-reply:
+      rule: "(Host(`agent-pad.delo.sh`) || Host(`agents.delo.sh`)) && Path(`/api/auto-reply/memos`) && Method(`POST`)"
+      priority: 1000
+      entryPoints:
+        - websecure
+      middlewares:
+        - agent-pad-auto-reply-strip-cookies
+      service: agent-pad-auto-reply
+      tls:
+        certResolver: letsencrypt
+  middlewares:
+    agent-pad-auto-reply-strip-cookies:
+      headers:
+        customRequestHeaders:
+          Cookie: ""
+  services:
+    agent-pad-auto-reply:
+      loadBalancer:
+        servers:
+          - url: "http://host.docker.internal:4000"

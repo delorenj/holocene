@@ -21,6 +21,26 @@ class SessionFocusClientTest {
         }
         assertFalse(SessionFocusClient.allowed("POST", "/upload/wingman/crank/send"))
     }
+    @Test fun autoReplyAllowlistIsExactAndMethodScoped() {
+        val path = "/api/auto-reply/memos"
+        assertTrue(SessionFocusClient.allowed("POST", path))
+        for (other in listOf("GET", "PUT", "PATCH", "DELETE")) assertFalse(SessionFocusClient.allowed(other, path))
+        for (other in listOf("$path/", "$path?x=1", "/api/auto-reply/memos%2f")) assertFalse(SessionFocusClient.allowed("POST", other))
+    }
+    @Test fun autoReplyPostsExactBodyWithDeviceBearer() {
+        MockWebServer().use { server ->
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val endpoint = server.url("/").newBuilder().host("127.0.0.1").build().toString()
+            val client = SessionFocusClient(endpoint, DeviceCredential.orNull("holocene-auto", secret), true)
+            val body = "{\"v\":1,\"text\":\"verbatim  text\"}"
+            server.enqueue(MockResponse().setResponseCode(202).setBody("{\"status\":\"accepted\"}"))
+            assertEquals(202, client.request("POST", "/api/auto-reply/memos", body, null)?.status)
+            val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("/api/auto-reply/memos", request.path)
+            assertEquals("Bearer $secret", request.getHeader("Authorization"))
+            assertEquals(body, request.body.readUtf8())
+        }
+    }
     @Test fun nativeSocketUsesExistingDeviceBearerCrudAndRevisionEnvelope() {
         MockWebServer().use { server ->
             server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
