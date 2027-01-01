@@ -37,22 +37,19 @@ async function probe(env: Record<string, string>, key: string) {
   }
 }
 
-test("both routes accept the dedicated key, and the old token only while it is configured", async () => {
-  const both = { HOLOCENE_INTERNAL_SIGNING_KEY: NEW, TELEGRAM_HQ_BOT_TOKEN: OLD };
-  for (const key of [NEW, OLD]) {
-    const r = await probe(both, key);
-    assert.equal(r.artifacts.statusCode, 200);
-    assert.notEqual(r.review.statusCode, 401);
-    assert.notEqual(r.review.statusCode, 503);
+test("both routes accept only the dedicated key; the retired bot token is refused even if it is still set", async () => {
+  const env = { HOLOCENE_INTERNAL_SIGNING_KEY: NEW, TELEGRAM_HQ_BOT_TOKEN: OLD };
+  const good = await probe(env, NEW);
+  assert.equal(good.artifacts.statusCode, 200);
+  assert.ok(![401, 503].includes(good.review.statusCode));
+  for (const key of [OLD, "w".repeat(43)]) {
+    const bad = await probe(env, key);
+    assert.deepEqual([bad.artifacts.statusCode, bad.review.statusCode], [401, 401]);
   }
-  const wrong = await probe(both, "w".repeat(43));
-  assert.deepEqual([wrong.artifacts.statusCode, wrong.review.statusCode], [401, 401]);
-  const retired = await probe({ HOLOCENE_INTERNAL_SIGNING_KEY: NEW }, OLD);
-  assert.deepEqual([retired.artifacts.statusCode, retired.review.statusCode], [401, 401]);
 });
 
 test("without a key both routes say what to configure", async () => {
-  const r = await probe({}, NEW);
+  const r = await probe({ TELEGRAM_HQ_BOT_TOKEN: OLD }, OLD);
   for (const res of [r.artifacts, r.review]) {
     assert.equal(res.statusCode, 503);
     assert.match(res.json().error, /HOLOCENE_INTERNAL_SIGNING_KEY is not set/);
