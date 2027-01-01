@@ -114,6 +114,13 @@ The app does not open a forbidden dialog, fake a grant, or record without consen
 is not a solved counterpart. The permitted earlier explicit consent → subsequent moving recording path is
 implemented and tested as policy/fixtures; actual acquisition and moving capture remain UNPROVEN.
 
+**Replies have a way through (HOLOC-97).** When an agent has replied, the app posts a car message card and the
+car's own assistant reads it, listens on its own microphone, reads the answer back and returns the text only
+after a spoken yes. The app needs no RECORD_AUDIO grant for this. Simulated proof only: on a moving Honda
+simulator (UxR 511) with the grant revoked, the real build stored one exact answer after "send" and none after
+"cancel". Starting a conversation without a grant is still blocked (HOLOC-117). A real car and a genuine Play
+install remain UNPROVEN (HOLOC-96). Setup and limits: `apps/auto/DEV.md`.
+
 Supervisor must record, per row: hub build/version, genuine installer provenance (not `adb -i`), actual
 moving restrictions, input route/key/rotary/speech, the audible outcome and negative cases. Include cold start,
 parked→moving, MediaSession OFF/activity route, denied/revoked grant and call/privacy/recording holds.
