@@ -20,10 +20,11 @@ import {
   type FarmSnapshot,
   type MobilePayload
 } from "./mobile-model";
+import { AddDevice } from "../mobile-deploy-hub/add-device";
 
-// The Mobile tab (HOLOC-25): the registered device farm as the hub observes it, read-only.
-// Enrollment / add-device is out of scope (HOLOC-83); viewing or refreshing starts no device
-// operation. Every state derives from hub observations and claims; anything stale, missing or
+// The Mobile tab (HOLOC-25): the registered device farm as the hub observes it, with Add device
+// (HOLOC-111) above it. Viewing or refreshing starts no device operation; only Register sends a
+// command. Every state derives from hub observations and claims; anything stale, missing or
 // other-host degrades to Unknown rather than disappearing.
 
 const POLL_MS = 15_000;
@@ -291,10 +292,11 @@ export function MobileApp() {
         </div>
       </HubShell>
       <div className="hub-body" id="hub-content" role="main" tabIndex={-1}>
+        <AddDevice />
         {body}
         <footer className="hub-foot">
           <span>
-            The device farm as the hub observes it, read-only: viewing or refreshing starts no device operation, lease or publisher. States come from hub observations and claims, never from registry presence alone; stale or unobserved sources degrade to Unknown. Adding a device is out of scope here (HOLOC-83).
+            The device farm as the hub observes it: viewing or refreshing starts no device operation, lease or publisher. Only Register in Add device sends a command, and the hub confirms it. States come from hub observations and claims, never from registry presence alone; stale or unobserved sources degrade to Unknown. Pairing a phone that is not authorized yet is HOLOC-83.
           </span>
         </footer>
       </div>
