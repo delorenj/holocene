@@ -167,8 +167,11 @@ public class Holoc145JoinedProbe {
     f.controls.setMapping(KeyMapping.Companion.getDEFAULT());
     check(f.controls.getMapping().serialize().equals(serialized),"navigation rewrote saved mapping");
     for(int code:Keys.INSTANCE.getPROTECTED())check(!f.activity.dispatchKeyEvent(new android.view.KeyEvent(0,code,0)),"protected key consumed");
-    f.controls.onPadEvent("recording");f.tap();check(!((SpokenActions)get(f.activity,"spokenActions")).getOpen(),"Navigation defeated recording lock");
-    f.controls.onPadEvent("stopped");
+    call(f.activity,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("recording","","",""));
+    check(!f.button.enabled&&!f.button.performClick(),"recording entry must be disabled");
+    call(f.activity,"beginDrivingNavigation",NONE); // Handler must ALSO refuse even without the View guard.
+    check(!((SpokenActions)get(f.activity,"spokenActions")).getOpen(),"Navigation defeated recording lock");
+    call(f.activity,"onPadEvent",new Class[]{PadEvent.class},new PadEvent("stopped","","",""));
     call(f.activity,"onPause",NONE);call(f.activity,"onResume",NONE);f.tap();
     check(((SpokenActions)get(f.activity,"spokenActions")).getOpen(),"pause/resume stranded explicit navigation");
     f.stop();
@@ -180,6 +183,9 @@ public class Holoc145JoinedProbe {
     check(!f.pad.recordingLive()&&f.activity.requests==0,"native regression produced a private effect");
     System.out.println("PASS Activity/button -> actual showView all destinations; strict fake-TTS gate, normal/custom/rotary/Cancel/protected/recording regression boundaries (not Honda)");
     uiRegressions();
+    lockRefreshRegressions();
+    enrollmentControlRegressions();
+    legacyDeliveryRegressions();
   }
   static void uiRegressions()throws Exception {
     Fixture f=new Fixture();
@@ -207,11 +213,15 @@ public class Holoc145JoinedProbe {
     }
     f.tap();f.complete();
     for(HostUx ux:List.of(HostUx.Companion.getUNKNOWN(),
-      new HostUx(true,HostUx.LIMIT_CONTENT,0,4,1),new HostUx(true,HostUx.LIMIT_STRING_LENGTH,4,0,0))){
+      new HostUx(true,HostUx.LIMIT_CONTENT,0,4,1),new HostUx(true,HostUx.LIMIT_STRING_LENGTH,4,0,0),
+      new HostUx(true,HostUx.LIMIT_STRING_LENGTH,0,0,0),new HostUx(true,HostUx.LIMIT_STRING_LENGTH,-1,0,0))){
       f.mode(ux);f.ui("menuChoose");f.ui("menuNext");
       check(f.button.visibility==8,"host limits ignored");
       check(((android.widget.Button)get(f.activity,"menuNext")).visibility==8,"restricted host exposes controls");
+      check(((android.widget.TextView)get(f.activity,"menuSelection")).visibility==8,"unknown label budget exposes text");
     }
+    f.mode(new HostUx(true,HostUx.NO_SETUP,0,0,0));check(f.button.visibility==0,"inactive zero label limit refused");
+    f.mode(new HostUx(true,HostUx.LIMIT_STRING_LENGTH,8,0,0));check(f.button.visibility==0,"known sufficient label limit refused");
     f.mode(ALLOWED);f.ui("menuChoose"); // host change invalidates prior readback
     check(get(f.activity,"navigationMenuReady").equals(false),"host change kept heard authorization");
     f.ui("menuCancel");f.tap();f.complete();f.ui("menuCancel");
@@ -244,6 +254,136 @@ public class Holoc145JoinedProbe {
     check(f.activity.requests==0&&!f.pad.recordingLive(),"UI exploration caused a private effect");
     System.out.println("PASS production App menu subtree: no-key Next/Choose/Cancel, visible selection, concise speech, interrupted readback, stale clicks, host limits and arming (fake effects only)");
   }
+  static void lockRefreshRegressions()throws Exception {
+    for(String terminal:List.of("stopped","cancelled","failed","silent","focus_idle","ready")){
+      Fixture f=new Fixture();f.mode(ALLOWED);
+      f.bridge("padEvent","{\"t\":\"recording\"}");
+      check(!f.button.enabled,"recording start left App menu visually enabled");
+      f.mode(ALLOWED);check(!f.button.enabled,"host callback lost recording lock");
+      f.bridge("padEvent","{\"t\":\""+terminal+"\",\"reason\":\"permission_granted_retry\"}");
+      check(!f.controls.locked(android.os.SystemClock.now)&&f.button.enabled,"App menu stranded after "+terminal);
+      f.tap();check(((SpokenActions)get(f.activity,"spokenActions")).getOpen(),"post-"+terminal+" no-key entry failed");
+      f.ui("menuCancel");check(f.activity.requests==0&&!f.pad.recordingLive(),"lock fixture produced effects");
+    }
+    Fixture f=new Fixture();f.play(); // actual default mapped idle capture arming, no recorder in this fake page
+    check(f.controls.arming(android.os.SystemClock.now)&&!f.button.enabled,"arming did not disable subtree");
+    android.os.SystemClock.now+=DriveControls.ARMING_MAX_MS+1;
+    var timers=(android.os.Handler)get(f.activity,"main"); // Diagnostic cleanup must not erase this expiry refresh.
+    for(Runnable r:new ArrayList<>(timers.delayed))r.run();
+    check(f.button.enabled,"arming expiry did not restore control");
+    f.tap();f.ui("menuCancel");
+    call(f.activity,"executeAction",new Class[]{String.class},"mic-probe");
+    check(get(f.activity,"diagnosticArming").equals(true)&&!f.button.enabled,"diagnostic arming remained enabled");
+    call(f.activity,"cancelDiagnostic",new Class[]{String.class,String.class},"fixture cancel","fixture");
+    check(f.button.enabled,"diagnostic cancellation stranded menu");
+    f.activity.permission=-1;f.mode(HostUx.Companion.getPARKED());
+    check(!f.button.enabled,"microphone offer left entry enabled");
+    call(f.activity,"cancelMicrophoneOffer",NONE);
+    check(f.button.enabled,"microphone offer cancellation stranded entry");
+    check(f.activity.requests==0&&!f.pad.recordingLive(),"lock transitions captured or requested consent");
+    for(int grant:List.of(-1,0)){
+      Fixture pending=new Fixture();pending.activity.permission=-1;
+      pending.bridge("beginCapture","fixture-permission","Fixture");
+      check(pending.activity.requests==1&&pending.pad.recordingLive(),"fake pending permission not established");
+      call(pending.activity,"refreshAppMenuControls",NONE);check(!pending.button.enabled,"pending permission did not lock menu");
+      pending.activity.permission=grant;
+      pending.activity.onRequestPermissionsResult(pending.activity.requestCode,new String[]{"android.permission.RECORD_AUDIO"},new int[]{grant});
+      check(!pending.pad.recordingLive()&&pending.button.enabled,"permission result stranded App menu: "+grant);
+    }
+    System.out.println("PASS actual Activity capture/arming/host/permission transitions refresh App menu; terminal and expiry recovery, guards retained (fake effects)");
+  }
+  static void legacyDeliveryRegressions()throws Exception {
+    Fixture f=new Fixture();
+    ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?surface=wingman");
+    for(String invalidation:List.of("replay","cancel-post","selection-post","page-lifetime")){
+      f.pad.control(DriveAction.MENU,"fixture");f.bridge("speakUi","Summary for Alpha");f.complete();
+      String token=(String)get(f.pad,"navigationToken"), nonce=(String)get(f.pad,"digestPageNonce");
+      check(token!=null,"legacy readback not admitted");
+      f.pad.confirmPageMenu();
+      check(!(boolean)call(f.bridge(),"consumeLegacyMenuConfirmation",new Class[]{String.class,String.class},"wrong-page",token),
+        "foreign nonce consumed claim");
+      if(invalidation.equals("replay")){
+        check((boolean)call(f.bridge(),"consumeLegacyMenuConfirmation",new Class[]{String.class,String.class},nonce,token),"current claim refused");
+      }else if(invalidation.equals("page-lifetime")){
+        f.pad.invalidateNavigation();
+      }else{
+        f.activity.deferUi=true;
+        if(invalidation.equals("cancel-post"))f.bridge("padEvent","{\"t\":\"menu_state\",\"reason\":\"closed\"}");
+        else f.bridge("speakUi","Another selection");
+      }
+      check(!(boolean)call(f.bridge(),"consumeLegacyMenuConfirmation",new Class[]{String.class,String.class},nonce,token),
+        "legacy claim survived replay/invalidation before queued UI: "+invalidation);
+      f.activity.deferUi=false;
+      for(Runnable r:new ArrayList<>(f.activity.ui))r.run();
+      f.activity.ui.clear();
+    }
+    check(f.activity.requests==0&&!f.pad.recordingLive(),"legacy fencing produced private effects");
+    System.out.println("PASS actual legacy native delivery fence: current nonce, one use, replay, cancellation/selection before queued UI, page invalidation (fake effects)");
+  }
+  static void enrollmentControlRegressions()throws Exception {
+    for(String scenario:List.of("choose","unheard","interrupted","stale-context","cancel-reopen","pause-reopen","other-owner","other-speech","other-selection")){
+      Fixture f=new Fixture();
+      Object access=ReviewBoundaryProbe.unavailableAccess(), coordinator=get(access,"coordinator");
+      // Fresh in-memory custody. No file, key, network or enrollment action runs.
+      CredentialRecord record=(CredentialRecord)java.lang.reflect.Proxy.newProxyInstance(f.getClass().getClassLoader(),
+        new Class[]{CredentialRecord.class},(p,m,a)->{if(m.getName().equals("read"))return null;throw new AssertionError("unexpected storage write");});
+      CredentialCipher cipher=(CredentialCipher)java.lang.reflect.Proxy.newProxyInstance(f.getClass().getClassLoader(),
+        new Class[]{CredentialCipher.class},(p,m,a)->{if(m.getName().equals("exists"))return false;throw new AssertionError("unexpected key use");});
+      put(coordinator,"store",new EncryptedCredentialStore(record,cipher,record,record));
+      put(f.activity,"nativeAccess$delegate",kotlin.LazyKt.lazy(()->access));
+      ReviewBoundaryProbe.productionEnrollmentWheel(f.activity);
+      List<Runnable> enrollmentEffects=new ArrayList<>();
+      ExecutorService worker=(ExecutorService)java.lang.reflect.Proxy.newProxyInstance(f.getClass().getClassLoader(),
+        new Class[]{ExecutorService.class},(p,m,a)->{if(m.getName().equals("execute"))enrollmentEffects.add((Runnable)a[0]);return null;});
+      put(f.activity,"enrollmentWorker",worker); // Capture intent only. NEVER run the action.
+      f.tap();f.complete();f.ui("menuNext");f.complete();f.ui("menuChoose");
+      var menu=(SpokenActions)get(f.activity,"spokenActions");
+      String speechId=(String)get(f.activity,"enrollmentGuidanceId");
+      check(speechId!=null&&!menu.getOpen(),"enrollment did not wait for guidance");
+      var callback=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(f.voice,"heardCallbacks")).get(speechId);
+      var choose=(android.widget.Button)get(f.activity,"menuChoose");
+      if(scenario.equals("interrupted")){
+        f.voice.getArbiter().focusLost(speechId,"fixture_interruption",false);
+        f.complete();callback.invoke();
+      }else if(scenario.equals("stale-context")){
+        put(get(coordinator,"controller"),"view",new EnrollmentView(EnrollmentPhase.PENDING,"00123456"));
+        f.complete();
+      }else if(!scenario.equals("unheard"))f.complete();
+      if(scenario.equals("choose")){
+        check(menu.getSelected().getId().equals("enrollment-start")&&choose.enabled&&choose.visibility==0,
+          "completed current enrollment guidance did not enable real no-key Choose");
+        check(get(f.activity,"navigationMenuReady").equals(false),"enrollment borrowed generic readiness");
+        f.ui("menuChoose");f.ui("menuChoose");
+        check(enrollmentEffects.size()==1&&get(f.activity,"enrollmentBusy").equals(true),"no-key enrollment intent missing/duplicated");
+      }else{
+        if(scenario.equals("cancel-reopen")||scenario.equals("pause-reopen")){
+          if(scenario.equals("cancel-reopen"))f.ui("menuCancel");
+          else call(f.activity,"onPause",NONE);
+          put(f.activity,"resumed",true);
+          call(f.activity,"openEnrollmentActions",new Class[]{EnrollmentSnapshot.class},
+            call(coordinator,"snapshot",NONE));
+          callback.invoke(); // stale completed guidance must not lend readiness to its successor
+        }else if(scenario.equals("other-owner")){
+          menu.enter(List.of(new SpokenActions.Item("enrollment-start","Start enrollment"))); // identical values, different owner
+          call(f.activity,"recomputeNavigation",NONE);
+        }else if(scenario.equals("other-speech")){
+          call(f.activity,"sayAction",new Class[]{String.class},"Unrelated status");f.complete();
+        }else if(scenario.equals("other-selection")){
+          f.ui("menuNext"); // the single-item selection still needs its NEW readback
+        }
+        check(!choose.enabled||choose.visibility==8,"unheard/stale/foreign enrollment exposed Choose: "+scenario);
+        f.ui("menuChoose");
+        call(f.activity,"menuInput",new Class[]{DriveAction.class},DriveAction.TOGGLE_RECORD); // bypass fake View, retain handler guard
+        check(enrollmentEffects.isEmpty()&&!get(f.activity,"enrollmentBusy").equals(true),"stale enrollment executed: "+scenario);
+        if(scenario.equals("cancel-reopen")||scenario.equals("pause-reopen")){
+          f.complete();check(choose.enabled,"fresh reopened guidance failed");
+          f.ui("menuChoose");check(enrollmentEffects.size()==1,"fresh reopened selection did not execute once");
+        }
+      }
+      check(f.activity.requests==0&&!f.pad.recordingLive(),"enrollment exploration produced private effects");
+    }
+    System.out.println("PASS production enrollment guidance + real no-key controls: exact owned/current one-use intent, interrupted/stale/cancel/pause/reopen/foreign-owner negatives; worker effects captured, not run");
+  }
   static String b64(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
   static String unb64(String s){return new String(Base64.getDecoder().decode(s),StandardCharsets.UTF_8);}
   public static void main(String[] args)throws Exception {
@@ -265,6 +405,8 @@ public class Holoc145JoinedProbe {
           case "key" -> f.key(Integer.parseInt(a[1]));case "rotary" -> f.rotary(Float.parseFloat(a[1]));
           case "cue" -> f.bridge("navigationCue",a[1],a[2],a[3]);
           case "cancelCue" -> f.bridge("cancelNavigation",a[1],a[2]);
+          case "consumeLegacy" -> System.out.println("OUT\t"+b64("legacyConsumed\t"+
+            call(f.bridge(),"consumeLegacyMenuConfirmation",new Class[]{String.class,String.class},a[1],a[2])));
           case "speech" -> f.bridge("speakUi",a[1]);case "event" -> f.bridge("padEvent",a[1]);
           case "snapshot" -> {
             System.out.println("OUT\t"+b64("snapshot\t"+get(f.pad,"digestPageNonce")+"\t"+get(f.pad,"hostJson")));

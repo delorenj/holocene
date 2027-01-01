@@ -435,14 +435,16 @@ class MainActivity : Activity() {
             }
             text = if (hostUx.maxLabel > 0) title.take(hostUx.maxLabel) else title
             contentDescription = text
-            visibility = if (open || !allowed) android.view.View.VISIBLE else android.view.View.GONE
+            visibility = if (allowed && open) android.view.View.VISIBLE else android.view.View.GONE
         }
         for (button in listOfNotNull(menuNext, menuChoose, menuCancel)) {
             button.visibility = if (open && allowed) android.view.View.VISIBLE else android.view.View.GONE
             button.isEnabled = resumed && !locked
         }
-        menuChoose?.isEnabled = resumed && !locked && (if (spokenActions.open) navigationMenuReady else pageMenu)
+        menuChoose?.isEnabled = resumed && !locked && (if (spokenActions.open) nativeSelectionReady() else pageMenu)
     }
+
+    private fun nativeSelectionReady() = navigationMenuReady || enrollmentWheel.canConfirm()
 
     private fun beginDrivingNavigation() {
         if (!resumed || controls.locked(SystemClock.uptimeMillis()) || pad.recordingLive() ||
@@ -705,7 +707,14 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        try { handleMicrophoneSpeechDecision(d) } finally { refreshAppMenuControls() }
+    }
+
+    private fun handleMicrophoneSpeechDecision(d: SpeechDecision) {
         if (::pad.isInitialized) pad.onNavigationSpeechDecision(d)
+        if (d.id == enrollmentGuidanceId && (d.action in setOf("drop", "halt") ||
+            (d.action == "end" && d.reason.isNotEmpty()))) cancelEnrollmentGuidance()
+        if (d.action == "start" && enrollmentWheel.isOwned()) enrollmentWheel.interrupt()
         if (spokenActions.open && ((d.action == "start" && d.id != navigationMenuSpeechId) ||
             (d.id == navigationMenuSpeechId && (d.action in setOf("drop", "halt") ||
                 (d.action == "end" && d.reason.isNotEmpty()))))) {
@@ -771,6 +780,7 @@ class MainActivity : Activity() {
             MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(withReplyHint(MicrophoneAccess.BLOCKED))
             MicrophoneReadiness.Notice.NONE -> Unit
         }
+        refreshAppMenuControls()
     }
 
     private fun refreshMicrophoneReadiness() {
@@ -847,6 +857,7 @@ class MainActivity : Activity() {
         }
         voice.recordingStarted()
         controls.onPadEvent("focus_recording")
+        refreshAppMenuControls()
         return token
     }
 
@@ -1021,6 +1032,7 @@ class MainActivity : Activity() {
         if (clearPreview) preview.cancel()
         probe("released", "reason=\"$reason\"")
         if (::status.isInitialized) report(reason)
+        refreshAppMenuControls()
     }
 
     private fun installSource(): String = try {
@@ -1176,7 +1188,13 @@ class MainActivity : Activity() {
     }
 
     private fun performFrom(r: DriveResult, code: Int?) {
-        try { performInput(r, code) } finally { recomputeNavigation() }
+        try { performInput(r, code) } finally {
+            recomputeNavigation()
+            // A page may never answer a failed start. Expiry of the existing arming guard is also a UI transition.
+            if (controls.arming(SystemClock.uptimeMillis())) main.postDelayed({
+                refreshAppMenuControls()
+            }, DriveControls.ARMING_MAX_MS)
+        }
     }
 
     private fun performInput(r: DriveResult, code: Int?) {
@@ -1194,6 +1212,7 @@ class MainActivity : Activity() {
                 // Only the explicitly nominated key, only in the chosen navigation flow. Never a rotary/custom alias.
                 action = DriveAction.TOGGLE_RECORD
             }
+            val enrollmentSelection = if (action == DriveAction.TOGGLE_RECORD) enrollmentWheel.takeConfirmation() else null
             enrollmentWheel.interrupt()
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
                 cancelMicrophoneOffer()
@@ -1226,7 +1245,8 @@ class MainActivity : Activity() {
                     DriveAction.SELECT_PREV -> announceMenuSelection(spokenActions.move(-1))
                     DriveAction.SELECT_NEXT -> announceMenuSelection(spokenActions.move(1))
                     DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
-                    DriveAction.TOGGLE_RECORD -> if (navigationMenuReady) {
+                    DriveAction.TOGGLE_RECORD -> if (navigationMenuReady ||
+                        (enrollmentSelection != null && enrollmentSelection == spokenActions.selected?.id)) {
                         val id = spokenActions.selected?.id ?: return
                         invalidateNativeNavigation()
                         executeAction(id)
@@ -1463,11 +1483,13 @@ class MainActivity : Activity() {
                 diagnosticArming = true
                 val token = ++diagnosticStartToken
                 controls.onPadEvent("focus_recording")
+                refreshAppMenuControls()
                 voice.arm(listOf(SpeechPart.Say("Opening diagnostic microphone. Nothing sent."), SpeechPart.Tone(DriveSpeech.Tone.START))) {
                     if (diagnosticArming && diagnosticStartToken == token && resumed && tab == PadTab.DIAGNOSTICS) {
                         diagnosticArming = false
                         voice.recordingEnded()
                         controls.onPadEvent("focus_idle")
+                        refreshAppMenuControls()
                         if (id == "mic-probe") microphoneProbe(explicit = false) else recognitionProbe(explicit = false)
                     }
                 }
@@ -1484,6 +1506,10 @@ class MainActivity : Activity() {
 
     private fun onPadEvent(ev: PadEvent) {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
+        if (ev.type in setOf("recording", "focus_recording")) {
+            invalidateNativeNavigation()
+            enrollmentWheel.interrupt()
+        }
         if (ev.type in setOf("selected", "recording", "focus_recording", "cancelled")) pad.invalidateNavigation()
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
@@ -1491,13 +1517,14 @@ class MainActivity : Activity() {
                 if (!spokenActions.open) { twoButtonNavigation = false; navigationKeys = null }
                 pad.invalidateNavigation()
             }
-            pad.pageReportedMenu()
+            pad.pageReportedMenu(pageMenu)
             controls.onPadEvent("navigation")
             recomputeNavigation()
             syncWheel()
             return
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
+        refreshAppMenuControls() // Before every early return, including permission-result and silent events.
         if (ev.type == "ready" && ev.reason == "permission_granted_retry") return
         if (ev.type == "failed" && ev.reason == "web_permission_result") {
             // The page still gets its failure/status and the error tone; Android owns result speech.
@@ -1753,6 +1780,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_CAR_VOICE) sayAction(
             if (driveReplies?.notificationsAllowed() == true) "Car voice replies are on. When an agent has replied while you drive, press the car's voice button and say, read my messages."
             else "Notifications stay off. If the car asks no more, turn them on for Holocene Auto in its settings.")
+        refreshAppMenuControls()
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.

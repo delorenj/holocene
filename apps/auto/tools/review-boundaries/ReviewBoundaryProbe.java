@@ -33,6 +33,7 @@ public class ReviewBoundaryProbe {
     AgentPadHost p=(AgentPadHost)alloc(AgentPadHost.class);
     android.app.Activity activity=(android.app.Activity)alloc(android.app.Activity.class);activity.ui=new ArrayList<>();put(p,"activity",activity);put(p,"speech",speech);
     put(p,"state",new PadState());put(p,"capture",alloc(FocusCapture.class));
+    put(p,"legacyMenuConfirmation",new java.util.concurrent.atomic.AtomicReference<>());
     put(p,"cancelledAttempts",new LinkedHashSet<String>());put(p,"webPermissionResults",new LinkedHashSet<String>());put(p,"microphoneConsent",new MicrophoneConsent());put(p,"digestPageNonce","fixture-page");
     NativeRecorder rec=(NativeRecorder)alloc(NativeRecorder.class);put(rec,"handler",new android.os.Handler());put(p,"recorder",rec);
     return p;
@@ -261,7 +262,7 @@ public class ReviewBoundaryProbe {
   static String text(Utterance u){return u.getParts().stream().filter(x->x instanceof SpeechPart.Say).map(x->((SpeechPart.Say)x).getText()).reduce("",String::concat);}
   static MainActivity activity(SpeechHost v,AgentPadHost p)throws Exception {
     MainActivity a=(MainActivity)alloc(MainActivity.class);a.ui=new ArrayList<>();a.permission=-1;
-    put(a,"voice",v);put(a,"main",new android.os.Handler());put(a,"pad",p);put(a,"microphoneConsent",get(p,"microphoneConsent"));put(a,"showingPad",false);put(a,"hostUx",HostUx.Companion.getPARKED());
+    put(a,"voice",v);put(a,"main",new android.os.Handler());put(a,"timers",new android.os.Handler());put(a,"pad",p);put(a,"microphoneConsent",get(p,"microphoneConsent"));put(a,"showingPad",false);put(a,"hostUx",HostUx.Companion.getPARKED());
     put(a,"session",new DiagnosticSession());put(a,"controls",new DriveControls());put(a,"spokenActions",new SpokenActions());put(a,"tab",PadTab.DIAGNOSTICS);preferences(a,new HashMap<>());
     put(p,"onNativeGrantCue",(kotlin.jvm.functions.Function0<Unit>)()->{try{invoke(a,"offerGrantCue",new Class[]{String.class},DriveSpeech.MIC_GRANTED_RETRY);}catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});return a;
   }

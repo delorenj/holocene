@@ -31,7 +31,7 @@ object AppMenuUi {
     fun controlsAllowed(ux: HostUx, page: Boolean = false, nativeDepth: Int = 1): Boolean =
         ux != HostUx.UNKNOWN && (!ux.limitContent ||
             (ux.maxItems >= 5 && ux.maxDepth >= (if (page) 2 else nativeDepth))) &&
-            (ux.maxLabel == 0 || ux.maxLabel >= 8)
+            (ux.mask and HostUx.LIMIT_STRING_LENGTH == 0 || ux.maxStringLength >= 8)
     fun instruction(allowed: Boolean, paired: Boolean): String = when {
         allowed -> "Next changes the option. Choose opens it after speech finishes. Cancel closes the menu."
         paired -> "If delivered, your saved next control changes the option; saved previous chooses after speech finishes. Your saved cancel closes the menu."

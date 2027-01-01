@@ -143,4 +143,27 @@ class EnrollmentWheelCoordinatorTest {
         r.wheel.complete(ready, true) { true }; assertFalse(r.menu.open)
         r.wheel.resume(ready, true) { true }; assertNull(r.heard)
     }
+
+    @Test fun confirmationIsCurrentExactOwnedSelectionAndOneUse() {
+        val r = Rig()
+        var current = true
+        r.wheel.guidance(pending) { current }
+        assertFalse(r.wheel.canConfirm())
+        r.delivered()
+        assertTrue(r.wheel.canConfirm())
+        assertEquals("enrollment-check", r.wheel.takeConfirmation())
+        assertNull(r.wheel.takeConfirmation())
+        r.wheel.closeOwned()
+        r.wheel.guidance(pending) { current }; r.delivered()
+        current = false
+        assertFalse(r.wheel.canConfirm())
+        current = true
+        r.wheel.interrupt()
+        assertFalse(r.wheel.canConfirm())
+        r.wheel.closeOwned()
+        r.wheel.guidance(pending) { current }; r.delivered()
+        r.menu.enter(listOf(EnrollmentPresentation.spokenItem(pending.action))) // same values, another owner
+        assertFalse(r.wheel.canConfirm())
+        assertNull(r.wheel.takeConfirmation())
+    }
 }

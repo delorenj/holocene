@@ -44,6 +44,13 @@ try {
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
     if (u.origin !== 'http://fixture.invalid') { blocked.push(u.href); return route.abort() }
+    if (u.pathname === '/fixture/consume-legacy') {
+      // Model Android's synchronous JavascriptInterface by consulting the ACTUAL native bridge.
+      // The page's synchronous XHR is fulfilled here; no renderer/native grant is fabricated.
+      const answer = await rpc('consumeLegacy', u.searchParams.get('nonce'), u.searchParams.get('token'))
+      assert.equal(answer.records.length, 1)
+      return route.fulfill({ body: answer.records[0].split('\t')[1], contentType: 'text/plain' })
+    }
     if (u.pathname === '/upload/operator') return route.fulfill({ json: {} })
     const path = u.pathname === '/' ? '/index.html' : u.pathname
     if (path !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(path)) {
@@ -69,6 +76,12 @@ try {
       window.HoloceneNative = {
         hostState: () => host,
         isDigestPageCurrent: page => page === nonce,
+        consumeLegacyMenuConfirmation: (page, token) => {
+          const request = new XMLHttpRequest()
+          request.open('GET', `/fixture/consume-legacy?nonce=${encodeURIComponent(page)}&token=${encodeURIComponent(token)}`, false)
+          request.send()
+          return request.status === 200 && request.responseText === 'true'
+        },
         padEvent: raw => out('event', raw),
         navigationCue: (nonce, token, text) => out('cue', nonce, token, text),
         cancelNavigation: (nonce, token) => out('cancelCue', nonce, token),
@@ -131,6 +144,36 @@ try {
   const summaries = async () => (await page.evaluate(() => window.__effects.requests))
     .filter(r => r.path === '/api/wingman/summary')
 
+  async function legacyRegressions(open, choose, cancel, next) {
+    await open()
+    await act(choose)
+    assert.deepEqual(await summaries(), [], 'legacy confirmation bypassed exact completed readback')
+    await act('interrupt'); await act('complete'); await act(choose)
+    assert.deepEqual(await summaries(), [], 'interrupted legacy readback admitted Choose')
+    await act('speech', 'Unrelated interface status'); await act('complete'); await act(choose)
+    assert.deepEqual(await summaries(), [], 'unrelated UI speech authorized legacy menu')
+    await act(cancel); await open(); await act('complete')
+    const delayed = await rpc(choose)
+    assert.ok(delayed.records.some(s => s.includes('consumeLegacyMenuConfirmation') && s.includes("action:'toggle_record'")))
+    await act(cancel); await apply(delayed.records); await flush()
+    assert.deepEqual(await summaries(), [], 'delayed legacy Choose survived Cancel')
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [], 'cancelled legacy Choose became idle capture')
+    await open(); await act('complete')
+    await apply(delayed.records); await flush()
+    assert.deepEqual(await summaries(), [], 'old legacy confirmation authorized reopened menu')
+    const changed = await rpc(choose)
+    await act(next); await act('complete') // Now Crank, never consent to it.
+    await apply(changed.records); await flush()
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [], 'old legacy confirmation applied another selection')
+    await act(cancel); await open(); await act('complete')
+    const positive = await act(choose)
+    const script = positive.records.find(s => s.includes('consumeLegacyMenuConfirmation')).slice(3)
+    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+    await page.evaluate(script => (0, eval)(script), script); await flush()
+    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [], 'legacy replay became idle capture/send')
+  }
+
   // Compile this fixture against the real pre-v1 host classes when HOLOC145_OLD_HOST is set.
   if (process.env.HOLOC145_OLD_HOST) {
     legacyLoad = true
@@ -178,11 +221,7 @@ try {
     assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
     legacyLoad = true
     await act('legacyPage')
-    await openUiPage(); await act('complete')
-    const legacy = await act('uiChoose')
-    assert.ok(legacy.records.some(s => s.includes("action:'toggle_record'")))
-    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
-    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    await legacyRegressions(openUiPage, 'uiChoose', 'uiCancel', 'uiNext')
     assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
     assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
     console.log('PASS production App menu controls -> Activity -> current/legacy page: no hardware events, exact speech, interruption, restricted host, cancel/reopen, one-use confirmation; zero capture/send/Crank/audio. Source only.')
@@ -227,11 +266,7 @@ try {
   legacyLoad = true
   await act('legacyPage')
   await page.evaluate(() => window.__effects.requests.splice(0))
-  await openPageActions()
-  const legacyConfirm = await act('previous')
-  assert.ok(legacyConfirm.records.some(s => s.includes("action:'toggle_record'")))
-  await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
-  assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+  await legacyRegressions(openPageActions, 'previous', 'stop', 'next')
   assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
   assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
   console.log('PASS actual new Activity + explicit legacy page: native menu routes legacy confirm to exactly one fake Summary')
