@@ -217,6 +217,30 @@ moving host that forbids setup is **BLOCKED by the platform**, not a fixture pas
 bypass. Parent host acceptance must show earlier acquisition followed by actual moving capture, and retain
 that blocked case separately.
 
+### Answering an agent without a grant: the car's own assistant (HOLOC-97)
+
+A moving driver without a microphone grant still cannot be asked for one and our app still records nothing. What they can
+do is answer an agent that has just replied, through the car's assistant and its microphone:
+
+1. An agent's reply to a memo this pad sent is over (played, skipped or passed). If RECORD_AUDIO is not granted and
+   notifications are on, the app posts one messaging card for that agent: "Replied at 3:42 PM. Listen in Holocene Auto."
+   It never holds the reply's text. The newest reply of an agent replaces its card; a card lasts 2 hours.
+2. The driver presses the car's voice button and says "read my messages" (or taps Play on the card). The assistant reads
+   the card, asks whether to reply, listens, reads the words back and sends them to the app only after a spoken yes.
+   Cancel, no or silence sends nothing at all.
+3. The app stores the words before the first send and posts them to `POST /api/auto-reply/memos` with the device
+   credential. Retries send the same bytes under the same request id, for at most 15 minutes. An answer that cannot be
+   sent shows "Your answer to X was not sent."
+4. The watcher treats the words like a memo it has just transcribed. The agent's answer plays in the pad as usual.
+
+Setup, once, while parked: Menu -> Car voice replies (asks for notifications; nothing else ever does), and "Read and
+respond to vehicle notifications" in the car's Google Assistant settings. With the microphone granted there are no cards:
+Record is the way to answer. This never starts a new conversation: first contact without a grant is HOLOC-117.
+
+Code: `DriveReplies.kt` (the pure, durable record), `DriveReplyHost.kt` (cards, sending, the one-shot retry job). Both
+card actions must carry `android.support.action.showsUserInterface=false`, or the car shows two plain buttons and Reply
+arrives with no words.
+
 ### The parked pre-grant is gone (HOLOC-95 R5)
 
 Before HOLOC-94 a parked, automotive cold start asked for RECORD_AUDIO by itself (the `askedMic` pre-grant in

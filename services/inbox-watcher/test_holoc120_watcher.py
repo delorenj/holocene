@@ -365,7 +365,7 @@ c.publish('car','replies','replies/crash.ogg',b'landed',memo_key='memo',owner={'
         env = {'PATH': '/usr/bin:/bin', 'PYTHONPATH': '/repo/services/inbox-watcher',
                'DB': str(db), 'LOCKS': str(self.root), 'LANDED': str(self.root / 'landed')}
         # Popen is not patched by the fixture; bwrap contains the child as well.
-        proc = subprocess.Popen(['/usr/bin/python3', '-B', '-c', script], env=env)
+        proc = subprocess.Popen(['/usr/bin/python3', '-B', '-c', script], env=env, cwd=os.path.dirname(os.path.abspath(__file__)))
         self.assertEqual(proc.wait(timeout=5), 37)
         self.assertEqual((self.root / 'landed').read_bytes(), b'landed')
         recovered = Authority(db).publications('car')
@@ -662,7 +662,7 @@ os._exit(99)
                 env = dict(PATH='/usr/bin:/bin', PYTHONPATH='/repo/services/inbox-watcher',
                     DB=str(a.path), LOCKS=str(root), STATE=str(state_dir), LANDED=str(root / 'landed'),
                     PHASE=phase, HOME=str(root), TMPDIR=os.environ['TMPDIR'], HOLOC_TEST_NO_NETWORK='1')
-                proc = subprocess.Popen(['/usr/bin/python3', '-B', '-c', script], env=env,
+                proc = subprocess.Popen(['/usr/bin/python3', '-B', '-c', script], env=env, cwd=os.path.dirname(os.path.abspath(__file__)),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 out, err = proc.communicate(timeout=8)
                 self.assertEqual(proc.returncode, 37, (out, err))
