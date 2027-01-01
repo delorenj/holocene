@@ -37,7 +37,7 @@ object MicrophoneAccess {
 /** Every spoken menu entry has exactly one route; MainActivity handles each with an exhaustive `when` (HOLOC-95 R4). */
 enum class SpokenRoute {
     TAB, UNBIND_CONFIRM, UNBIND, LEARN, LEARN_CONFIRM, LEARN_CANCEL, PAGE, MICROPHONE, RELOAD, INSPECT, RECENT_KEYS,
-    CAPABILITIES, MAPPING, RESET, RESET_CONFIRM, FEEDBACK, MEDIA, UPLOAD, HOST, FIXTURES, PREVIEW, PROBE, CANCEL_PROBE,
+    CAR_VOICE, CAPABILITIES, MAPPING, RESET, RESET_CONFIRM, FEEDBACK, MEDIA, UPLOAD, HOST, FIXTURES, PREVIEW, PROBE, CANCEL_PROBE,
     PRIVACY, DIAGNOSTICS, ENROLLMENT_START, ENROLLMENT_CHECK, ENROLLMENT_RESET, ENROLLMENT_HELP
 }
 
@@ -52,6 +52,7 @@ object SpokenRouting {
             "learn-cancel" -> SpokenRoute.LEARN_CANCEL
             "page" -> SpokenRoute.PAGE
             "microphone" -> SpokenRoute.MICROPHONE
+            "car-voice" -> SpokenRoute.CAR_VOICE
             "reload" -> SpokenRoute.RELOAD
             "inspect" -> SpokenRoute.INSPECT
             "recent-keys" -> SpokenRoute.RECENT_KEYS
@@ -83,6 +84,7 @@ object DrivingDiagnostics {
     val mainMenu: List<SpokenActions.Item> = PadTabs.ALL.map { SpokenActions.Item("tab:${it.name}", PadTabs.title(it)) } + listOf(
         SpokenActions.Item("page", "Current page actions"),
         SpokenActions.Item("microphone", "Microphone access and retry"),
+        SpokenActions.Item("car-voice", "Car voice replies"),
         SpokenActions.Item("reload", "Retry unreachable page"),
     )
 

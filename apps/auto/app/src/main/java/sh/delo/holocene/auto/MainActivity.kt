@@ -71,6 +71,7 @@ class MainActivity : Activity() {
     private var learning: DriveAction? = null
     private val learnSwallowed = HashSet<Int>()
     private val microphoneConsent = MicrophoneConsent()
+    private val driveReplies by lazy { DriveReplyHost.from(applicationContext) }
     private val microphoneReadiness = MicrophoneReadiness()
     private var microphoneOfferId: String? = null
     private var microphoneOfferGeneration = 0
@@ -158,7 +159,7 @@ class MainActivity : Activity() {
         voice = SpeechHost(this)
         enrollmentWorker.execute { nativeAccess.withdrawalInstaller.install() }
         voice.onArbiterDecision = ::onMicrophoneSpeechDecision
-        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent)
+        pad = AgentPadHost(this, content, devUrl, voice, microphoneConsent, driveReplies)
         settings = DriveSettings(this)
         val loadedMapping = settings.loadMapping()
         controls.mapping = loadedMapping.mapping
@@ -705,7 +706,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(MicrophoneAccess.BLOCKED)
+            MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(withReplyHint(MicrophoneAccess.BLOCKED))
             MicrophoneReadiness.Notice.NONE -> Unit
         }
     }
@@ -716,6 +717,26 @@ class MainActivity : Activity() {
         if (granted || noSetup) cancelMicrophoneOffer()
         if (!granted && !noSetup && (voice.arbiter.mic != SpeechArbiter.Mic.IDLE || pad.recordingLive())) return
         showMicrophoneNotice(microphoneReadiness.observe(granted, noSetup))
+    }
+
+    /** The refusal keeps its words; while an agent's reply card is really up, the driver also hears how to answer it. */
+    private fun withReplyHint(text: String) = listOfNotNull(text, driveReplies.hint()).joinToString(" ")
+
+    /** Called only by its own menu entry: never on resume, and never as a second dialog behind another one. */
+    private fun carVoiceReplies() {
+        val how = "When an agent has replied while you drive, press the car's voice button and say, read my messages."
+        when {
+            microphoneGranted() -> sayAction("The microphone is granted. Record your answer to an agent directly.")
+            driveReplies.notificationsAllowed() -> sayAction("Car voice replies are on. $how")
+            hostUxForPermission().noSetup -> sayAction("Car voice replies need notifications. Choose this again when parked.")
+            microphoneConsent.pending != null -> sayAction("Microphone permission is awaiting an answer. Retry explicitly after it closes.")
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED -> {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_CAR_VOICE)
+                sayAction("Notification permission requested, for answering agents by car voice.")
+            }
+            else -> sayAction("Notifications are off for Holocene Auto. Turn them on in the car's settings.")
+        }
     }
 
     private fun microphoneRefused() {
@@ -1334,6 +1355,7 @@ class MainActivity : Activity() {
                 } else { spokenActions.close(); pageMenu = true; recomputeNavigation(); pad.control(DriveAction.MENU, "wheel") }
             }
             SpokenRoute.MICROPHONE -> { if (hasMicPermission()) sayAction("Microphone granted and ready. Start recording explicitly.") }
+            SpokenRoute.CAR_VOICE -> carVoiceReplies()
             SpokenRoute.RELOAD -> {
                 spokenActions.close(); pageMenu = false; recomputeNavigation()
                 if (!showingPad) sayAction("Choose Agent Pad or Wingman first.")
@@ -1432,7 +1454,7 @@ class MainActivity : Activity() {
         } else {
             val truthfulEvent = if (pageGrant) ev.copy(type = "failed", reason = "permission_needed") else ev
             DriveSpeech.toneFor(truthfulEvent)?.let { parts += SpeechPart.Tone(it) }
-            DriveSpeech.forEvent(truthfulEvent)?.let { parts += SpeechPart.Say(it) }
+            DriveSpeech.forEvent(truthfulEvent)?.let { parts += SpeechPart.Say(if (it == MicrophoneAccess.BLOCKED) withReplyHint(it) else it) }
         }
         if (parts.isEmpty()) return
         val id = "${ev.type}:${SystemClock.elapsedRealtime()}"
@@ -1655,8 +1677,12 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_PREGRANT_MIC && microphoneConsent.resolve(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) != null) {
             val result = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
                 "Microphone permission granted. Ready; explicitly start recording." else "Microphone permission denied. Nothing recorded. Retry microphone access after consent is available."
-            speakMicrophoneResult(result)
+            val other = if (!microphoneGranted() && !driveReplies.notificationsAllowed()) " To answer agents by car voice instead, choose Car voice replies in the menu." else ""
+            speakMicrophoneResult(result + other)
         }
+        if (requestCode == REQUEST_CAR_VOICE) sayAction(
+            if (driveReplies.notificationsAllowed()) "Car voice replies are on. When an agent has replied while you drive, press the car's voice button and say, read my messages."
+            else "Notifications stay off. If the car asks no more, turn them on for Holocene Auto in its settings.")
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.
@@ -1686,6 +1712,7 @@ class MainActivity : Activity() {
         const val WHEEL_RECENT_MS = 4000L
         const val LOG_LINES = 25
         const val REQUEST_PREGRANT_MIC = 4
+        const val REQUEST_CAR_VOICE = 6
         const val EXTRA_PAD_URL = "sh.delo.holocene.extra.PAD_URL"
         const val EXTRA_RUN_MIC = "sh.delo.holocene.extra.RUN_MIC"
         const val EXTRA_RUN_ASR = "sh.delo.holocene.extra.RUN_ASR"

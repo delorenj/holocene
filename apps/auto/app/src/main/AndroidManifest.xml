@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- WebView/Chromium needs this to select the capture device for getUserMedia -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- HOLOC-97: the card the car's assistant reads and answers; asked only from its own menu entry. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The one-shot retry of an answer waits for a network. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
@@ -33,5 +37,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".DriveReplyReceiver" android:exported="false" />
+        <service android:name=".DriveReplyJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

@@ -158,6 +158,8 @@ class AgentPadHost(
     /** The one speech queue of the app: replies, progress, echo and every cue go through it (see [SpeechArbiter]). */
     private val speech: SpeechHost = SpeechHost(activity.applicationContext),
     private val microphoneConsent: MicrophoneConsent = MicrophoneConsent(),
+    /** Answering a reply with the car's own voice assistant when this app has no microphone (HOLOC-97). */
+    private val driveReplies: DriveReplyPort = DriveReplyPort.None,
 ) {
     var onMicrophoneRefused: (() -> Unit)? = null
     private var web: WebView? = null
@@ -331,6 +333,9 @@ class AgentPadHost(
     /** Whether local TTS feedback (the heard echo) may speak right now; the host's spoken-feedback rule. */
     var echoAllowed: () -> Boolean = { true }
     private val state = PadState()
+    private val driveMemoSent: () -> Unit = {
+        activity.runOnUiThread { if (visible) js("window.__holoceneDriveMemos&&window.__holoceneDriveMemos()") }
+    }
     /** Which surface of the pad app the WebView shows ("" the pad itself, [AgentPadPolicy.SURFACE_WINGMAN]). */
     private var surface = ""
     /** A mic permission grant the Wingman capture asked for, consumed once by the result. */
@@ -496,6 +501,7 @@ class AgentPadHost(
     }
 
     fun onResume() {
+        driveReplies.watch(driveMemoSent)
         val view = web ?: return
         view.onResume()
         view.resumeTimers()
@@ -579,7 +585,7 @@ class AgentPadHost(
         startResult(false, if (granted) "permission_granted_retry" else "permission_denied")
     }
 
-    fun destroy() { teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
+    fun destroy() { driveReplies.unwatch(driveMemoSent); teardown(); digestWorker.shutdownNow(); focusWorker.shutdownNow() }
 
     fun goBack(): Boolean {
         val view = web ?: return false
@@ -961,6 +967,19 @@ class AgentPadHost(
         @JavascriptInterface fun cancelGovernedSummary(handle: String, nonce: String) { activity.runOnUiThread {
             if (trustedPage(nonce)) speech.governedSummaryAttempts.cancel(nonce, handle)
         } }
+
+        /** HOLOC-97: an agent's settled reply may be answered through the car's assistant; see [DriveReplyPort]. */
+        @JavascriptInterface fun driveReplyVersion(): Int = 1
+        @JavascriptInterface fun offerDriveReply(json: String, nonce: String) { activity.runOnUiThread {
+            if (json.length <= 4096 && trustedPage(nonce)) driveReplies.offer(json)
+        } }
+        /** Taking a card down is safe from a page that is just leaving, so it needs the page's nonce but not its screen. */
+        @JavascriptInterface fun withdrawDriveReply(replyKey: String, nonce: String) { activity.runOnUiThread {
+            if (nonce == digestPageNonce) driveReplies.withdraw(replyKey)
+        } }
+        /** Synchronous, so off the UI thread: only the unguessable nonce of the live pad page is checked. */
+        @JavascriptInterface fun pendingDriveMemos(nonce: String): String = if (nonce == digestPageNonce) driveReplies.pending() else "[]"
+        @JavascriptInterface fun ackDriveMemo(memoId: String, nonce: String) { if (nonce == digestPageNonce) driveReplies.acknowledge(memoId) }
 
         /** Speech queue protocol version; the page feature-detects the calls below with it. */
         /** 2: playReplyChunk (chunked replies). */
