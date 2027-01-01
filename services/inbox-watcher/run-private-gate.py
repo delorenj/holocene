@@ -29,6 +29,9 @@ BLOBS = [
     (HOME / 'code/voxxy', '60cb2ffc322a9a4aab7aa2cc8411376f6a15fb88', 'plugins/tts/vox/__init__.py', 'external/vox/__init__.py'),
     *[(HOME / 'code/skillex/all-skills', 'b4089f2156a3cb0e837e7b4e0dc989c86fa61917', path, 'home/code/skillex/all-skills/' + path)
       for path in ('car-set-voice/SKILL.md', 'car-set-voice/tool.json', 'car-set-voice/scripts/set_voice.py', 'car-set-model/SKILL.md', 'car-set-model/tool.json', 'car-set-model/scripts/set_model.py')],
+    # Unpinned: test_text_memos must match the bus contract as it stands today.
+    *[(HOME / 'code/33GOD/bloodbank', 'origin/main', path, 'home/code/33GOD/bloodbank/' + path)
+      for path in (f'schemas/bloodbank/audio/memo.{action}.json' for action in ('received', 'transcribed', 'dispatched'))],
 ]
 
 
