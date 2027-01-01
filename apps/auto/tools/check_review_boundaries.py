@@ -90,9 +90,10 @@ if args.navigation_only or args.navigation_join:
     'android/view/View.java': '''package android.view; public class View {
       public interface OnClickListener {void onClick(View v);} public static final int VISIBLE=0,GONE=8;
       public int visibility; public CharSequence description; private OnClickListener click;
+      public boolean enabled=true; public void setEnabled(boolean b){enabled=b;} public boolean isEnabled(){return enabled;}
       public void setVisibility(int v){visibility=v;} public int getVisibility(){return visibility;}
       public ViewParent getParent(){return null;} public void setOnClickListener(OnClickListener l){click=l;}
-      public boolean performClick(){if(click==null)return false;click.onClick(this);return true;}
+      public boolean performClick(){if(click==null||!enabled||visibility!=VISIBLE)return false;click.onClick(this);return true;}
       public void setContentDescription(CharSequence s){description=s;}
       public boolean post(Runnable r){r.run();return true;}
     }''',
@@ -177,6 +178,7 @@ if args.navigation_join:
         joined_env[key] = os.environ[key]
     if 'PAD_TEST_LEGACY_DIST' in os.environ: joined_env['PAD_TEST_LEGACY_DIST'] = os.environ['PAD_TEST_LEGACY_DIST']
     if 'HOLOC145_OLD_HOST' in os.environ: joined_env['HOLOC145_OLD_HOST'] = os.environ['HOLOC145_OLD_HOST']
+    if 'HOLOC158_UI_ONLY' in os.environ: joined_env['HOLOC158_UI_ONLY'] = os.environ['HOLOC158_UI_ONLY']
     subprocess.run(['node',str(root/'apps/agent-pad/tests/holoc145-joined.browser.mjs')],check=True,env=joined_env)
     raise SystemExit(0)
 if args.navigation_only:

@@ -143,8 +143,51 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
     assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
     console.log('PASS compiled old Activity -> actual WebView scripts -> current compatible page: one fake pane-a Summary; no private effects')
+  } else if (process.env.HOLOC158_UI_ONLY) {
+    // Actual production control construction, no delivered MediaSession/Activity/rotary events.
+    const openUiPage = async () => {
+      await act('tap'); await act('complete')
+      for (let i = 0; i < 3; i++) { await act('uiNext'); await act('complete') }
+      await act('uiChoose')
+    }
+    await act('tap'); await act('uiChoose') // initial speech has not finished
+    assert.equal((await rpc('snapshot')).state[0], 'PAD')
+    await act('complete'); await act('uiNext'); await act('complete'); await act('uiChoose')
+    assert.equal(loaded, true)
+    await openUiPage()
+    await act('uiChoose')
+    assert.deepEqual(await summaries(), [], 'UI bypassed completed page readback')
+    await act('interrupt'); await act('complete'); await act('uiChoose')
+    assert.deepEqual(await summaries(), [], 'interrupted readback admitted UI Choose')
+    await act('uiCancel'); await openUiPage(); await act('complete')
+    const queued = await rpc('uiChoose')
+    assert.ok(queued.records.some(s => s.includes("action:'navigation_confirm'")))
+    await act('uiCancel'); await apply(queued.records); await flush()
+    assert.deepEqual(await summaries(), [], 'cancelled UI page confirmation survived')
+    await openUiPage(); await act('complete')
+    await act('mode', 'unknown')
+    const restricted = await act('uiChoose')
+    assert.ok(!restricted.records.some(s => s.includes("action:'navigation_confirm'")))
+    await act('mode', 'driving'); await act('uiCancel')
+    await openUiPage(); await act('complete')
+    const chosen = await act('uiChoose')
+    const script = chosen.records.find(s => s.includes("action:'navigation_confirm'")).slice(3)
+    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+    await page.evaluate(script => (0, eval)(script), script); await flush()
+    await act('uiChoose') // hidden/stale native button cannot become generic Record/Send
+    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    legacyLoad = true
+    await act('legacyPage')
+    await openUiPage(); await act('complete')
+    const legacy = await act('uiChoose')
+    assert.ok(legacy.records.some(s => s.includes("action:'toggle_record'")))
+    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
+    assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
+    console.log('PASS production App menu controls -> Activity -> current/legacy page: no hardware events, exact speech, interruption, restricted host, cancel/reopen, one-use confirmation; zero capture/send/Crank/audio. Source only.')
   } else {
-  // Cold UNKNOWN Activity. Only its production button listener opts into two-button routing.
+  // Known restricted driving layout permits bounded app controls in this fake host.
   await act('tap'); await act('previous') // early confirm is a no-op
   await act('complete'); await act('next')
   await act('play') // original mapped confirm must also wait
