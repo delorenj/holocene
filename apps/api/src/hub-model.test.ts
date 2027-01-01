@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildAgents,
   buildProjects,
+  projectDomains,
   buildPadActivity,
   registryMemoRoutable,
   linkProject,
@@ -132,6 +133,29 @@ test("components map to projects by repo path; unparented projects become island
   assert.equal(by.get("james-brennan")!.kind, "island");
   assert.ok(edges.some((e) => e.from === "holocene" && e.to === "bloodbank"));
   assert.ok(edges.every((e) => by.has(e.from) && by.has(e.to)));
+});
+
+test("a project's domain ids resolve to names, specialists and repos; an unknown id keeps its chip", () => {
+  const registry = {
+    midi: { name: "MIDI", repo_path: "/home/delorenj/code/MIDI", domain: { specialist: "skrillex" } },
+    errands: { name: "Errands", repo_path: "/home/delorenj/code/Errands", domain: {} }
+  };
+  const domains = projectDomains(["midi", "errands", "new-one", "midi", 7, "constructor"], registry);
+  assert.deepEqual(domains, [
+    { id: "midi", name: "MIDI", specialist: "skrillex", repoPath: "/home/delorenj/code/MIDI" },
+    { id: "errands", name: "Errands", repoPath: "/home/delorenj/code/Errands" },
+    { id: "new-one", name: "new-one" },
+    { id: "constructor", name: "constructor" }
+  ]);
+  assert.deepEqual(projectDomains(undefined, registry), []);
+  assert.deepEqual(projectDomains(["midi"], undefined), [{ id: "midi", name: "midi" }]);
+
+  const { projects: nodes } = buildProjects({
+    rootPath: ROOT, components: [], agents: [], tickets: new Map(),
+    projects: [{ id: "gruvato", name: "Gruvato", repoPath: "/home/delorenj/code/gruvato", indexed: true, domains: domains.slice(0, 1) }]
+  });
+  assert.equal(nodes.find((n) => n.id === "gruvato")!.domains![0].specialist, "skrillex");
+  assert.equal("domains" in nodes.find((n) => n.id === "n8n")!, false);
 });
 
 test("an idle agent's recency is when it went idle, not the sweeper's last pass", () => {

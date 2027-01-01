@@ -50,6 +50,9 @@ export type TranscriptRow = {
   tags: string[];
   project_ids: string[];
   projects: string[];
+  /** Registered domains, names index-aligned with ids. */
+  domain_ids: string[];
+  domains: string[];
   language: string | null;
   diarized: boolean;
   audio_available: boolean;

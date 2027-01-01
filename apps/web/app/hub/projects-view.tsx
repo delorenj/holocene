@@ -264,6 +264,17 @@ function ProjectPanel({ p, data, now, onFocus, onOpenAgent }: { p: Project; data
           <span>{p.registered ? "No agent in the registry points at this project, by project_path or by repo name." : "Not a pjangler project, so no PM can attach to it."}</span>
         </div>
       ) : null}
+      {p.domains?.length ? (
+        <InspSection label="Domains" aside={<span className="insp-count">{p.domains.length}</span>}>
+          <div className="insp-chips">
+            {p.domains.map((d) => d.specialist ? (
+              <button key={d.id} type="button" className="insp-chip" onClick={() => onOpenAgent(d.specialist!)} title={`Open the ${d.name} specialist, ${d.specialist}`}>{d.name}</button>
+            ) : d.repoPath ? (
+              <CopyRef key={d.id} value={d.repoPath} label={d.name} />
+            ) : <span key={d.id} className="insp-chip">{d.name}</span>)}
+          </div>
+        </InspSection>
+      ) : null}
       {p.repoPath ? (
         <InspSection label="Repo">
           <div className="insp-field"><CopyRef value={p.repoPath} /></div>

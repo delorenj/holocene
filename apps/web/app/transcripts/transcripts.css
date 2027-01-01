@@ -63,6 +63,7 @@
 .hub-root .tr-seg:focus-visible,
 .hub-root .tr-row-head:focus-visible,
 .hub-root .tr-line-head:focus-visible,
+.hub-root .tr-domain:focus-visible,
 .hub-root .tr-search:focus-visible {
   outline: 2px solid var(--pop);
   outline-offset: 2px;
@@ -86,6 +87,16 @@
 .hub-root .tr-seg:hover { color: var(--ink); background: var(--wash); }
 .hub-root .tr-seg[aria-pressed="true"] { background: var(--ink); color: var(--ground); }
 
+.hub-root .tr-domain {
+  height: 30px;
+  max-width: 100%;
+  padding: 0 8px;
+  font: 400 13px var(--font-mono);
+  color: var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--line-strong);
+  border-radius: 0;
+}
 .hub-root .tr-search {
   height: 30px;
   min-width: 0;
@@ -208,6 +219,7 @@
   color: var(--ink-2);
   border: 1px solid var(--line-strong);
 }
+.hub-root .tr-chips.is-domains .tr-chip { border-style: dashed; color: var(--ink); }
 .hub-root .tr-chips.is-projects .tr-chip { border-color: var(--working); color: var(--working); }
 
 .hub-root .tr-flag {
