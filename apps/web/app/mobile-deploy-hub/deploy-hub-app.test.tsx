@@ -4,6 +4,7 @@ import React from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { CapacityPanel } from "./capacity-panel";
 import { DeployHubApp } from "./deploy-hub-app";
+import { MobileApp } from "../mobile/mobile-app";
 import { ConfirmDialog } from "./hold-actions";
 import { SignalsStrip } from "./signals-view";
 import { capacityAnswer, capacityPredates, checked, holdPools, holdsStatus, live, own, poolAnswer, registryStatus, signalled, snapshot, utilisationAnswer } from "./fixtures";
@@ -57,10 +58,10 @@ function rig(t: TestContext, answer: (url: string, init?: RequestInit) => Respon
   g.EventSource = FakeSource;
   g.requestAnimationFrame = (fn: () => void) => setImmediate(fn) as unknown as number;
   g.cancelAnimationFrame = (handle: number) => clearImmediate(handle as unknown as NodeJS.Immediate);
-  const mount = async () => {
+  const mount = async (app = <DeployHubApp />) => {
     let page!: ReactTestRenderer;
     await act(async () => {
-      page = create(<DeployHubApp />);
+      page = create(app);
     });
     pages.push(page);
     await settle();
@@ -98,6 +99,23 @@ test("Add device discovers without a command and only labels hub readback verifi
   assert.match(text(page), /Hub verified serial/);
   assert.deepEqual(writes, ["/api/modules/mobile-deploy-hub/identity/verify"]);
   assert.match(text(page), /Enter a display name/);
+});
+
+test("the Mobile page carries Add device: opening, refreshing and closing it sends no command", async (t) => {
+  const writes: string[] = [];
+  const { mount } = rig(t, (url, init) => {
+    if (init?.method && init.method !== "GET") writes.push(url);
+    if (url.endsWith("/discovery")) return json({ source: { value: "live" }, discovery: { devices: [{ id: "ABC123", serial: "ABC123", model: "Pixel 9", state: "device" }] } });
+    return json({ error: "down" }, 503);
+  });
+  const page = await mount(<MobileApp />);
+  const press = (label: string) => act(async () => page.root.findAllByType("button").find(button => button.children.includes(label))!.props.onClick());
+  await press("Add device");
+  assert.match(text(page), /Pixel 9/);
+  await press("Refresh discovery");
+  await press("Close Add device");
+  assert.doesNotMatch(text(page), /Pixel 9/);
+  assert.deepEqual(writes, []);
 });
 
 test("the mounted page shows the snapshot, then each stream frame's board, and re-reads pools on a new rev", async (t) => {
