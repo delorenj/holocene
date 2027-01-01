@@ -444,7 +444,14 @@ class MainActivity : Activity() {
         menuChoose?.isEnabled = resumed && !locked && (if (spokenActions.open) nativeSelectionReady() else pageMenu)
     }
 
-    private fun nativeSelectionReady() = navigationMenuReady || enrollmentWheel.canConfirm()
+    private fun enrollmentRouteSelected() = when (spokenActions.selected?.id?.let { SpokenRouting.route(it) }) {
+        SpokenRoute.ENROLLMENT_START, SpokenRoute.ENROLLMENT_CHECK,
+        SpokenRoute.ENROLLMENT_RESET, SpokenRoute.ENROLLMENT_HELP -> true
+        else -> false
+    }
+
+    private fun nativeSelectionReady() =
+        if (enrollmentRouteSelected()) enrollmentWheel.canConfirm() else navigationMenuReady
 
     private fun beginDrivingNavigation() {
         if (!resumed || controls.locked(SystemClock.uptimeMillis()) || pad.recordingLive() ||
@@ -1242,14 +1249,17 @@ class MainActivity : Activity() {
             if (inspectingKeys && action != DriveAction.CANCEL) return
             if (spokenActions.open) {
                 when (action) {
-                    DriveAction.SELECT_PREV -> announceMenuSelection(spokenActions.move(-1))
-                    DriveAction.SELECT_NEXT -> announceMenuSelection(spokenActions.move(1))
+                    DriveAction.SELECT_PREV -> moveNativeMenu(-1)
+                    DriveAction.SELECT_NEXT -> moveNativeMenu(1)
                     DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
-                    DriveAction.TOGGLE_RECORD -> if (navigationMenuReady ||
-                        (enrollmentSelection != null && enrollmentSelection == spokenActions.selected?.id)) {
+                    DriveAction.TOGGLE_RECORD -> {
                         val id = spokenActions.selected?.id ?: return
-                        invalidateNativeNavigation()
-                        executeAction(id)
+                        // Enrollment can never borrow a generic menu cue, including for identical item values.
+                        val admitted = if (enrollmentRouteSelected()) enrollmentSelection == id else navigationMenuReady
+                        if (admitted) {
+                            invalidateNativeNavigation()
+                            executeAction(id)
+                        }
                     }
                     else -> Unit
                 }
@@ -1343,6 +1353,14 @@ class MainActivity : Activity() {
             }
             main.post { if (token == privacyReadToken && resumed && tab == PadTab.DIAGNOSTICS) sayReadback(text) }
         }
+    }
+
+    private fun moveNativeMenu(delta: Int) {
+        if (enrollmentWheel.isOwned()) {
+            // Enrollment has one snapshot-owned item. Re-read its current guidance, not a generic label.
+            invalidateNativeNavigation()
+            openEnrollmentActions()
+        } else announceMenuSelection(spokenActions.move(delta))
     }
 
     private fun announceMenuSelection(text: String) {

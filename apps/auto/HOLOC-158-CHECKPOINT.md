@@ -1,5 +1,77 @@
 # HOLOC-158 local-only implementation checkpoint
 
+## Narrow enrollment reauthorization repair — 2027-01-01
+
+**Local source candidate only; parent independent quality check still required.** This section
+belongs to the repair commit whose parent is `bf0573bb9f5fbd6f8f4725ec9f7af6bfb9ac5c80`.
+Worktree/branch remain `holoc-158-app-menu-local`. The parent's spec re-review passed, but its
+quality re-review (`runtime/holoc-158-quality-rereview.md` in the main checkout, read-only)
+found one P1: after Next revoked enrollment admission, a completed generic selection cue
+could authorize the enrollment route. Prior legacy fencing, lock recovery and label-budget
+repairs are retained without changes. This checkpoint does not supersede independent review.
+
+### Scoped repair
+
+- **Neighbouring level: all enrollment-owned menu routes** (`belsky-doctrine`,
+  `nothing-parked-only`). Both the actual Choose control and its handler now distinguish
+  Start/Check/Reset/Help enrollment routes from ordinary native selections. Enrollment requires
+  the coordinator's current exact-owner/snapshot/selection one-use admission; generic
+  `navigationMenuReady` cannot authorize any of those routes.
+- Next, non-nominated Previous and both rotary directions on an owned enrollment menu use
+  the existing owner-guidance entry path, not generic item-label speech. The old selection is
+  closed and a fresh current snapshot's guidance must complete before its exact owned item
+  is admitted. Ordinary native menu movement and the nominated two-key Confirm are unchanged.
+  No coordinator, renderer, enrollment worker, account, permission or routing contract was replaced.
+- Actual Activity/fake-TTS regressions cover owner-guidance reacquisition, old callbacks,
+  changed snapshot, direct no-key success, Cancel/pause/reopen and foreign-owner refusal.
+  The completed-generic negatives perform actual Next/Previous/rotary first, then deliberately
+  offer a real generic cue on a foreign list retaining the same selected item. They complete
+  that cue and assert generic readiness really became true, Choose is disabled, and direct
+  handler invocation queues zero enrollment tasks. Cancelled owner callbacks cannot adopt the
+  foreign list. Reopening through the actual no-key App menu and completing fresh owner
+  guidance then captures exactly one intent, never running it.
+- The only edited paths are `MainActivity.kt`, `Holoc145JoinedProbe.java`, and this checkpoint.
+  No new abstraction, speculative admission gate, broad reimplementation or unrelated repair.
+
+### Actual verification
+
+`TMPDIR=/home/delorenj/.hermes/profiles/holocene-pm/cache/scratch`,
+`JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64`, `ANDROID_HOME=/home/delorenj/Android/Sdk`,
+and `JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR"`. Builds/dependencies resolved inside this
+worktree, not the main checkout; no installation or dependency refresh was run.
+
+| Check actually run | Result |
+| --- | --- |
+| Before production edits: `heavy ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --offline --no-daemon --max-workers=1 --rerun-tasks --console=plain` from `apps/auto` | exit 0, 1m 54s; 24 tasks executed, fresh worktree compilation |
+| Reviewer's original `Holoc158EnrollmentNextProbe.java`, compiled against those fresh classes and the existing fake framework | **exit 1, defect reproduced**: Next + completed generic cue reported `choose=true ready=true`, queued enrollment task count 1; executor captured but did not run it |
+| Expanded `--navigation-only` before production edits | **exit 1, expected new regression failure**: completed generic cue exposed enrollment Choose on a foreign owner |
+| Same forced native build/unit command after production edit, before final probes | exit 0, 1m 50s; 24 tasks executed; 56 suites, 473 tests, zero failures/errors/skips |
+| `python3 -B apps/auto/tools/check_review_boundaries.py --navigation-only` | exit 0; includes new enrollment navigation/generic-cue negatives and fresh-owner positives, plus unchanged lock/UI/legacy boundaries |
+| `python3 -B apps/auto/tools/check_review_boundaries.py` | exit 0; full native fake-effects boundaries |
+| `pnpm --filter @holocene/api typecheck`; `pnpm --filter @holocene/web typecheck` | both exit 0; existing npm-token interpolation warning |
+| In `apps/agent-pad`: `./node_modules/.bin/tsc --noEmit`; `node --test --test-isolation=none src/*.test.ts` | both exit 0; 230 tests passed |
+| In `apps/agent-pad`: `./node_modules/.bin/vite build --configLoader runner --outDir "$TMPDIR/holoc158-p1-pad-dist"` | exit 0; fresh scratch renderer build |
+| `python3 -B apps/auto/tools/check_review_boundaries.py --navigation-join` and the same with `HOLOC158_UI_ONLY=1` | both exit 0; wheel/actual Activity/renderer and no-key constructed-control joins, strict and explicit legacy confirmation, zero forbidden fake effects |
+| `holoc145-{compat,old-host,pending-pane,summary}.browser.mjs` under `apps/agent-pad/tests` | each exit 0; old-host strict mismatch is fail-closed evidence, not legacy compatibility acceptance |
+| `node apps/agent-pad/tests/holoc147-summary-navigation.browser.mjs` | **exit 1**, same line 84 expectation for `Summary text is ready.`; not repaired or declared passed |
+| `git diff --quiet 408c3523f0730d8cd8684a862e5cf4e31a288fab -- apps/agent-pad/src apps/agent-pad/tests/holoc147-summary-navigation.browser.mjs` | exit 0; source/test unchanged from original base, not an independent base build or root-cause attribution |
+| `git diff --check` | exit 0 |
+
+Joined/browser commands used `PAD_TEST_DIST="$TMPDIR/holoc158-p1-pad-dist"`,
+`PLAYWRIGHT_MODULE=/home/delorenj/.npm/_npx/e41f203b7505f1fb/node_modules/playwright-core/index.mjs`
+and `CHROMIUM_PATH=/opt/google/chrome/chrome`. They ran isolated headless fixture browsers,
+not the user's live browser; network, TTS, enrollment execution and private effects were faked.
+Full logs remain as scratch `holoc158-p1-{baseline-native,baseline-next,baseline-navigation,native,
+navigation,boundaries,api,web,pad-typecheck,pad-unit,pad-build,joined-wheel,joined-ui}.log`
+and `holoc158-p1-holoc*.log` (ephemeral, not published evidence).
+
+No push, merge, deploy, restart, install, device/account/permission change, real audio, upload,
+Plane action, `git unpushed`, or subagent was used. Ignored worktree build/cache output and
+scratch fixture files were regenerated locally; no generated output is part of the commit.
+HOLOC-145/126 runtime holds remain: installed delivery, Honda host admission, physical inputs,
+viewport fit and audible usability are unverified. Parent final independent quality review
+owns the candidate verdict.
+
 ## Supervised repair of the failed candidate — 2027-01-01
 
 **Local source repair, awaiting the parent's independent spec and quality re-review. Not shipped,

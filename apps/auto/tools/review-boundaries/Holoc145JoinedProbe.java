@@ -321,7 +321,9 @@ public class Holoc145JoinedProbe {
     System.out.println("PASS actual legacy native delivery fence: current nonce, one use, replay, cancellation/selection before queued UI, page invalidation (fake effects)");
   }
   static void enrollmentControlRegressions()throws Exception {
-    for(String scenario:List.of("choose","unheard","interrupted","stale-context","cancel-reopen","pause-reopen","other-owner","other-speech","other-selection")){
+    for(String scenario:List.of("choose","unheard","interrupted","stale-context","cancel-reopen","pause-reopen","other-owner","other-speech","other-selection",
+        "next-owner","previous-owner","rotary-next-owner","rotary-previous-owner",
+        "next-generic","previous-generic","rotary-next-generic","rotary-previous-generic","next-stale")){
       Fixture f=new Fixture();
       Object access=ReviewBoundaryProbe.unavailableAccess(), coordinator=get(access,"coordinator");
       // Fresh in-memory custody. No file, key, network or enrollment action runs.
@@ -349,7 +351,51 @@ public class Holoc145JoinedProbe {
         put(get(coordinator,"controller"),"view",new EnrollmentView(EnrollmentPhase.PENDING,"00123456"));
         f.complete();
       }else if(!scenario.equals("unheard"))f.complete();
-      if(scenario.equals("choose")){
+      if(scenario.startsWith("next-")||scenario.startsWith("previous-")||scenario.startsWith("rotary-")){
+        var original=menu.getSelected();
+        if(scenario.startsWith("rotary-next-"))f.rotary(1);
+        else if(scenario.startsWith("rotary-previous-"))f.rotary(-1);
+        else if(scenario.startsWith("previous-"))f.key(Keys.DPAD_LEFT); // Previous, not the nominated two-key Confirm
+        else f.ui("menuNext");
+        String freshId=(String)get(f.activity,"enrollmentGuidanceId");
+        var freshCallback=(kotlin.jvm.functions.Function0<?>)((Map<?,?>)get(f.voice,"heardCallbacks")).get(freshId);
+        if(scenario.endsWith("-generic")){
+          // Complete the NEW generic cue after navigation, not just the immediate pre-readback negative.
+          // Retain the old selected item but put it in a foreign list, as a generic menu would.
+          menu.enter(List.of(original));
+          call(f.activity,"announceMenuSelection",new Class[]{String.class},original.getLabel());
+          f.complete();
+          check(get(f.activity,"navigationMenuReady").equals(true),"generic cue was not actually completed");
+          check(!choose.enabled,"generic cue exposed enrollment Choose: "+scenario);
+          f.ui("menuChoose");
+          call(f.activity,"menuInput",new Class[]{DriveAction.class},DriveAction.TOGGLE_RECORD);
+          check(enrollmentEffects.isEmpty()&&!get(f.activity,"enrollmentBusy").equals(true),
+            "generic cue authorized enrollment after navigation: "+scenario);
+          if(freshCallback!=null)freshCallback.invoke(); // cancelled owner cue may not adopt this foreign list
+          check(!choose.enabled,"late owner guidance admitted foreign generic selection");
+          // Recover through the real no-key App menu, not by fabricating admission.
+          f.tap();f.complete();f.ui("menuNext");f.complete();f.ui("menuChoose");
+        }else{
+          check(freshId!=null&&!freshId.equals(speechId),"navigation did not reacquire owner guidance: "+scenario);
+          check(!choose.enabled||choose.visibility==8,"navigation admitted enrollment before fresh guidance");
+          callback.invoke(); // old completed guidance cannot reopen/admit the replacement
+          check(!menu.getOpen(),"stale owner callback reopened the navigation selection");
+          if(scenario.equals("next-stale")){
+            put(get(coordinator,"controller"),"view",new EnrollmentView(EnrollmentPhase.PENDING,"00123456"));
+            f.complete();
+            check(!menu.getOpen(),"changed snapshot admitted old navigation guidance");
+            call(f.activity,"menuInput",new Class[]{DriveAction.class},DriveAction.TOGGLE_RECORD);
+            check(enrollmentEffects.isEmpty(),"stale navigation guidance queued enrollment");
+            call(f.activity,"openEnrollmentActions",new Class[]{EnrollmentSnapshot.class},call(coordinator,"snapshot",NONE));
+          }
+        }
+        f.complete();
+        check(choose.enabled&&menu.getSelected().equals(original),"fresh owner guidance lost exact current selection");
+        check(get(f.activity,"navigationMenuReady").equals(false),"owner guidance borrowed generic readiness");
+        f.ui("menuChoose");f.ui("menuChoose");
+        check(enrollmentEffects.size()==1&&get(f.activity,"enrollmentBusy").equals(true),
+          "fresh navigation guidance did not capture exactly one intent: "+scenario);
+      }else if(scenario.equals("choose")){
         check(menu.getSelected().getId().equals("enrollment-start")&&choose.enabled&&choose.visibility==0,
           "completed current enrollment guidance did not enable real no-key Choose");
         check(get(f.activity,"navigationMenuReady").equals(false),"enrollment borrowed generic readiness");
@@ -366,6 +412,8 @@ public class Holoc145JoinedProbe {
         }else if(scenario.equals("other-owner")){
           menu.enter(List.of(new SpokenActions.Item("enrollment-start","Start enrollment"))); // identical values, different owner
           call(f.activity,"recomputeNavigation",NONE);
+          // Even a fully completed generic readback on the same route cannot lend owner admission.
+          call(f.activity,"announceMenuSelection",new Class[]{String.class},"Start enrollment");f.complete();
         }else if(scenario.equals("other-speech")){
           call(f.activity,"sayAction",new Class[]{String.class},"Unrelated status");f.complete();
         }else if(scenario.equals("other-selection")){
@@ -382,7 +430,7 @@ public class Holoc145JoinedProbe {
       }
       check(f.activity.requests==0&&!f.pad.recordingLive(),"enrollment exploration produced private effects");
     }
-    System.out.println("PASS production enrollment guidance + real no-key controls: exact owned/current one-use intent, interrupted/stale/cancel/pause/reopen/foreign-owner negatives; worker effects captured, not run");
+    System.out.println("PASS production enrollment guidance + real no-key controls: exact owned/current one-use intent; Next/Previous/rotary owner reacquisition, completed generic cue refusal, stale/cancel/pause/reopen/foreign-owner negatives; worker effects captured, not run");
   }
   static String b64(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
   static String unb64(String s){return new String(Base64.getDecoder().decode(s),StandardCharsets.UTF_8);}
