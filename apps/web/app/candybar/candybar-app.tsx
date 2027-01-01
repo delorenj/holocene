@@ -117,9 +117,10 @@ const DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", 
 const ms = (iso?: string | null) => (iso ? Date.parse(iso) : NaN);
 const valid = (iso?: string | null): iso is string => Number.isFinite(ms(iso));
 
+/** Today: the clock. Within six days: the weekday. Further out a weekday is ambiguous, so the date. */
 function zonedTime(iso: string, zone: string, now: number): string {
   const day = (t: number) => zoned("stamp", zone).formatToParts(t).filter((p) => p.type === "month" || p.type === "day").map((p) => p.value).join(" ");
-  return zoned(day(ms(iso)) === day(now) ? "clock" : "dayClock", zone).format(ms(iso));
+  return zoned(day(ms(iso)) === day(now) ? "clock" : Math.abs(ms(iso) - now) < 6 * 86_400_000 ? "dayClock" : "stamp", zone).format(ms(iso));
 }
 const stampIn = (iso: string | undefined, zone: string) => (valid(iso) ? zoned("stamp", zone).format(ms(iso)) : "—");
 
@@ -161,10 +162,10 @@ function StateBadge({ c }: { c: CandybarRow }) {
   return c.enabled ? <span className="cb-state is-active">Active</span> : <span className="cb-state is-inactive">Inactive</span>;
 }
 
-function NextFire({ c, now, windowKnown }: { c: CandybarRow; now: number; windowKnown: boolean }) {
+function NextFire({ c, now }: { c: CandybarRow; now: number }) {
   if (!c.enabled) return <span className="cb-next is-none">not scheduled</span>;
-  if (!windowKnown) return <span className="cb-next is-none" title="Candybar's schedule could not be read">—</span>;
-  if (!c.nextFire) return <span className="cb-next is-none" title="no fire in the next 24 hours">after 24h</span>;
+  if (c.nextFire === undefined) return <span className="cb-next is-none" title="Candybar did not say when this fires next">—</span>;
+  if (c.nextFire === null) return <span className="cb-next is-none" title="its schedule has no fire left">no next fire</span>;
   return (
     <span className="cb-next">
       <time className="cb-next-in" dateTime={c.nextFire}>{countdown(c.nextFire, now)}</time>
@@ -196,7 +197,7 @@ function Panel({ c, now, id, onChanged, stale }: { c: CandybarRow; now: number; 
     ["Timezone", c.timezone],
     ["State", c.archived ? "Archived — disabled and hidden from the lists and the schedule" : c.enabled ? "Active — dispatched on schedule" : "Inactive — registered, never fires"],
     ["Project", <ProjectPicker key="project" c={c} onChanged={onChanged} />],
-    ["Next fire", c.enabled && c.nextFire ? `${stampIn(c.nextFire, c.timezone)} (${countdown(c.nextFire, now)})` : c.enabled ? "not within 24h" : "—"],
+    ["Next fire", c.enabled && c.nextFire ? `${stampIn(c.nextFire, c.timezone)} (${countdown(c.nextFire, now)})` : c.enabled && c.nextFire === null ? "none left in its schedule" : "—"],
     ["Noise", c.noise ? "in the noise collection" : isFrequent(c.schedule) ? "fires more often than every 10 min" : "no"],
     ["Registered", valid(c.createdAt) ? DATE.format(ms(c.createdAt)) : "—"]
   ];
@@ -232,10 +233,9 @@ function Panel({ c, now, id, onChanged, stale }: { c: CandybarRow; now: number; 
   );
 }
 
-function Row({ c, now, windowKnown, open, onToggle, onChanged, showProject = true, stale }: {
+function Row({ c, now, open, onToggle, onChanged, showProject = true, stale }: {
   c: CandybarRow;
   now: number;
-  windowKnown: boolean;
   open: boolean;
   onToggle: () => void;
   onChanged: () => void;
@@ -258,7 +258,7 @@ function Row({ c, now, windowKnown, open, onToggle, onChanged, showProject = tru
         className="cb-row-head"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={rowName(c, now, windowKnown)}
+        aria-label={rowName(c, now)}
         aria-describedby={descId}
         onClick={onToggle}
       >
@@ -279,7 +279,7 @@ function Row({ c, now, windowKnown, open, onToggle, onChanged, showProject = tru
             <Chips items={c.tags} />
           </span>
         </span>
-        <span className="cb-when"><NextFire c={c} now={now} windowKnown={windowKnown} /></span>
+        <span className="cb-when"><NextFire c={c} now={now} /></span>
         <span className="cb-last">
           <LastRunCell run={c.lastRun} now={now} />
           <RunStrip history={c.history} />
@@ -461,10 +461,9 @@ export function CandybarApp() {
     row.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
     row.querySelector<HTMLElement>(".cb-row-head")?.focus({ preventScroll: true });
   }, [state, data]);
-  const windowKnown = data?.window.known ?? false;
   const stale = data ? staleNote(data.stale, data.generated_at, now) : undefined;
   const rows = (items: CandybarRow[]) =>
-    items.map((c) => <Row key={c.id} c={c} now={now} windowKnown={windowKnown} open={state.open === c.id} onToggle={() => toggle(c.id)} onChanged={reload} showProject={state.group !== "project"} stale={stale} />);
+    items.map((c) => <Row key={c.id} c={c} now={now} open={state.open === c.id} onToggle={() => toggle(c.id)} onChanged={reload} showProject={state.group !== "project"} stale={stale} />);
 
   const [streamSource, setStreamSource] = useState<Source>();
   const sources: Source[] = state.tab === "schedule"

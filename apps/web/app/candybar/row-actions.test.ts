@@ -131,13 +131,13 @@ test("the steward's newer fields read as words: follow-up status, outcomes, spen
 
 test("the row button's name is short (name, state, next fire); the rest is its description", () => {
   const c = row({ tasks: { active: [task()], latest: {} }, profile: { ...row().profile!, evaluation: { outcome: "Suboptimal", summary: "", axes: {}, recommendation: "", followUp: "refactor", reportKey: "" } } });
-  const name = rowName(c, NOW, true);
+  const name = rowName(c, NOW);
   assert.equal(name, "restic-vault, active, next fire in 16h 20m");
   assert.ok(name.length < 60);
-  assert.equal(rowName(row({ enabled: false }), NOW, true), "restic-vault, inactive, not scheduled");
-  assert.equal(rowName(row({ archived: true, enabled: false }), NOW, true), "restic-vault, archived, not scheduled");
-  assert.equal(rowName(row({ lastRun: { result: "fail", startedAt: "x" } }), NOW, false), "restic-vault, failing, next fire unknown");
-  assert.equal(rowName(row({ nextFire: null }), NOW, true), "restic-vault, active, no fire within 24 hours");
+  assert.equal(rowName(row({ enabled: false }), NOW), "restic-vault, inactive, not scheduled");
+  assert.equal(rowName(row({ archived: true, enabled: false }), NOW), "restic-vault, archived, not scheduled");
+  assert.equal(rowName(row({ lastRun: { result: "fail", startedAt: "x" }, nextFire: undefined }), NOW), "restic-vault, failing, next fire unknown");
+  assert.equal(rowName(row({ nextFire: null }), NOW), "restic-vault, active, no next fire");
   const desc = rowDescription(c, NOW);
   assert.equal(desc, "Offsite backup Last run passed. Last 2 runs: 2 passed, 0 failed. Evaluate queued 2m. Evaluation: Suboptimal. Project Docker.");
   assert.equal(desc.includes("30 4 * * *"), false, "the cron is not in it");

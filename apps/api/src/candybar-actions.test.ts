@@ -29,7 +29,7 @@ const def = (over: Record<string, unknown>) => ({
 const DEFS = [
   def({}),
   def({ id: NY, name: "honda-hunt", timezone: "America/New_York" }),
-  def({ id: OLD, name: "old-job", enabled: false, archived: true })
+  def({ id: OLD, name: "old-job", enabled: false, archived: true, nextFire: null })
 ];
 
 const inv = (result: string | null, i: number) => ({
@@ -73,7 +73,6 @@ function fake(routes: Record<string, Handler>) {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
 const healthy = (): Record<string, Handler> => ({
   "GET /candybars": () => json(DEFS),
-  "GET /schedule": () => json([]),
   [`GET /candybars/${UTC_ID}/invocations`]: () => json({ invocations: [inv("fail", 0), inv(null, 1), inv("success", 2)] }),
   [`GET /candybars/${NY}/invocations`]: () => json({ invocations: [] }),
   [`GET /candybars/${OLD}/invocations`]: () => json({ invocations: [] }),
@@ -393,9 +392,9 @@ test("a profile read begun before a write does not repopulate the caches the wri
   void ({} as CandybarPayload);
 });
 
-test("a schedule-window read begun before a skip does not repopulate the window cache (the skipped fire stays gone)", async () => {
-  // A list poll is still reading the window when the operator skips the next fire. The reload right after the skip
-  // reads a fresh window; the older read then lands and must not be cached over it.
+test("a list read begun before a skip is not cached over it (the skipped fire stays gone)", async () => {
+  // A list poll is still reading the definitions when the operator skips the next fire. The reload right after the skip
+  // reads them afresh; the older read then lands and must not be cached over it.
   const t0 = Math.ceil(Date.now() / 60_000) * 60_000 + 5 * 60_000;
   const fireIso = (t: number) => new Date(t).toISOString().replace(".000Z", "+00:00");
   let skipped = false;
@@ -403,17 +402,12 @@ test("a schedule-window read begun before a skip does not repopulate the window 
   const gate = new Promise<void>((r) => (release = r));
   let firstRead = true;
   const routes = healthy();
-  routes["GET /schedule"] = async (c) => {
-    const from = Date.parse(new URLSearchParams(c.search).get("from") ?? "");
-    // Only the slice holding the fires answers rows; the stale read is the one that saw them unskipped.
-    const rows = from <= t0 && t0 < from + 5 * 3_600_000
-      ? [
-          { candybarId: UTC_ID, name: "deploy-smoke", schedule: "* * * * *", fireTime: fireIso(t0), state: "upcoming", skipped, noise: false },
-          { candybarId: UTC_ID, name: "deploy-smoke", schedule: "* * * * *", fireTime: fireIso(t0 + 60_000), state: "upcoming", skipped: false, noise: false }
-        ]
-      : [];
+  const definitions = routes["GET /candybars"];
+  routes["GET /candybars"] = async (c) => {
+    const nextFire = fireIso(skipped ? t0 + 60_000 : t0);
+    const rows = (await (await definitions(c)).json()) as Array<{ id: string }>;
     if (firstRead) await gate;
-    return json(rows);
+    return json(rows.map((r) => (r.id === UTC_ID ? { ...r, nextFire } : r)));
   };
   routes[`POST /candybars/${UTC_ID}/skip`] = () => {
     skipped = true;
@@ -429,11 +423,11 @@ test("a schedule-window read begun before a skip does not repopulate the window 
   firstRead = false;
   const skip = await app.inject({ method: "POST", url: `/api/modules/candybar/${UTC_ID}/skip`, payload: { fireTime: new Date(t0).toISOString() } });
   assert.equal(skip.statusCode, 200);
-  assert.equal(await next(), new Date(t0 + 60_000).toISOString(), "the reload after the skip shows the fire after it");
+  assert.equal(await next(), fireIso(t0 + 60_000), "the reload after the skip shows the fire after it");
   release();
   await stale;
-  assert.equal(await next(), new Date(t0 + 60_000).toISOString(), "the older read did not bring the skipped fire back");
-  assert.equal(calls.filter((c) => c.path === "/schedule").length, 10, "two window reads, the third list served from the fresh one");
+  assert.equal(await next(), fireIso(t0 + 60_000), "the older read did not bring the skipped fire back");
+  assert.equal(calls.filter((c) => c.method === "GET" && c.path === "/candybars").length, 2, "two list reads, the third list served from the fresh one");
   await app.close();
 });
 

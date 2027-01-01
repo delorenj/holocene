@@ -93,7 +93,7 @@ test("a stuck last run counts as failing everywhere the operator looks, and says
   assert.equal(canFix({ archived: false, lastRun: stuck, history: [] }), true);
   assert.equal(canFix({ archived: false, lastRun: open, history: [] }), false);
   const row = { name: "agent-digest", enabled: true, archived: false, nextFire: null, lastRun: stuck };
-  assert.match(rowName(row, Date.parse("2026-11-28T18:00:00Z"), true), /^agent-digest, stuck,/);
+  assert.match(rowName(row, Date.parse("2026-11-28T18:00:00Z")), /^agent-digest, stuck,/);
   const views = splitViews([row, { ...row, name: "fine", lastRun: open }, { ...row, name: "off", enabled: false }]);
   assert.deepEqual(views.failing.map((c) => c.name), ["agent-digest"]);
 });

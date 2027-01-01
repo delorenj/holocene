@@ -91,8 +91,8 @@ export type CandybarRow = {
   enabled: boolean;
   archived: boolean;
   createdAt: string;
-  /** The next fire within the schedule window; null when none falls inside it (or the candybar is disabled). */
-  nextFire: string | null;
+  /** The next fire, however far ahead. Null: it will not fire again (or is disabled). Absent: Candybar did not say. */
+  nextFire?: string | null;
   /** The newest invocation; null when it has never run. Absent when it could not be read. */
   lastRun?: LastRun | null;
   /** The last (up to) 30 results, oldest first. Absent when they could not be read. */
@@ -107,7 +107,6 @@ export type CandybarPayload = {
   source: Source;
   /** `failing` includes stuck last runs; `stuck` counts those alone (absent from an older API). */
   counts: { total: number; active: number; inactive: number; failing: number; stuck?: number; archived: number };
-  window: { known: boolean; to?: string };
   warnings: string[];
   /** Seconds old (at `generated_at`) of the profiles and steward tasks, when they come from an earlier good read. */
   stale?: { profiles?: number; tasks?: number };

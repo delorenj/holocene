@@ -15,14 +15,6 @@ const SOURCE_TIMEOUT_MS = 4_000;
 const SCHEDULE_TIMEOUT_MS = 10_000;
 const LIST_TTL_MS = 10_000;
 const LAST_RUN_TTL_MS = 30_000;
-// The 25 h window is ~2.3 MB (minute-cadence jobs dominate), so it is read rarely. The next fire is picked from it at
-// request time (first row after now), which stays exact for every fire the window still covers. A window is only
-// served while it still reaches 24 h ahead, so "no fire in it" always means "none within 24 h".
-const SCHEDULE_TTL_MS = 120_000;
-const SCHEDULE_WINDOW_MS = 25 * 3_600_000;
-const SCHEDULE_HORIZON_MS = 24 * 3_600_000;
-// Candybar refuses a window over 20,000 rows (422); five 5 h slices keep each read far under that as jobs are added.
-const SCHEDULE_SLICES = 5;
 const LAST_RUN_CONCURRENCY = 8;
 const ERROR_MESSAGE_MAX = 240;
 const TASKS_LIMIT = 200;
@@ -129,8 +121,11 @@ export type CandybarRow = {
   /** Hidden from the lists and the schedule; shown only in the Archived view. */
   archived: boolean;
   createdAt: string;
-  /** The next fire within the schedule window; null when none falls inside it (or the candybar is disabled). */
-  nextFire: string | null;
+  /**
+   * The next fire, skips left out, however far ahead: Candybar's own answer, never computed here. Null when it will not
+   * fire again (or is disabled). Absent when Candybar did not say, or its list is down and the last known fire has passed.
+   */
+  nextFire?: string | null;
   /** The newest invocation; null when it has never run. Absent when it could not be read. */
   lastRun?: LastRun | null;
   /** The last (up to) 30 invocation results, oldest first. Absent when they could not be read. */
@@ -149,9 +144,7 @@ export type CandybarPayload = {
   /** Archived rows are counted only in `archived`, never in the others. */
   /** `failing` counts a stuck last run as failing too; `stuck` is how many of those are stuck. */
   counts: { total: number; active: number; inactive: number; failing: number; stuck: number; archived: number };
-  /** Whether nextFire is known, and how far ahead it looks. */
-  window: { known: boolean; to?: string };
-  /** Partial reads that did not fail the list (schedule window, last runs). */
+  /** Partial reads that did not fail the list (last runs, profiles, steward tasks). */
   warnings: string[];
   /**
    * Set when the profiles or the steward tasks on the rows come from an older good read because the latest one failed
@@ -196,7 +189,7 @@ const stamp = (v: unknown): string | undefined => (typeof v === "string" && Numb
 // ---------------------------------------------------------------------------------------------------------------------
 // Projection (pure). Allowlists only: nothing the contract does not name reaches the browser.
 
-export type Definition = Omit<CandybarRow, "nextFire" | "lastRun">;
+export type Definition = Omit<CandybarRow, "lastRun">;
 
 export function projectDefinition(raw: unknown): Definition | undefined {
   if (!isRecord(raw)) return undefined;
@@ -214,7 +207,8 @@ export function projectDefinition(raw: unknown): Definition | undefined {
     noise: raw.noise === true,
     enabled: raw.enabled,
     archived: raw.archived === true,
-    createdAt: stamp(raw.createdAt) ?? ""
+    createdAt: stamp(raw.createdAt) ?? "",
+    ...(raw.nextFire === null ? { nextFire: null } : stamp(raw.nextFire) ? { nextFire: stamp(raw.nextFire) } : {})
   };
 }
 
@@ -290,13 +284,6 @@ export function runnerLimitMs(raw: unknown): number | null | undefined {
 
 /** Past the kill-after, how long before a run that is still open counts as stuck (the executor records within seconds). */
 export const STUCK_GRACE_MS = 15 * 60_000;
-/**
- * A `retry-on-abandon` candybar re-runs a lost invocation when its command is redelivered, up to the executor's ack
- * wait (executor/role.py ACK_WAIT_SECONDS, 1 h) after the loss, under the SAME row and its first startedAt
- * (worker._handle_lost_run, claimed=True). Its timeout bound allows for that, so a healthy re-run is not called stuck.
- */
-export const RETRY_REDELIVERY_MS = 3_600_000;
-export const RETRY_ON_ABANDON_TAG = "retry-on-abandon";
 /** With no timeout: stuck after this many times the longest recent finished run... */
 export const STUCK_HISTORY_FACTOR = 3;
 /** ...and never before this. */
@@ -312,15 +299,14 @@ export function stuckOf(
   run: LastRun,
   limitMs: number | null | undefined,
   longestMs: number | undefined,
-  now: number,
-  opts: { retryOnAbandon?: boolean } = {}
+  now: number
 ): StuckRun | undefined {
   if (run.result !== "running") return undefined;
   const started = Date.parse(run.startedAt);
   if (!Number.isFinite(started)) return undefined;
   const elapsed = now - started;
   if (typeof limitMs === "number") {
-    const bound = limitMs + STUCK_GRACE_MS + (opts.retryOnAbandon ? RETRY_REDELIVERY_MS : 0);
+    const bound = limitMs + STUCK_GRACE_MS;
     return elapsed > bound ? { basis: "timeout", limitMs } : undefined;
   }
   const bound = longestMs === undefined ? STUCK_NO_HISTORY_MS : Math.max(STUCK_HISTORY_FACTOR * longestMs, STUCK_HISTORY_FLOOR_MS);
@@ -458,28 +444,6 @@ export function projectProfile(raw: unknown): (Profile & { candybarId: string })
   };
 }
 
-/** Each candybar's not-skipped fire times inside the window, ascending. */
-export function indexFires(raw: unknown): Map<string, number[]> | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const fires = new Map<string, number[]>();
-  for (const row of raw) {
-    if (!isRecord(row) || row.skipped === true) continue;
-    const id = str(row.candybarId);
-    const t = Date.parse(str(row.fireTime) ?? "");
-    if (!id || !Number.isFinite(t)) continue;
-    const list = fires.get(id);
-    if (list) list.push(t);
-    else fires.set(id, [t]);
-  }
-  for (const list of fires.values()) list.sort((a, b) => a - b);
-  return fires;
-}
-
-export function nextFireAfter(fires: number[] | undefined, now: number): string | null {
-  const t = fires?.find((f) => f > now);
-  return t === undefined ? null : new Date(t).toISOString();
-}
-
 const byName = (a: Definition, b: Definition) => a.name.localeCompare(b.name);
 
 /** Steward tasks for one candybar: those still in flight, and the newest of each action. */
@@ -496,9 +460,6 @@ export function composePayload(input: {
   /** When the served list was read; absent when it never loaded. */
   listAt?: number;
   listDown?: string;
-  fires?: Map<string, number[]>;
-  windowTo?: number;
-  scheduleError?: string;
   lastRuns: Map<string, LastRun | null | undefined>;
   histories?: Map<string, RunResult[] | undefined>;
   /** The longest recent finished runtime per candybar, for stuck detection. */
@@ -516,18 +477,19 @@ export function composePayload(input: {
   tasksError?: string;
   tasksStaleAt?: number;
 }): CandybarPayload {
-  const { now, definitions, fires, lastRuns, histories, profiles, tasks } = input;
+  const { now, definitions, lastRuns, histories, profiles, tasks } = input;
   const candybars: CandybarRow[] = [...definitions].sort(byName).map((d) => {
     const read = lastRuns.get(d.id);
     // A copy: the cached run is shared between refreshes, and stuck depends on `now`.
-    const stuck = read
-      ? stuckOf(read, input.runnerLimits?.get(d.id), input.longest?.get(d.id), now, { retryOnAbandon: d.tags.includes(RETRY_ON_ABANDON_TAG) })
-      : undefined;
+    const stuck = read ? stuckOf(read, input.runnerLimits?.get(d.id), input.longest?.get(d.id), now) : undefined;
     const lastRun = read && stuck ? { ...read, stuck } : read;
     const history = histories?.get(d.id);
+    const { nextFire, ...rest } = d;
+    // While the list is down its fires age with nothing to move them on: one that has passed is unknown, not "due now".
+    const known = nextFire !== undefined && !(input.listDown && nextFire !== null && Date.parse(nextFire) <= now);
     return {
-      ...d,
-      nextFire: d.enabled && !d.archived && fires ? nextFireAfter(fires.get(d.id), now) : null,
+      ...rest,
+      ...(known ? { nextFire } : {}),
       ...(lastRun !== undefined ? { lastRun } : {}),
       ...(history !== undefined ? { history } : {}),
       ...(profiles ? { profile: profiles.get(d.id) ?? null } : {}),
@@ -538,7 +500,6 @@ export function composePayload(input: {
   const live = candybars.filter((c) => !c.archived);
   const active = live.filter((c) => c.enabled).length;
   const warnings: string[] = [];
-  if (input.scheduleError) warnings.push(`next fires ${fires ? "from an older read" : "unavailable"}: ${input.scheduleError}`);
   if (input.lastRunErrors) warnings.push(`last run could not be refreshed for ${input.lastRunErrors} of ${candybars.length} candybars`);
   const ageOf = (at: number) => Math.max(0, Math.round((now - at) / 1000));
   if (input.profilesError) warnings.push(profiles && input.profilesStaleAt !== undefined ? `profiles from an older read (${ageOf(input.profilesStaleAt)}s ago): ${input.profilesError}` : `profiles unavailable: ${input.profilesError}`);
@@ -564,7 +525,6 @@ export function composePayload(input: {
       stuck: live.filter((c) => c.enabled && c.lastRun?.stuck).length,
       archived: candybars.length - live.length
     },
-    window: fires ? { known: true, ...(input.windowTo ? { to: new Date(input.windowTo).toISOString() } : {}) } : { known: false },
     warnings,
     ...(Object.keys(stale).length ? { stale } : {}),
     candybars
@@ -576,7 +536,6 @@ export function composePayload(input: {
 
 type Cached<T> = { at: number; value: T };
 type ListRead = { definitions: Definition[]; at?: number; down?: string };
-type ScheduleRead = { fires?: Map<string, number[]>; to?: number; error?: string; fingerprint: string };
 type LastRunEntry = { at: number; value: LastRun | null | undefined; history: RunResult[] | undefined; longestMs?: number; failed: boolean };
 /**
  * A runner read for stuck detection. Only running rows are read, so the TTL can be short: a `candybar edit` of the
@@ -595,7 +554,6 @@ type TasksRead = { tasks?: Task[]; error?: string; staleAt?: number };
 
 let lastGoodList: Cached<Definition[]> | undefined;
 let listCache: Cached<ListRead> | undefined;
-let scheduleCache: Cached<ScheduleRead> | undefined;
 const lastRunCache = new Map<string, LastRunEntry>();
 const runnerCache = new Map<string, RunnerEntry>();
 let profilesCache: Cached<ProfilesRead> | undefined;
@@ -618,7 +576,6 @@ let generation = 0;
 export function resetCandybarCache() {
   lastGoodList = undefined;
   listCache = undefined;
-  scheduleCache = undefined;
   lastRunCache.clear();
   runnerCache.clear();
   profilesCache = undefined;
@@ -629,25 +586,15 @@ export function resetCandybarCache() {
 }
 
 /**
- * A successful write makes the next list read go back to Candybar for what the write can have changed (the definitions,
- * profiles and tasks; the schedule window too when fires move), instead of serving the TTL'd copy. Last runs are kept.
+ * A successful write makes the next list read go back to Candybar for what the write can have changed (the definitions
+ * with their next fires, profiles and tasks), instead of serving the TTL'd copy. Last runs are kept.
  */
-function invalidateAfterWrite(opts: { schedule?: boolean } = {}) {
+function invalidateAfterWrite() {
   generation += 1;
   listCache = undefined;
   profilesCache = undefined;
   tasksCache = undefined;
-  if (opts.schedule) scheduleCache = undefined;
   dropRequestCaches();
-}
-
-/** What the schedule window depends on: a new, re-enabled or rescheduled candybar invalidates the cached window. */
-export function scheduleFingerprint(definitions: Definition[]): string {
-  return definitions
-    .filter((d) => d.enabled)
-    .map((d) => `${d.id} ${d.schedule} ${d.timezone}`)
-    .sort()
-    .join("\n");
 }
 
 async function readList(fetchImpl: Fetch, baseUrl: string, now: number): Promise<ListRead> {
@@ -720,38 +667,6 @@ async function readTasks(fetchImpl: Fetch, baseUrl: string, now: number): Promis
     read = lastGoodTasks ? { tasks: lastGoodTasks.value, error, staleAt: lastGoodTasks.at } : { error };
   }
   if (gen === generation) tasksCache = { at: now, value: read };
-  return read;
-}
-
-async function readSchedule(fetchImpl: Fetch, baseUrl: string, now: number, fingerprint: string): Promise<ScheduleRead> {
-  const hit = scheduleCache;
-  if (hit && hit.value.fingerprint === fingerprint && now - hit.at < (hit.value.error ? LIST_TTL_MS : SCHEDULE_TTL_MS)) {
-    return hit.value;
-  }
-  const to = now + SCHEDULE_WINDOW_MS;
-  const slice = SCHEDULE_WINDOW_MS / SCHEDULE_SLICES;
-  // A skip moves fires without changing the fingerprint, so a window read that began before one must not be cached
-  // over its invalidation: it would serve the skipped fire as "next" for up to SCHEDULE_TTL_MS.
-  const gen = generation;
-  const reads = await Promise.all(
-    Array.from({ length: SCHEDULE_SLICES }, (_, i) => {
-      const params = new URLSearchParams({ from: new Date(now + i * slice).toISOString(), to: new Date(now + (i + 1) * slice).toISOString() });
-      return getJson(fetchImpl, baseUrl, `/schedule?${params}`, SCHEDULE_TIMEOUT_MS);
-    })
-  );
-  const failed = reads.find((r) => !r.ok || !Array.isArray(r.body));
-  let read: ScheduleRead;
-  if (!failed) read = { fires: indexFires(reads.flatMap((r) => (r.ok ? (r.body as unknown[]) : []))), to, fingerprint };
-  else {
-    const error = failed.ok ? "GET /schedule did not return a list" : failed.error;
-    // Keep serving the previous window only for the same definitions and while it still reaches 24 h ahead, so an
-    // empty answer from it still means "nothing within 24 h".
-    const prev = hit?.value;
-    read = prev?.fires && prev.to && prev.fingerprint === fingerprint && prev.to - now >= SCHEDULE_HORIZON_MS
-      ? { ...prev, error }
-      : { error, fingerprint };
-  }
-  if (gen === generation) scheduleCache = { at: now, value: read };
   return read;
 }
 
@@ -829,10 +744,9 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
   const clock = opts.now ?? Date.now;
   const now = clock();
   const list = await readList(fetchImpl, baseUrl, now);
-  // The window, the last runs, the profiles and the steward tasks read side by side, so one slow read never holds up
-  // the others' columns.
-  const [schedule, runs, profiles, tasks] = await Promise.all([
-    readSchedule(fetchImpl, baseUrl, now, scheduleFingerprint(list.definitions)),
+  // The last runs, the profiles and the steward tasks read side by side, so one slow read never holds up the others'
+  // columns.
+  const [runs, profiles, tasks] = await Promise.all([
     list.down
       ? {
           lastRuns: new Map(list.definitions.map((d) => [d.id, lastRunCache.get(d.id)?.value] as const)),
@@ -852,9 +766,6 @@ export async function readCandybars(opts: { fetchImpl?: Fetch; baseUrl?: string;
     definitions: list.definitions,
     listAt: list.at,
     listDown: list.down,
-    fires: schedule.fires,
-    windowTo: schedule.to,
-    scheduleError: schedule.error,
     lastRuns: runs.lastRuns,
     histories: runs.histories,
     longest: runs.longest,
@@ -1177,7 +1088,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if ("error" in parsed) return bad(reply, parsed.error, 422);
     const r = await sendJson(fetchImpl, baseUrl, "POST", "/candybars", parsed.value);
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     const def = projectDefinition(r.body);
     if (!def || def.enabled) return bad(reply, "Candybar registration was not confirmed paused; check its registry before retrying", 502);
     return reply.status(201).send({ ok: true, candybar: def });
@@ -1191,7 +1102,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if ("error" in parsed) return bad(reply, parsed.error, 422);
     const r = await sendJson(fetchImpl, baseUrl, "PATCH", `/candybars/${id}`, parsed.value);
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     runnerCache.delete(id);
     const def = projectDefinition(r.body);
     if (!def || def.id.toLowerCase() !== id) return bad(reply, "Candybar edit was not confirmed; refresh before retrying", 502);
@@ -1203,7 +1114,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if (!fireTime) return bad(reply, "fireTime must be a whole-minute ISO timestamp");
     const r = await sendJson(fetchImpl, baseUrl, "POST", `/candybars/${id}/skip`, { fireTime });
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     return { ok: true, skipped: true, fireTime };
   });
 
@@ -1225,7 +1136,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     }
     const r = await sendJson(fetchImpl, baseUrl, "POST", `/candybars/${id}/skip-rest-of-day`, { date });
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     return { ok: true, skipped: true, date, timezone: def.timezone };
   });
 
@@ -1241,7 +1152,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if (typeof body.enabled !== "boolean") return bad(reply, "enabled must be true or false");
     const r = await sendJson(fetchImpl, baseUrl, "POST", `/candybars/${id}/enabled`, { enabled: body.enabled });
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     return { ok: true, enabled: body.enabled };
   });
 
@@ -1249,7 +1160,7 @@ export function registerCandybarRoutes(app: FastifyInstance, opts: { fetchImpl?:
     if (typeof body.archived !== "boolean") return bad(reply, "archived must be true or false");
     const r = await sendJson(fetchImpl, baseUrl, "POST", `/candybars/${id}/archived`, { archived: body.archived });
     if (!r.ok) return refused(reply, r);
-    invalidateAfterWrite({ schedule: true });
+    invalidateAfterWrite();
     const detail = isRecord(r.body) ? r.body : {};
     // Archiving also disables; unarchiving leaves it disabled until it is enabled on purpose.
     return { ok: true, archived: body.archived, enabled: typeof detail.enabled === "boolean" ? detail.enabled : body.archived ? false : undefined };

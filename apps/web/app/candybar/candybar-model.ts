@@ -433,12 +433,12 @@ export function taskSpend(t: Pick<Task, "costUsd" | "tokens">): string | undefin
 // ---------- the row's accessible name ----------
 
 /** The row button's name, kept short: name, state, next fire. Everything else is its description. */
-export function rowName(c: Pick<CandybarRow, "name" | "enabled" | "archived" | "nextFire" | "lastRun">, now: number, windowKnown: boolean): string {
+export function rowName(c: Pick<CandybarRow, "name" | "enabled" | "archived" | "nextFire" | "lastRun">, now: number): string {
   const state = c.archived ? "archived" : !c.enabled ? "inactive" : c.lastRun?.stuck ? "stuck" : c.lastRun?.result === "fail" ? "failing" : "active";
   let next: string;
   if (c.archived || !c.enabled) next = "not scheduled";
-  else if (!windowKnown) next = "next fire unknown";
-  else if (!c.nextFire) next = "no fire within 24 hours";
+  else if (c.nextFire === undefined) next = "next fire unknown";
+  else if (c.nextFire === null) next = "no next fire";
   else {
     const s = (Date.parse(c.nextFire) - now) / 1000;
     next = s <= 0 ? "due now" : `next fire in ${age(s)}`;

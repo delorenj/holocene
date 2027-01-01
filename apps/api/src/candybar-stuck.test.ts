@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
-  RETRY_REDELIVERY_MS,
   STUCK_GRACE_MS,
   STUCK_HISTORY_FLOOR_MS,
   STUCK_NO_HISTORY_MS,
@@ -70,15 +69,6 @@ test("stuckOf: without a timeout, three times the longest recent run, never unde
   assert.deepEqual(stuckOf(running(STUCK_NO_HISTORY_MS + 1), null, undefined, NOW), { basis: "history", limitMs: STUCK_NO_HISTORY_MS, runner: "none" });
 });
 
-test("stuckOf: a retry-on-abandon candybar's timeout bound allows for a redelivered re-run under the first startedAt", () => {
-  const limit = 150_000; // n8n timeout_s 120 + 30 s
-  // Lost at T0 + 10 min, re-run from T0 + 60 min under the same row: still healthy at T0 + 62 min.
-  assert.deepEqual(stuckOf(running(62 * MIN), limit, undefined, NOW), { basis: "timeout", limitMs: limit }, "without the tag it would read stuck");
-  assert.equal(stuckOf(running(62 * MIN), limit, undefined, NOW, { retryOnAbandon: true }), undefined);
-  assert.equal(stuckOf(running(limit + STUCK_GRACE_MS + RETRY_REDELIVERY_MS), limit, undefined, NOW, { retryOnAbandon: true }), undefined);
-  assert.deepEqual(stuckOf(running(limit + STUCK_GRACE_MS + RETRY_REDELIVERY_MS + 1), limit, undefined, NOW, { retryOnAbandon: true }), { basis: "timeout", limitMs: limit });
-});
-
 // ---- through readCandybars, against a fake Candybar ----
 
 const ID = {
@@ -115,7 +105,7 @@ function candybar(runnerStatus = 200) {
     [ID.off]: [open(30 * H)],
     // systemd, no timeout, no finished history: open 25 h, stuck on the 24 h bound.
     [ID.lost]: [open(25 * H)],
-    // hermes with retry-on-abandon, open 2 h under its first startedAt: a re-run may still be healthy.
+    // hermes with retry-on-abandon, open 2 h. A resumed run restarts startedAt (CAND-57), so the tag buys no extra time.
     [ID.retry]: [open(2 * H), finished(0, 20 * MIN)]
   };
   const runners: Record<string, unknown> = {
@@ -155,10 +145,10 @@ test("the list marks stuck runs, counts them as failing, and reads runners only 
   assert.equal(row(ID.done).lastRun?.stuck, undefined);
   assert.deepEqual(row(ID.lost).lastRun?.stuck, { basis: "history", limitMs: STUCK_NO_HISTORY_MS, runner: "none" });
   assert.deepEqual(row(ID.off).lastRun?.stuck, { basis: "history", limitMs: STUCK_NO_HISTORY_MS, runner: "none" });
-  assert.equal(row(ID.retry).lastRun?.stuck, undefined, "the same run with retry-on-abandon is allowed the redelivery hour");
+  assert.deepEqual(row(ID.retry).lastRun?.stuck, { basis: "timeout", limitMs: 3660_000 }, "retry-on-abandon changes nothing");
   assert.equal(row(ID.hermes).lastRun?.result, "running", "the result stays what Candybar said");
-  assert.equal(p.counts.stuck, 2, "the disabled one is not counted");
-  assert.equal(p.counts.failing, 2, "a stuck run counts as failing");
+  assert.equal(p.counts.stuck, 3, "the disabled one is not counted");
+  assert.equal(p.counts.failing, 3, "a stuck run counts as failing");
   const runnerReads = calls.filter((c) => c.endsWith("/runner")).sort();
   assert.deepEqual(runnerReads, [ID.hermes, ID.backup, ID.fresh, ID.off, ID.lost, ID.retry].map((id) => `/candybars/${id}/runner`).sort());
 });
