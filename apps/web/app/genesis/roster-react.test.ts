@@ -134,7 +134,9 @@ test("owner inventory refusal survives real route and forwarder into rendered ro
       }) as typeof fetch;
       let root!: TestRenderer.ReactTestRenderer;
       try {
-        await act(async () => { root = TestRenderer.create(React.createElement(GenesisRoster, { token })); await new Promise<void>(resolve => setTimeout(resolve, mode === "stalled" ? 100 : 0)); });
+        await act(async () => { root = TestRenderer.create(React.createElement(GenesisRoster, { token })); });
+        // Wait for the rendered refusal, not for a fixed time: a busy runner needs more than one tick.
+        for (let i = 0; i < 500 && !/Roster un/.test(JSON.stringify(root.toJSON())); i++) await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 10)); });
         const body = JSON.stringify(root.toJSON());
         const authorizedFailure = mode === 401 || mode === 403;
         assert.equal(routeStatus, authorizedFailure ? 403 : 502);
