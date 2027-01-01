@@ -18,7 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
  *  2. This process holds the kernel lock beside the journal. Each process takes it on first use and never lets go, and
  *     the kernel frees it only when that process ends. Holding it proves that every earlier holder is dead.
  *  3. [SETTLE_MS] passed since then. The kernel drops a dead process's binder handles just after its files, and the
- *     media service then destroys the player: milliseconds, given seconds here.
+ *     media service then destroys the player, which takes milliseconds. Android promises no upper bound, but a media
+ *     service too stalled to do that is also not decoding: the output buffer holds well under a second of sound.
  *
  * If the lock cannot be taken, tokens simply stay, as before.
  */
@@ -30,8 +31,11 @@ internal class OutputProcess(
     private var held: Pair<FileChannel, FileLock>? = null
     private var heldSince = 0L
 
-    /** Before the token is durable, so no moment exists in which this process's own token looks foreign. */
-    fun mint(token: String) { claim(); minted.add(token) }
+    /**
+     * Before the token is durable, so no moment exists in which this process's own token looks foreign. False when
+     * another process holds the lock: that one could take this token for a dead one's, so the clip may not play.
+     */
+    fun mint(token: String): Boolean = claim() && minted.add(token)
 
     fun minted(token: String): Boolean = token in minted
 

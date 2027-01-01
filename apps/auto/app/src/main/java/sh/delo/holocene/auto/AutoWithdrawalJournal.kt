@@ -233,7 +233,7 @@ internal class AutoWithdrawalJournal(private val source: AutoWithdrawalSource, p
             require(Regex("[A-Za-z0-9_-]{1,128}").matches(token))
             val old = decode(store.load()); val replay = replay(old)
             require(token !in old.outputs && replay.gate.permitsCurrent(generation, bytes, channel))
-            store.process?.mint(token)
+            require(store.process?.mint(token) != false)
             store.save(encode(old.copy(outputs = old.outputs + (token to generation.generationId))))
             true
         } catch (_: Exception) { false }

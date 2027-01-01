@@ -21,6 +21,7 @@ class DeadOutputTokenTest {
     private class Deadlines : WithdrawalDeadlineScheduler {
         val waiting = mutableListOf<Pair<Long, () -> Unit>>()
         override fun after(millis: Long, action: () -> Unit): () -> Unit { waiting.add(millis to action); return {} }
+        fun fire() = waiting.removeAt(0).second()
     }
     private val source = Source()
     private val file by lazy { File(tmp.newFolder(), "withdrawal.journal").also { it.writeBytes(AutoWithdrawalJournal.initialBytes("car", "device")) } }
@@ -83,12 +84,22 @@ class DeadOutputTokenTest {
         after.bootstrap(); elapsed += OutputProcess.SETTLE_MS * 10; after.maintain()
         assertEquals(1, after.outstandingTokens()!!.size)
         assertEquals(emptyList<String>(), source.receipts)
-        assertEquals("no timer runs while nothing can be proven", 0, second.deadlines.waiting.size)
 
-        first.process.died(); after.maintain()
+        first.process.died(); second.deadlines.fire()
         assertEquals("the wait starts when the lock is won", 1, after.outstandingTokens()!!.size)
-        elapsed += OutputProcess.SETTLE_MS; after.maintain()
-        assertEquals(listOf("g1"), source.receipts)
+        elapsed += OutputProcess.SETTLE_MS; second.deadlines.fire()
+        assertEquals("no outside event was needed", listOf("g1"), source.receipts)
+    }
+
+    @Test fun aProcessWithoutTheLockPlaysNothingAndStopsAsking() {
+        val first = App(); val before = first.controller(); before.bootstrap(); first.play(before)
+        val second = App(); val after = second.controller(); after.bootstrap()
+        var answered = false
+        after.reserve(Fx.generation("g1", "replies/a.ogg", audio), audio, "replies") { answered = true; assertNull(it) }
+        assertTrue(answered)
+        var asked = 0
+        while (second.deadlines.waiting.isNotEmpty()) { second.deadlines.fire(); asked++ }
+        assertEquals(3, asked)
     }
 
     @Test fun thisProcessesOwnClipSurvivesTheRelease() {

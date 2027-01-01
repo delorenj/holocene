@@ -140,6 +140,7 @@ internal class AutoWithdrawalController(
     private var renewalEpoch = 0L
     @Volatile private var deadGone = false
     @Volatile private var deadWaiting = false
+    private var deadRetries = 3 // io worker only
 
     /** Nonblocking: the latest snapshot that was fetched AND durably committed, or null (deny). */
     override fun readSnapshot(): String? = trusted
@@ -187,15 +188,16 @@ internal class AutoWithdrawalController(
     /**
      * Output tokens of a process that was killed mid-clip: nobody is left to confirm those players, so the journal
      * releases them once [OutputProcess] proves they are gone. Before the refresh, which then compacts the journal,
-     * and before the receipts, which then go out. Asked again at the next maintenance while it cannot be proven.
+     * and before the receipts, which then go out. While it cannot be proven (an earlier process still dying) it asks
+     * a few more times by itself, and after that at the next maintenance.
      */
     private fun releaseDead() {
         if (deadGone) return
         val wait = journal.releaseDead()
         if (wait == 0L) deadGone = true
-        else if (wait != null && !deadWaiting) {
+        else if (!deadWaiting && (wait != null || deadRetries-- > 0)) {
             deadWaiting = true
-            deadlines.after(wait) { deadWaiting = false; maintain() }
+            deadlines.after(wait ?: OutputProcess.SETTLE_MS) { deadWaiting = false; maintain() }
         }
     }
 
