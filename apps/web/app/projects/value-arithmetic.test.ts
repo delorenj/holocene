@@ -32,6 +32,14 @@ test("pending, unknown, and conflicts on either side suppress arithmetic, includ
   }
 });
 
+test("all pairs of unresolved states remain unknown", () => {
+  for (const operator of ["pending", "unknown", "conflicted"]) for (const grolf of ["pending", "unknown", "conflicted"]) {
+    const result = valueDisplay({ state: operator }, { state: grolf });
+    assert.equal(result.state, "unknown"); assert.equal(result.hindsight, null);
+    assert.equal(result.discrepancy, null); assert.equal(result.provisional, false);
+  }
+});
+
 test("invalid grades and malformed inputs never become zero, absent or a prior grade", () => {
   const invalid: unknown[] = [0, -1, 6, 1.1, NaN, Infinity, -Infinity, "3", null, undefined, true, [], {}, { state: "grade" }, { state: "grade", value: null }, { state: "grade", value: "4" }, { state: "absent", value: 3 }, { state: "other", value: 3 }, ...[0, -1, 6, 1.1, NaN, Infinity].map(value => ({ state: "grade", value }))];
   for (const input of invalid) for (const [operator, grolf] of [[input, grade(5)], [grade(5), input]]) {
