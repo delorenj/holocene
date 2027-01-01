@@ -89,14 +89,20 @@ def color_for(agent_id: str) -> str:
     return PALETTE[h % len(PALETTE)]
 
 
-def routable_agents(registry: Path) -> tuple[list[dict], list[dict]]:
-    """[(id, profile, display_name)] the gateway can route to, in registry order, plus the rows left off and why."""
+def routable_agents(registry: Path, profiles: Path) -> tuple[list[dict], list[dict]]:
+    """[(id, profile, display_name)] the gateway can route to, in registry order, plus the rows left off and why.
+
+    A registry row is a promise, not an agent: one whose Hermes profile was never created would be a tile nobody
+    answers (delonet-company-reporter, FLUME-67), so it stays off the pad until the profile has a config to run.
+    """
     import yaml  # type: ignore
     rows = yaml.safe_load(registry.read_text(encoding="utf-8")).get("agents") or {}
     keep, skipped = [], []
     for agent_id in rows:
         route = mc_.registry_route(agent_id)
-        if route["ok"] is True:
+        if route["ok"] is True and not (profiles / route["profile"] / "config.yaml").is_file():
+            skipped.append({"id": agent_id, "reason": f"{agent_id!r} has no Hermes profile to run: {route['profile']}"})
+        elif route["ok"] is True:
             keep.append({"id": agent_id, "profile": route["profile"], "display_name": route["display_name"]})
         else:
             skipped.append({"id": agent_id, "reason": route["reason"]})
@@ -185,7 +191,7 @@ def build(out: Path, profiles: Path, registry: Path, now: float, store: Path | N
         log("avatar_store_unreadable", store=str(store))
         files = cache
 
-    keep, skipped = routable_agents(registry)
+    keep, skipped = routable_agents(registry, profiles)
     rows = []
     for a in keep:
         pdir = profiles / a["profile"]

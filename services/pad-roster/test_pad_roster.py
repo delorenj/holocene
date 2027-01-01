@@ -81,6 +81,9 @@ class RosterTest(unittest.TestCase):
             ("f", "subagent", None, 8500, [8500]),
         ])
         session_db(self.profiles / "infra-pm", [("g", "slack", "U1", 300, [300])])
+        for agent in ("holocene-pm", "33god-pm", "flume-pm", "dumply", "infra-pm", "monitoring-pm", "never-pm"):
+            (self.profiles / agent).mkdir(parents=True, exist_ok=True)
+            (self.profiles / agent / "config.yaml").write_text("{}\n")
 
     def build(self, now=10_000.0):
         return pr.build(self.out, self.profiles, REGISTRY, now, store=self.store)
@@ -92,6 +95,13 @@ class RosterTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in r["skipped"]], ["dumply"])
         for a in ids:
             self.assertIs(memo_common.registry_route(a)["ok"], True, a)
+
+    def test_an_agent_without_a_runnable_profile_is_not_a_tile(self):
+        (self.profiles / "never-pm" / "config.yaml").unlink()
+        r = self.build()
+        self.assertNotIn("never-pm", [a["id"] for a in r["agents"]])
+        self.assertEqual([s["id"] for s in r["skipped"]], ["dumply", "never-pm"])
+        self.assertIn("no Hermes profile", r["skipped"][1]["reason"])
 
     def test_registry_order_is_stable_regardless_of_operator_contact(self):
         r = self.build()
