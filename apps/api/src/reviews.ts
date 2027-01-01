@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Artifact } from "./artifacts.js";
 import { HTML_LIMIT, wrapHtml } from "./artifact-documents.js";
+import { signingKeyProblem, signingKeys } from "./signing-key.js";
 import { lookupProject, type IdentityResult } from "./project-identity.js";
 import { ReviewStore, type Annotation, type AnnotationStatus, type FrozenAnnotation, type ManifestEntry, type Revision } from "./review-store.js";
 import type { RegistryProject } from "./project-identity.js";
@@ -213,7 +214,7 @@ declare module "fastify" { interface FastifyRequest { rawBody?: string } }
 export function registerReviewRoutes(app: FastifyInstance, catalog: Catalog, deps: { store?: ReviewStore; fetcher?: Fetcher; publish?: Publisher; registry?: () => Promise<unknown>; secret?: () => string | undefined; delivery?: { mode?: DeliveryMode; emit?: FeedbackEmitter }; evidence?: { facts?: FactSource; judge?: EvidenceJudge } } = {}) {
   const store = deps.store ?? new ReviewStore();
   const fetcher = deps.fetcher ?? fetch;
-  const secret = deps.secret ?? (() => process.env.TELEGRAM_HQ_BOT_TOKEN);
+  const keys = () => deps.secret ? [deps.secret()].filter((key): key is string => !!key) : signingKeys();
   const mode = () => deps.delivery?.mode ?? deliveryMode();
   const emit = deps.delivery?.emit ?? bbEmitFeedback();
   const delivering = new Set<string>(); // one delivery per submission at a time: a double click never publishes twice
@@ -232,8 +233,16 @@ export function registerReviewRoutes(app: FastifyInstance, catalog: Catalog, dep
       req.rawBody = body as string;
       try { done(null, body ? JSON.parse(body as string) : {}); } catch { done(Object.assign(Error("Invalid JSON"), { statusCode: 400 }), undefined); }
     });
-    scope.addHook("onRequest", async (_req, reply) => { reply.header("Cache-Control", "private, no-store"); });
-    const author = (req: FastifyRequest) => verifyReviewRequest(req.headers as Record<string, unknown>, req.method, req.url, req.rawBody ?? "", secret());
+    scope.addHook("onRequest", async (_req, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      if (!keys().length) return reply.code(503).send({ error: signingKeyProblem() ?? "Reviews unavailable" });
+    });
+    const author = (req: FastifyRequest) => {
+      for (const key of keys()) {
+        const user = verifyReviewRequest(req.headers as Record<string, unknown>, req.method, req.url, req.rawBody ?? "", key);
+        if (user) return user;
+      }
+    };
     const identity = async (raw: string) => lookupProject(raw, deps.registry);
     type P = { Params: { project: string; revision?: string; id?: string }; Querystring: Record<string, string> };
     // Every route: signed author first, then the project identity, then the revision belongs to it.

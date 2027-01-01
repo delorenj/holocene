@@ -201,19 +201,19 @@ test("recursive MinIO listing retains every object and isolates malformed option
 });
 
 test("direct API denies anonymous requests and succeeds with fresh signed server request", async (t) => {
-  const prior = process.env.TELEGRAM_HQ_BOT_TOKEN;
-  process.env.TELEGRAM_HQ_BOT_TOKEN = "unit-test-only";
-  t.after(() => { if (prior === undefined) delete process.env.TELEGRAM_HQ_BOT_TOKEN; else process.env.TELEGRAM_HQ_BOT_TOKEN = prior; });
+  const prior = process.env.HOLOCENE_INTERNAL_SIGNING_KEY;
+  process.env.HOLOCENE_INTERNAL_SIGNING_KEY = "unit-test-only-internal-signing-key";
+  t.after(() => { if (prior === undefined) delete process.env.HOLOCENE_INTERNAL_SIGNING_KEY; else process.env.HOLOCENE_INTERNAL_SIGNING_KEY = prior; });
   const app = Fastify();
   registerArtifactRoutes(app, createArtifactCatalog({ projects: async () => [fixture("private")], share: async () => [], r2: async () => [] }));
   const denied = await app.inject({ method: "GET", url: "/api/modules/artifacts/catalog" });
   assert.equal(denied.statusCode, 401);
   assert.doesNotMatch(denied.body, /private/);
   const timestamp = String(Date.now());
-  const signature = createHmac("sha256", "unit-test-only").update(`artifacts:${timestamp}`).digest("hex");
+  const signature = createHmac("sha256", "unit-test-only-internal-signing-key").update(`artifacts:${timestamp}`).digest("hex");
   const ok = await app.inject({ method: "GET", url: "/api/modules/artifacts/catalog", headers: { "x-artifacts-timestamp": timestamp, "x-artifacts-signature": signature } });
   assert.equal(ok.statusCode, 200); assert.equal(ok.json().total, 1);
-  assert.equal(authorizeArtifacts(signature, String(Date.now() - 60000), "unit-test-only"), false);
+  assert.equal(authorizeArtifacts(signature, String(Date.now() - 60000), "unit-test-only-internal-signing-key"), false);
   await app.close();
 });
 
@@ -301,9 +301,9 @@ test("day groups reveal where search matches live; day view orders publications 
 });
 
 test("document endpoint resolves only catalog targets, wraps HTML in CSP, refuses binaries and unsigned callers", async (t) => {
-  const prior = process.env.TELEGRAM_HQ_BOT_TOKEN;
-  process.env.TELEGRAM_HQ_BOT_TOKEN = "unit-test-only";
-  t.after(() => { if (prior === undefined) delete process.env.TELEGRAM_HQ_BOT_TOKEN; else process.env.TELEGRAM_HQ_BOT_TOKEN = prior; });
+  const prior = process.env.HOLOCENE_INTERNAL_SIGNING_KEY;
+  process.env.HOLOCENE_INTERNAL_SIGNING_KEY = "unit-test-only-internal-signing-key";
+  t.after(() => { if (prior === undefined) delete process.env.HOLOCENE_INTERNAL_SIGNING_KEY; else process.env.HOLOCENE_INTERNAL_SIGNING_KEY = prior; });
   const items = normalizeMinio("projects", [row("demo/2026-11-20/site/index.html"), row("demo/2026-11-20/site/notes.md"), row("demo/2026-11-20/site/data.zip"), row("demo/2026-11-20/site/fonts/a.woff2")]);
   const fetched: Array<{ url: string; credentials?: string }> = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -315,7 +315,7 @@ test("document endpoint resolves only catalog targets, wraps HTML in CSP, refuse
   }) as typeof fetch;
   const app = Fastify();
   registerArtifactRoutes(app, createArtifactCatalog({ projects: async () => items, share: async () => [], r2: async () => [] }), fetcher);
-  const headers = () => { const timestamp = String(Date.now()); return { "x-artifacts-timestamp": timestamp, "x-artifacts-signature": createHmac("sha256", "unit-test-only").update(`artifacts:${timestamp}`).digest("hex") }; };
+  const headers = () => { const timestamp = String(Date.now()); return { "x-artifacts-timestamp": timestamp, "x-artifacts-signature": createHmac("sha256", "unit-test-only-internal-signing-key").update(`artifacts:${timestamp}`).digest("hex") }; };
   const id = encodeURIComponent("projects:demo/2026-11-20/site/index.html");
   assert.equal((await app.inject({ method: "GET", url: `/api/modules/artifacts/document?id=${id}` })).statusCode, 401);
   assert.equal((await app.inject({ method: "GET", url: `/api/modules/artifacts/download?id=${id}` })).statusCode, 401);

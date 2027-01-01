@@ -1,7 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import { signingKeyProblem, signingKeys } from "./signing-key.js";
 import { Readable } from "node:stream";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { HTML_LIMIT, TEXT_LIMIT, documentKind, renderMarkdown, wrapHtml, wrapText } from "./artifact-documents.js";
@@ -513,14 +514,15 @@ const attachment = (name: string) => {
 export const liveArtifactCatalog = () => createArtifactCatalog({ projects: () => listMinio("projects"), share: () => listMinio("share"), r2: listR2 });
 
 export function registerArtifactRoutes(app: FastifyInstance, catalog = liveArtifactCatalog(), fetcher: Fetcher = fetch) {
-  const signed = (req: { headers: Record<string, unknown> }) => authorizeArtifacts(req.headers["x-artifacts-signature"] as string | undefined, req.headers["x-artifacts-timestamp"] as string | undefined, process.env.TELEGRAM_HQ_BOT_TOKEN);
+  const signed = (req: { headers: Record<string, unknown> }) => signingKeys().some((key) => authorizeArtifacts(req.headers["x-artifacts-signature"] as string | undefined, req.headers["x-artifacts-timestamp"] as string | undefined, key));
+  const refuse = (reply: FastifyReply) => signingKeys().length ? reply.code(401).send({ error: "Unauthorized" }) : reply.code(503).send({ error: signingKeyProblem() });
   const lookup = async (q: Record<string, string>) => {
     if (typeof q.id !== "string" || !q.id || q.id.length > 2048 || (q.file !== undefined && (typeof q.file !== "string" || q.file.length > 1024))) return;
     return (await catalog(false)).items.find((item) => item.id === q.id);
   };
   app.get<{ Querystring: Record<string, string> }>("/api/modules/artifacts/catalog", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    if (!signed(req)) return reply.code(401).send({ error: "Unauthorized" });
+    if (!signed(req)) return refuse(reply);
     try {
       const snapshot = await catalog(req.query.refresh === "1");
       const result = req.query.group ? queryDayGroups(snapshot.items, req.query) : queryArtifacts(snapshot.items, req.query);
@@ -530,7 +532,7 @@ export function registerArtifactRoutes(app: FastifyInstance, catalog = liveArtif
   });
   app.get<{ Querystring: Record<string, string> }>("/api/modules/artifacts/document", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    if (!signed(req)) return reply.code(401).send({ error: "Unauthorized" });
+    if (!signed(req)) return refuse(reply);
     const item = await lookup(req.query);
     if (!item) return reply.code(404).send({ error: "Artifact not in the catalog" });
     try {
@@ -540,7 +542,7 @@ export function registerArtifactRoutes(app: FastifyInstance, catalog = liveArtif
   });
   app.get<{ Querystring: Record<string, string> }>("/api/modules/artifacts/download", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
-    if (!signed(req)) return reply.code(401).send({ error: "Unauthorized" });
+    if (!signed(req)) return refuse(reply);
     const item = await lookup(req.query);
     const target = item && resolveTarget(item, req.query.file, true);
     if (!target) return reply.code(404).send({ error: "Artifact not in the catalog" });

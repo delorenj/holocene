@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
+import { signingKey } from "../signing-key";
 
 // The one signed hop from the authenticated Holocene router to the artifacts API. Direct API
-// access is denied unless the request is signed here with the existing server-only bot secret.
+// access is denied unless the request is signed here with the server-only internal signing key.
 // Bodies stream through; only the headers each endpoint needs are passed on.
 const PASS: Record<"catalog" | "document" | "download", string[]> = {
   catalog: [],
@@ -10,7 +11,7 @@ const PASS: Record<"catalog" | "document" | "download", string[]> = {
 };
 
 export async function proxyArtifacts(request: Request, endpoint: "catalog" | "document" | "download") {
-  const secret = process.env.TELEGRAM_HQ_BOT_TOKEN;
+  const secret = signingKey();
   if (!secret) return Response.json({ error: "Catalog unavailable" }, { status: 503 });
   const timestamp = String(Date.now());
   const signature = createHmac("sha256", secret).update(`artifacts:${timestamp}`).digest("hex");
