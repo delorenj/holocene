@@ -1,18 +1,16 @@
 {
   "schema": 1,
   "releases": {
-    "0.2.25": {
+    "0.2.26": {
       "kind": "app",
       "whats_new": [
-        "Answer an agent by voice while driving, without giving Holocene Auto the microphone. When an agent has replied, a message card appears; the car's own assistant reads it, listens, reads your answer back and sends it only after you say yes."
+        "Holocene Auto recovers by itself if Android stops it in the middle of a spoken clip. Before, the clip that was cut off could keep later audio from playing."
       ],
       "try": [
-        "Once, while parked: open Menu, choose Car voice replies and allow notifications. Then, in the car's Google Assistant settings, turn on Read and respond to vehicle notifications.",
-        "After an agent replies, press Play on its card, or press the wheel voice button and say Read my messages. Say yes, give your answer, then say send or cancel."
+        "Nothing to set up. If the app was closed while talking, open it again and play something; audio should work within about five seconds."
       ],
       "limitations": [
-        "Replies only. Starting a new conversation still needs the microphone permission.",
-        "Tested on a simulator, not yet in a real car."
+        "Tested in automated checks, not yet by stopping the app in a real car."
       ]
     }
   }
