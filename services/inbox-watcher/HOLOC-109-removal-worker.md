@@ -27,8 +27,8 @@ obligation is removable only when all of these hold:
   current enrollment;
 - every enrollment row has a receipt for the request, including historical
   (replaced) epochs (the same rule as `begin_publication`'s same-key quorum);
-- no newer `publication_intents` row exists for the same route and key (the
-  `record_removal_failure` rowid guard);
+- no newer `publication_intents` row that may have uploaded exists for the same route
+  and key (an `aborted` one never started, so it doesn't count);
 - the obligation is `pending`, or `failed` with `retry_at` set and `<= now`.
 
 There is no TTL or age shortcut. `removal_eligible` also requires the caller's key
@@ -37,8 +37,9 @@ send a removal to another bucket.
 
 **Where the success fact lives.** `record_removal_success(route, generation)` deletes
 the obligation row in one `BEGIN IMMEDIATE` transaction, after re-checking that the
-generation is retired and that no newer intent exists for the key (`ValueError('stale
-removal generation')` otherwise; a second call raises `'unknown obligation'`). The
+generation is retired, that no newer intent exists for the key (`ValueError('stale
+removal generation')` otherwise; a second call raises `'unknown obligation'`) and that
+every enrollment still has a receipt (`'removal quorum changed'`). The
 generation, withdrawal, receipts and `withdrawn` intent stay as history. "Retired and
 no obligation" means "removal confirmed".
 
@@ -63,16 +64,18 @@ takes one of two branches:
   One `audio_removal_contained` line at most every 15 min.
 - *Coordinator:* `_remove_withdrawn_audio` runs entirely outside `Watcher.mu`. If
   it is called while mu is held, it refuses and logs `audio_removal_under_mu_refused`.
-  One pass runs at a time (`_drain_mu`, non-blocking) under a time budget (10 s per
-  pass, 5 s at shutdown). For each eligible obligation, `_remove_one` calls
+  Each pass runs on its own thread, one at a time, under a 10 s budget, so a slow
+  object store never holds up the tick. Shutdown starts no removal and waits at most
+  5 s for the one in flight. For each eligible obligation, `_remove_one` calls
   `Coordinator.remove`. On success, `_forget_removed_intent` takes mu briefly to
   drop the round-matched intent and save `state.json`. On failure it calls
   `record_removal_failure` with a bounded error and `retry_at = now + backoff`
   (30 s, doubling, capped at 15 min) and keeps the intent.
 
-The drain runs from `tick`, from `retract_reply` (after its mu section), from
-`shutdown` (bounded, best effort), and at the end of `Watcher.__init__` (coordinator
-mode only), so a crash between enqueue and rm is drained on restart. Every
+A pass starts from `tick`, from `retract_reply` (after its mu section) and at the end
+of `Watcher.__init__` (coordinator mode only), so a crash between enqueue and rm is
+drained on restart. The startup pass also finishes the `state.json` bookkeeping of
+removals that were recorded just before a crash. Every
 cancel, retract and attempt cleanup still goes through `_withdraw_round` →
 `_queue_audio_withdrawal`. No other `mc rm` remains in the watcher.
 
@@ -83,12 +86,31 @@ cancel, retract and attempt cleanup still goes through `_withdraw_round` →
 - intents with no generation: never-published keys and legacy containment-era
   intents;
 - superseded obligations (a newer intent exists for the key): never retargeted;
-- everything on a route fenced by a permanent `failed`/`cancelled` intent or an
-  `unresolved` generation;
 - generations whose revoked epoch never receipted.
 
 Retention is the safe failure mode. `audio_removal_waiting` logs the fence (rate
 limited) so a stuck route is visible.
+
+## Releasing a fence (HOLOC-127)
+
+A failed, cancelled or killed upload leaves bytes nobody can account for. Until it is
+settled, `snapshot()` refuses for the whole route, so the phone plays nothing from it,
+and nothing on the route is removed. `Coordinator.reconcile(route)` settles it:
+
+1. It takes the generation's publication key lock without waiting. If the lock is held,
+   the publisher is still working and the generation is left alone.
+2. `Authority.retire_fenced` records that exact generation as withdrawn. It does not
+   claim the bytes are absent. The snapshot now names the generation as withdrawn, no
+   consumer may play it, and its removal still needs every receipt.
+3. If nobody verified the upload, it may still land later (an orphaned `mc`, a slow
+   server). Its key is marked `unverified` and `begin_publication` never uses it again.
+   An upload that lands after its removal is a stray object that nothing plays.
+
+An upload that was reserved but never started is simply `aborted`.
+
+The watcher reconciles every route at the start of each removal pass and logs
+`audio_fence_released`. The Summary bridge does it after a failed upload, on a cancel,
+and on every press.
 
 `status(m)` uploads are unchanged and never count as receipts.
 

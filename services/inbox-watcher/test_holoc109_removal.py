@@ -18,10 +18,10 @@ import test_assigned_voices as fixtures
 from test_inbox_watcher import iw
 
 try:
-    from withdrawal_authority import Authority, VERSION
+    from withdrawal_authority import Authority, UnresolvedPublication, VERSION
     from withdrawal_coordinator import Coordinator
 except ImportError:  # baseline 60d25ce: only the AC1 regression below is meaningful there
-    Authority = Coordinator = VERSION = None
+    Authority = Coordinator = UnresolvedPublication = VERSION = None
 
 STAMP = '2026-11-22T01:00:00Z'
 
@@ -76,6 +76,12 @@ class RemovalBase(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.enrollments = [('epoch', 'device')]
+        start = self.w._start_removal
+
+        def start_and_settle(reason='drain'):  # one pass per call, finished before the test goes on
+            start(reason)
+            self.settle(self.w)
+        self.w._start_removal = start_and_settle
 
     # -- fixtures ------------------------------------------------------------------------------------------------
 
@@ -136,6 +142,13 @@ class RemovalBase(unittest.TestCase):
     def drain(self, watcher=None):
         (watcher or self.w)._drain_withdrawn_audio()
 
+    def settle(self, watcher):
+        """Wait for the removal thread, when there is one (containment has none)."""
+        thread = getattr(watcher, '_removal_thread', None)
+        if thread is not None:
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+
     def reopen(self, store=None):
         """A new process: fresh State over the same state.json, fresh Authority over the same ledger."""
         state = iw.State(self.w.s.dir)
@@ -144,6 +157,7 @@ class RemovalBase(unittest.TestCase):
                              withdrawal_route='car')
         for pool in watcher.pools.values():
             self.addCleanup(pool.shutdown, wait=True)
+        self.settle(watcher)  # the startup drain
         watcher.desk = self.w.desk
         watcher.fact = Mock()
         watcher.fact_fast = Mock()
@@ -204,7 +218,7 @@ class RemovalNeverHoldsMu(RemovalBase):
                 if Authority is not None:
                     # Removal waits for every consumer's receipt; then the ordinary drain removes it.
                     self.complete_quorum(a)
-                    self.w._drain_withdrawn_audio()
+                    self.drain()
             except BaseException as exc:  # noqa: BLE001 - surfaced below
                 errors.append(exc)
 
@@ -247,29 +261,20 @@ class RemovalNeverHoldsMu(RemovalBase):
             if not release.wait(10):
                 raise RuntimeError('test timed out')
         store.on_remove = blocked
-        errors = []
-
-        def run():
-            try:
-                if entry == 'tick':
-                    watcher.tick(discover=False)
-                else:
-                    watcher.shutdown(wait=True)
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
         (self.root / 'control').mkdir(exist_ok=True)
-        with patch.object(iw, 'STATE_DIR', self.root):
-            thread = threading.Thread(target=run, daemon=True)
-            thread.start()
-            try:
-                self.assertTrue(entered.wait(10), f'{entry} never removed: {errors}')
-                self.assertTrue(watcher.mu.acquire(timeout=1), f'{entry} removal held Watcher.mu')
-                watcher.mu.release()
-            finally:
-                release.set()
-                thread.join(10)
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(errors, [])
+        try:
+            with patch.object(iw, 'STATE_DIR', self.root), patch.object(iw, 'REMOVAL_SHUTDOWN_WAIT_S', 0.05):
+                watcher.tick(discover=False)  # returns while the object store still hangs (M1)
+                self.assertTrue(entered.wait(10), 'the tick never started a removal')
+                self.assertTrue(watcher._removal_thread.is_alive())
+                watcher.tick(discover=False)  # a second tick neither waits nor starts a second remover
+                if entry == 'shutdown':
+                    watcher.shutdown(wait=True)
+            self.assertTrue(watcher.mu.acquire(timeout=1), f'removal held Watcher.mu across {entry}')
+            watcher.mu.release()
+        finally:
+            release.set()
+        self.settle(watcher)
         self.assertEqual(store.remove_calls, [('car', job['ckey'])])
         self.assertEqual(Authority(a.path).removal_inventory('car'), [])
         saved = json.loads(state.path.read_text())['memos'][m['key']].get('audio_withdrawals') or {}
@@ -374,7 +379,7 @@ class QuorumDefersRemoval(RemovalBase):
         self.assertEqual(store.remove_calls, [('car', job['ckey'])])
         self.assertIn(('car', 'replies/other.ogg'), store.objects)
 
-    def test_ac2_failed_publication_fences_route_and_retains(self):
+    def test_ac2_failed_publication_is_withdrawn_and_stops_fencing(self):
         a, store = self.make()
         m = self.new_memo()
         job = self.published_chunk(m)
@@ -386,14 +391,17 @@ class QuorumDefersRemoval(RemovalBase):
         store.on_put = failing
         with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
             self.w.withdrawal_coordinator.publish('car', 'replies', 'replies/other.ogg', b'maybe landed')
-        for _ in range(2):
-            self.drain()
-        self.assertEqual(store.remove_calls, [])
         self.assertEqual(a.removal_fence('car'), 'unresolved publication')
-        self.assertEqual(a.removal_inventory('car')[0]['state'], 'pending')
-        self.assertIn(job['ckey'], m['audio_withdrawals'])
+        store.on_put = None
+        self.drain()
+        # The receipted clip goes. The unverified one is withdrawn, and still needs its own receipts.
+        self.assertEqual(store.remove_calls, [('car', job['ckey'])])
+        self.assertIsNone(a.removal_fence('car'))
+        self.assertEqual([row['key'] for row in a.removal_inventory('car')], ['replies/other.ogg'])
+        [released] = [kw for event, kw in self.logs if event == 'audio_fence_released']
+        self.assertEqual((released['key'], released['state']), ('replies/other.ogg', 'failed'))
 
-    def test_ac2_unresolved_generation_is_never_removed(self):
+    def test_ac2_unresolved_generation_needs_its_own_receipts(self):
         """A generation retired before announcement (cancel between finish and mark) carries an unresolved fence."""
         a, store = self.make()
         m = self.new_memo()
@@ -408,12 +416,12 @@ class QuorumDefersRemoval(RemovalBase):
                 self.w._publish_chunk(m, job)
             except Exception:  # noqa: BLE001 - the retired generation refuses its announcement
                 pass
-        self.drain()
         self.assertTrue(a.removal_inventory('car'))
         self.assertEqual(a.removal_fence('car'), 'unresolved generation')
         a.set_inventory_complete('car', True)
         self.drain()
-        self.assertEqual(store.remove_calls, [])
+        self.assertIsNone(a.removal_fence('car'))       # released ...
+        self.assertEqual(store.remove_calls, [])         # ... but never removed without the receipts
 
 
 class FailedRemovalRetries(RemovalBase):
@@ -484,7 +492,7 @@ class FailedRemovalRetries(RemovalBase):
         self.complete_quorum(a)
         with patch.object(a, 'record_removal_success', side_effect=Crash('process died after rm')):
             with self.assertRaises(Crash):
-                self.drain()
+                self.w._remove_withdrawn_audio(budget_s=10)
         self.assertNotIn(('car', job['ckey']), store.objects)            # the object is gone ...
         self.assertEqual(a.removal_inventory('car')[0]['state'], 'pending')  # ... but not yet recorded
         self.assertIn(job['ckey'], self.persisted_intents(m))
@@ -676,8 +684,9 @@ class SingleWithdrawalPath(RemovalBase):
         self.assertEqual(a.publications('car')[0]['state'], 'cancelled')
         a.set_inventory_complete('car', True)
         self.drain()
-        self.assertEqual(store.remove_calls, [])                           # possible bytes: unresolved, retained
-        self.assertEqual(a.removal_fence('car'), 'unresolved publication')
+        self.assertEqual(store.remove_calls, [])                           # possible bytes: withdrawn, retained
+        self.assertIsNone(a.removal_fence('car'))
+        self.assertEqual(len(a.removal_inventory('car')), 1)
 
     def test_attempt_cleanup_after_announcement_removes_after_quorum(self):
         a, store = self.make()
@@ -728,6 +737,102 @@ class SingleWithdrawalPath(RemovalBase):
             fn(*args)
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
+
+
+class WorkerAndVisibility(RemovalBase):
+    """HOLOC-127: one bad item never stops a pass, and nothing is skipped in silence."""
+
+    def removable(self, a, *memo_ids):
+        jobs = []
+        for memo_id in memo_ids or ('one',):
+            m = self.new_memo(key=f'inbox/{memo_id}.webm', memo_id=memo_id)
+            job = self.published_chunk(m)
+            self.w.retract_reply(m, job['rkey'], None, owner=job['owner'])
+            jobs.append((m, job))
+        self.complete_quorum(a)
+        return jobs
+
+    def events(self, name):
+        return [kw for event, kw in self.logs if event == name]
+
+    def test_one_failing_cancellation_stops_neither_the_others_nor_removal(self):
+        a, store = self.make()
+        [(_, job)] = self.removable(a)
+        real = a.cancel_owner
+        self.w.s.data['authority_cancellations'] = [
+            dict(route='car', memo_key=key, owner=self.w._owner_binding(job['owner'])) for key in ('bad', 'good')]
+
+        def cancel(route, memo_key, owner):
+            if memo_key == 'bad':
+                raise OSError('disk')
+            return real(route, memo_key, owner)
+        with patch.object(a, 'cancel_owner', side_effect=cancel):
+            self.drain()
+            self.assertEqual([t['memo_key'] for t in self.w.s.data['authority_cancellations']], ['bad'])
+            self.assertEqual(store.remove_calls, [('car', job['ckey'])])
+            self.assertEqual(len(self.events('authority_cancellation_failed')), 1)
+            with self.assertRaises(OSError):  # a direct caller still learns of it
+                self.w._flush_authority_cancellations()
+
+    def test_a_skipped_removal_is_logged_once(self):
+        a, store = self.make()
+        [(_, job)] = self.removable(a)
+        with self.w.withdrawal_coordinator._key_lock(store.canonical_namespace('car'), job['ckey']):
+            self.drain()
+            self.drain()
+        self.assertEqual([row['key'] for row in self.events('audio_removal_skipped')], [job['ckey']])
+
+    def test_a_spent_budget_defers_the_rest(self):
+        a, store = self.make()
+        self.removable(a, 'one', 'two')
+        self.w._remove_withdrawn_audio(budget_s=0)
+        self.assertEqual(store.remove_calls, [])
+        self.assertEqual(len(self.events('audio_removal_deferred')), 1)
+        self.drain()
+        self.assertEqual(len(store.remove_calls), 2)
+
+    def test_scan_failure_is_logged_with_its_reason_and_retried(self):
+        a, store = self.make()
+        self.removable(a)
+        with patch.object(a, 'eligible_removals', side_effect=OSError('disk')):
+            self.w._remove_withdrawn_audio(budget_s=5, reason='startup')
+        self.assertEqual([(row['route'], row['reason']) for row in self.events('audio_removal_scan_failed')],
+                         [('car', 'startup')])
+        self.drain()
+        self.assertEqual(len(store.remove_calls), 1)
+
+    def test_no_removal_starts_once_the_watcher_stops(self):
+        a, store = self.make()
+        self.removable(a)
+        self.w._removal_stopped = True
+        self.drain()
+        self.w._remove_withdrawn_audio(budget_s=5)
+        self.assertEqual(store.remove_calls, [])
+        self.assertEqual(len(a.removal_inventory('car')), 1)
+
+    def test_a_crash_before_the_bookkeeping_is_finished_at_the_next_start(self):
+        a, store = self.make(durable=True)
+        [(m, job)] = self.removable(a)
+        with patch.object(self.w, '_forget_removed_intent', side_effect=Crash('died')):
+            with self.assertRaises(Crash):
+                self.w._remove_withdrawn_audio(budget_s=5)
+        self.assertEqual(a.removal_inventory('car'), [])
+        self.assertIn(job['ckey'], self.persisted_intents(m))
+        self.reopen()
+        self.assertNotIn(job['ckey'], self.persisted_intents(m))
+
+    def test_an_earshot_route_is_removed_from_its_own_bucket(self):
+        a, store = self.make()
+        a.add_route('phone')
+        a.add_enrollment('phone', 'epoch-p', 'device-p')
+        self.w.withdrawal_routes = {iw.mc_.BUCKET: 'car', iw.EARSHOT_BUCKET: 'phone'}
+        generation = self.w.withdrawal_coordinator.publish('phone', 'desk', 'desk/a.ogg', b'clip')
+        a.withdraw('phone', 'desk', 'desk/a.ogg', generation)
+        self.drain()
+        self.assertEqual(store.remove_calls, [])
+        self.complete_quorum(a, 'phone', [('epoch-p', 'device-p')])
+        self.drain()
+        self.assertEqual(store.remove_calls, [('phone', 'desk/a.ogg')])
 
 
 class ContainmentWithoutAuthority(RemovalBase):
@@ -844,17 +949,74 @@ class AuthorityRemovalEligibility(unittest.TestCase):
         self.assertEqual(self.a.removal_fence('route1'), 'unresolved generation')
         self.assertFalse(self.eligible(generation))
 
-    def test_newer_intent_even_aborted_blocks_old_generation(self):
+    def test_newer_started_intent_blocks_old_generation_but_an_aborted_one_does_not(self):
         generation = self.publish()
         request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', generation)
         self.a.set_inventory_complete('route1', True)
         self.receipt(request, generation)
         newer = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', '2' * 64, 15)
-        self.a.cancel_publication(newer)  # never admitted: aborted, but still newer than the old intent
+        self.a.cancel_publication(newer)  # never admitted: it put no bytes there
+        self.assertTrue(self.eligible(generation))
+        started = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', '2' * 64, 15)
+        self.a.admit_transport(started)
+        self.a.cancel_publication(started)
+        self.a.retire_fenced('route1', started)
+        self.assertIsNone(self.a.removal_fence('route1'))
         self.assertFalse(self.eligible(generation))
         with self.assertRaisesRegex(ValueError, 'stale'):
             self.a.record_removal_success('route1', generation)
         self.assertEqual(self.a.removal_inventory('route1')[0]['generation'], generation)
+
+    def test_success_rechecks_the_receipts(self):
+        generation = self.publish()
+        request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', generation)
+        self.a.set_inventory_complete('route1', True)
+        self.receipt(request, generation)
+        self.assertTrue(self.eligible(generation))
+        self.a.add_enrollment('route1', 'late', 'late-device')  # lands while the object is being removed
+        with self.assertRaisesRegex(ValueError, 'quorum changed'):
+            self.a.record_removal_success('route1', generation)
+        self.assertEqual(self.a.removal_inventory('route1')[0]['generation'], generation)
+
+    def test_an_unverified_upload_is_withdrawn_and_its_key_is_never_uploaded_to_again(self):
+        self.a.set_inventory_complete('route1', True)
+        lost = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', '0' * 64, 15)
+        self.a.admit_transport(lost)
+        self.a.fail_publication(lost)
+        with self.assertRaises(UnresolvedPublication):
+            self.a.snapshot('route1', 'epoch1', 'phone1')
+        self.assertEqual(self.a.retire_fenced('route1', lost), 'failed')
+        self.assertIsNone(self.a.retire_fenced('route1', lost))  # once
+        snap = json.loads(self.a.snapshot('route1', 'epoch1', 'phone1'))
+        self.assertEqual(snap['active'], [])
+        [row] = snap['withdrawals']
+        self.assertEqual((row['generation'], row['key']), (lost, 'desk/synthetic.ogg'))
+        self.assertFalse(self.eligible(lost))
+        self.receipt(row['request_id'], lost)
+        self.assertTrue(self.eligible(lost))
+        self.a.record_removal_success('route1', lost)
+        # The dead upload may still land, so not even a full quorum and a confirmed removal free the key.
+        with self.assertRaisesRegex(ValueError, 'unverified upload'):
+            self.publish()
+        self.assertTrue(self.a.is_active(self.publish('desk/other.ogg')))
+
+    def test_releasing_a_reused_key_unfreezes_enrollment_and_an_announced_clip_is_left_alone(self):
+        old = self.publish()
+        request = self.a.withdraw('route1', 'desk', 'desk/synthetic.ogg', old)
+        self.a.set_inventory_complete('route1', True)
+        self.receipt(request, old)
+        reused = self.a.begin_publication('route1', 'desk', 'desk/synthetic.ogg', '0' * 64, 15)
+        self.a.admit_transport(reused)
+        self.a.fail_publication(reused)
+        with self.assertRaisesRegex(ValueError, 'quorum frozen'):
+            self.a.add_enrollment('route1', 'epoch2', 'phone2')
+        self.assertEqual(self.a.retire_fenced('route1', reused), 'failed')
+        self.a.add_enrollment('route1', 'epoch2', 'phone2')
+        snap = json.loads(self.a.snapshot('route1', 'epoch2', 'phone2'))
+        self.assertEqual({row['generation'] for row in snap['withdrawals']}, {old, reused})
+        playing = self.publish('desk/other.ogg')
+        self.assertIsNone(self.a.retire_fenced('route1', playing))
+        self.assertTrue(self.a.is_active(playing))
 
     def test_now_must_be_epoch_seconds(self):
         with self.assertRaises(ValueError):

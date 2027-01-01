@@ -10,11 +10,14 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import summary_bridge
 import summary_bridge_fixture as fx
 from device_registry import revoke_device
+from withdrawal_authority import Authority, UnresolvedPublication
 
 HERE = Path(__file__).resolve().parent
 OGG = b'OggS private fixture'
@@ -189,12 +192,53 @@ class BridgeTests(unittest.TestCase):
             c.execute('PRAGMA user_version=3')
         self.assertEqual(self.capture(), {'ok': False, 'reason': 'context'})
 
-    def test_upload_failure_is_refused_and_stays_fenced(self):
+    def test_a_failed_upload_is_refused_and_the_next_press_plays(self):
+        other = {**fx.PANE, 'pane_id': '1'}
+        playing = self.publish(self.capture(pane=other)['context'], pane=other, attempt='b' * 32)
         context = self.ready()
         def fail(): raise RuntimeError('private detail')
         self.mc.hook = fail
         self.assertEqual(self.publish(context), {'ok': False, 'reason': 'publication'})
-        self.assertEqual(self.attempts(), ['failed'])
+        self.assertIn('failed', self.attempts())
+        # The phone can still read the route: the other clip plays, and the lost one is withdrawn by name.
+        snap = fx.snapshot(self.a)
+        self.assertEqual([row['generation'] for row in snap['active']], [playing['generation']['generation_id']])
+        self.assertEqual(len(snap['withdrawals']), 1)
+        self.mc.hook = None
+        again = self.publish(self.ready(), attempt='c' * 32)
+        self.assertIn(again['generation']['generation_id'], [row['generation'] for row in fx.snapshot(self.a)['active']])
+
+    def test_a_press_or_a_cancel_releases_what_a_killed_bridge_left(self):
+        for heal in ('capture', 'cancel'):
+            for started in (False, True):
+                with self.subTest(heal=heal, started=started):
+                    name = uuid.uuid4().hex
+                    context = self.ready()
+                    class Killed(BaseException): pass
+                    def killed(*args, **kwargs): raise Killed()
+                    # SIGKILL: no cleanup runs, and the kernel drops the locks.
+                    with patch.object(summary_bridge.SummaryProducer, 'cancel', killed), \
+                         patch.object(Authority, 'fail_publication', killed), \
+                         patch.object(Authority, 'finish_publication' if started else 'admit_transport', killed):
+                        self.mc.hook = killed  # only an admitted upload gets this far
+                        with self.assertRaises(Killed):
+                            self.publish(context, attempt=name)
+                    self.mc.hook = None
+                    with self.assertRaises(UnresolvedPublication):
+                        fx.snapshot(self.a)
+                    if heal == 'capture':
+                        self.ready()
+                    else:
+                        self.assertTrue(self.call('cancel', attempt=name)['ok'])
+                    self.assertEqual(fx.snapshot(self.a)['active'], [])
+
+    def test_a_press_leaves_another_panes_running_upload_alone(self):
+        other = {**fx.PANE, 'pane_id': '1'}
+        theirs, mine = self.capture(pane=other)['context'], []
+        self.mc.hook = lambda: mine.append(self.capture())  # presses while the other upload is in flight
+        result = self.publish(theirs, pane=other)
+        self.assertEqual((result['ok'], mine[0]['ok']), (True, True))
+        self.assertEqual([row['generation'] for row in fx.snapshot(self.a)['active']], [result['generation']['generation_id']])
 
     def test_timeout_before_upload_uploads_nothing(self):
         context = self.ready()

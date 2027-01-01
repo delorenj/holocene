@@ -45,7 +45,9 @@ On the API's timeout the bridge gets SIGTERM. `capture` and `cancel` stop at onc
 `publish` finishes the bounded upload, then withdraws, because dying mid-upload leaves bytes nobody can account for,
 which fences **every** clip on that route (`UnresolvedPublication`). SIGKILL, a
 service stop that also kills a running `mc`, or a failed upload still leaves that
-fence; recovery is the existing reconciliation, not this bridge.
+fence. The bridge releases it after its own failed upload, on a cancel and on the next
+press from any pane, by withdrawing the lost generation (see "Releasing a fence" in
+HOLOC-109-removal-worker.md).
 
 ## `audio_status`
 

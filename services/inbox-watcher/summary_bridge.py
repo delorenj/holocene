@@ -26,7 +26,7 @@ from withdrawal_composition import composition
 MAX_REQUEST = 4 * 1024 * 1024
 LIFETIME = 'HOLOC_SUMMARY_LIFETIME_SECONDS'
 # An upload is a PUT, a LIST and a GET of at most 60 s each (McTransport._run). A Summary
-# that expires during one leaves bytes nobody can account for, which fences the route.
+# that expires during one is lost, and fences the route until it is reconciled.
 MIN_LIFETIME = 300
 _ATTEMPT = re.compile(r'[0-9a-f]{32}\Z')
 _PANE = ('pane_session', 'pane_id', 'pid', 'process_start', 'agent_session')
@@ -75,6 +75,7 @@ def _capture(request, env, producer, reader):
     _credential(env, producer, request.get('bearer'), reader)
     scope = summary_scope(pane['pane_session'], pane['pane_id'])
     try:
+        producer.reconcile()  # a bridge killed mid-upload could not release its own fence
         with _press_lock(producer, scope):
             revision = producer.authority.summary_snapshot(producer.route, scope, {**pane, 'source_revision': source})
     except Exception:
@@ -85,7 +86,9 @@ def _capture(request, env, producer, reader):
 def _cancel(producer, attempt):
     """Withdraw an attempt by name, after any upload in its pane has finished."""
     with _press_lock(producer, producer.status(attempt)['scope']):
-        return producer.cancel(attempt)
+        state = producer.cancel(attempt)
+    producer.reconcile()
+    return state
 
 
 def _context(producer, scope, pane, captured):
@@ -151,6 +154,7 @@ def _publish(request, env, producer, lifetime, reader, stopped, deliver):
         except BaseException as error:
             if attempt is not None:
                 producer.cancel(attempt)
+                producer.reconcile()  # or one failed upload would silence every clip on the route
             raise error if isinstance(error, Refused) else Refused('publication') from None
 
 

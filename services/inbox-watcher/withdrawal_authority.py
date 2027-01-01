@@ -53,6 +53,10 @@ def _owner(owner):
                       sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
 
+# published_at of a retired generation whose upload nobody verified. Such a key is never uploaded to again.
+UNVERIFIED = 'unverified'
+
+
 class UnresolvedPublication(RuntimeError):
     """Possible external bytes or an unannounced publication need reconciliation."""
 
@@ -441,6 +445,10 @@ class Authority:
             if c.execute('SELECT 1 FROM unresolved u JOIN publication_intents i ON i.generation=u.generation WHERE i.route=? AND i.key=?', (route, key)).fetchone():
                 c.execute('COMMIT')
                 raise ValueError('unresolved generation blocks reuse')
+            if c.execute('SELECT 1 FROM generations WHERE route=? AND key=? AND published_at=?', (route, key, UNVERIFIED)).fetchone():
+                # That upload may still land, and would overwrite newer bytes.
+                c.execute('COMMIT')
+                raise ValueError('unverified upload blocks reuse')
             old = c.execute('SELECT w.request FROM generations g LEFT JOIN withdrawals w ON w.generation=g.generation WHERE g.route=? AND g.key=?', (route, key)).fetchall()
             if old:
                 # Replacement/revocation never proves an old installation quiet.
@@ -589,7 +597,8 @@ class Authority:
     def reconcile_unresolved(self, generation):
         """Retire an exact known active generation or retain ambiguous bytes unresolved.
 
-        This never asserts absence or releases a possible-upload fence.
+        This never asserts absence or releases a possible-upload fence. Releasing one
+        needs the publication key lock: Coordinator.reconcile.
         """
         self.fail_publication(generation)
         with self._connect() as c:
@@ -597,6 +606,54 @@ class Authority:
             if not row:
                 raise ValueError('unknown generation')
             return row[0]
+
+    def fenced_publications(self, route):
+        """Exact generations that make snapshot() and every removal on the route refuse, oldest first."""
+        _identity(route)
+        with self._connect() as c:
+            rows = c.execute('''SELECT i.generation,i.key,i.state FROM publication_intents i WHERE i.route=?
+                AND (i.state IN ('pending','failed','cancelled') OR (i.state='active' AND i.announced=0)
+                     OR EXISTS (SELECT 1 FROM unresolved u WHERE u.generation=i.generation))
+                ORDER BY i.rowid''', (route,)).fetchall()
+        return [dict(zip(('generation', 'key', 'state'), row)) for row in rows]
+
+    def retire_fenced(self, route, generation):
+        """Release one fence by withdrawing its exact generation; Coordinator.reconcile only.
+
+        The caller holds the publication key lock, so no publisher is still working on
+        this generation. This never asserts that the bytes are absent. It records the
+        generation as withdrawn, so the snapshot names it, no consumer may play it, and
+        removal still needs the full receipt quorum. An upload nobody verified may even
+        land later, so its key is marked UNVERIFIED and begin_publication never reuses it.
+
+        Returns the state it released, or None when the generation fences nothing.
+        """
+        _identity(route); _identity(generation)
+        with self._connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('''SELECT channel,key,sha,size,state,transport_started,announced FROM publication_intents
+                WHERE route=? AND generation=?''', (route, generation)).fetchone()
+            if row is None:
+                raise ValueError('unknown generation')
+            *metadata, state, started, announced = row
+            cleared = c.execute('DELETE FROM unresolved WHERE generation=?', (generation,)).rowcount
+            summaries = c.execute('PRAGMA user_version').fetchone()[0] == 4
+            if state == 'pending' and not started:
+                c.execute("UPDATE publication_intents SET state='aborted' WHERE generation=?", (generation,))
+                if summaries:
+                    c.execute("UPDATE summary_attempts SET state='aborted' WHERE generation=? AND state='pending'", (generation,))
+            elif state in ('pending', 'failed', 'cancelled'):
+                c.execute('INSERT INTO generations VALUES (?,?,?,?,?,?,?,0)', (generation, route, *metadata, UNVERIFIED))
+                self._retire(c, generation, route)
+                if summaries:
+                    c.execute("UPDATE summary_attempts SET state='failed' WHERE generation=? AND state='pending'", (generation,))
+            elif state == 'active' and not announced:
+                self._retire(c, generation, route)
+            elif not cleared:
+                c.execute('COMMIT')
+                return None
+            c.execute('COMMIT')
+        return state
 
     def cancel_publication(self, generation):
         _identity(generation)
@@ -725,7 +782,7 @@ class Authority:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('''SELECT g.key,i.rowid FROM generations g JOIN publication_intents i
                 ON i.generation=g.generation WHERE g.route=? AND g.generation=? AND g.active=0''', (route, generation)).fetchone()
-            if not row or c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
+            if not row or self._superseded(c, route, *row):
                 raise ValueError('stale removal generation')
             if c.execute("UPDATE removal_obligations SET state='failed',attempts=attempts+1,retry_at=?,error=? WHERE generation=?", (retry_at, error, generation)).rowcount != 1:
                 raise ValueError('unknown obligation')
@@ -739,6 +796,12 @@ class Authority:
     # an unresolved/ambiguous publication anywhere on the route, or a newer
     # publication intent for the same key means "not yet", never "assume quiet".
     # There is no TTL or age shortcut.
+
+    @staticmethod
+    def _superseded(c, route, key, rowid):
+        """A newer intent for this key may have put its own bytes there. An aborted one never started."""
+        return c.execute("""SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?
+            AND state!='aborted' LIMIT 1""", (route, key, rowid)).fetchone() is not None
 
     @staticmethod
     def _removal_fence(c, route):
@@ -790,9 +853,7 @@ class Authority:
             return False
         if c.execute('SELECT 1 FROM unresolved WHERE generation=?', (generation,)).fetchone():
             return False
-        # Same rowid guard as record_removal_failure: a newer round's intent for
-        # this key (even aborted/failed) means the object may be its bytes.
-        if c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, key, rowid)).fetchone():
+        if Authority._superseded(c, route, key, rowid):
             return False
         # Every enrollment row, current AND historical epochs (as begin_publication).
         if c.execute('''SELECT 1 FROM enrollments e WHERE e.route=? AND NOT EXISTS (SELECT 1 FROM receipts r
@@ -855,7 +916,18 @@ class Authority:
             c.execute('COMMIT')
         return ok
 
-    def record_removal_success(self, route, generation):
+    def removed_publications(self, route):
+        """Generations whose removal is confirmed, with no removal still owed for the same key."""
+        _identity(route)
+        with self._connect() as c:
+            rows = c.execute('''SELECT g.generation,g.key,i.memo_key,i.owner FROM generations g
+                JOIN publication_intents i ON i.generation=g.generation
+                WHERE g.route=? AND g.active=0 AND i.owner IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM removal_obligations o JOIN generations k ON k.generation=o.generation
+                    WHERE k.route=g.route AND k.key=g.key) ORDER BY g.rowid''', (route,)).fetchall()
+        return [dict(generation=g, key=k, memo_key=m, owner=json.loads(o)) for g, k, m, o in rows]
+
+    def record_removal_success(self, route, generation, *, now=None):
         """Confirmed physical absence of exactly this retired generation's object.
 
         The obligation row is the queue entry and leaves ONLY here. The success
@@ -863,17 +935,23 @@ class Authority:
         (active=0), withdrawals, receipts and the 'withdrawn' intent remain as
         history (every retirement path inserts an obligation, so "retired and
         no obligation" means "removal confirmed"). Refused atomically when any
-        newer intent exists for the key: such a removal cannot be attributed.
+        newer intent exists for the key: such a removal cannot be attributed. Also
+        refused when a consumer enrolled meanwhile without a receipt: the object is
+        gone, so a later pass records it once that consumer has proved it stopped.
         """
         _identity(route); _identity(generation)
+        now = self._now(now)
         with self._connect() as c:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('''SELECT g.key,i.rowid FROM generations g JOIN publication_intents i
                 ON i.generation=g.generation WHERE g.route=? AND g.generation=? AND g.active=0''', (route, generation)).fetchone()
-            if not row or c.execute('SELECT 1 FROM publication_intents WHERE route=? AND key=? AND rowid>?', (route, row[0], row[1])).fetchone():
+            if not row or self._superseded(c, route, *row):
                 raise ValueError('stale removal generation')
-            if c.execute('DELETE FROM removal_obligations WHERE generation=?', (generation,)).rowcount != 1:
+            if not c.execute('SELECT 1 FROM removal_obligations WHERE generation=?', (generation,)).fetchone():
                 raise ValueError('unknown obligation')
+            if not self._obligation_eligible(c, route, generation, now):
+                raise ValueError('removal quorum changed')
+            c.execute('DELETE FROM removal_obligations WHERE generation=?', (generation,))
             c.execute('COMMIT')
 
     def snapshot(self, route, enrollment, device, *, installation=None, version=VERSION):

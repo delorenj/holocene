@@ -175,15 +175,20 @@ class ChunkIntegration(unittest.TestCase):
             except Exception as e:
                 errors.append(e)
         t = threading.Thread(target=run); t.start()
+        self.w._start_removal = Mock()  # its pass would release the fence this test looks at
         try:
             self.assertTrue(entered.wait(5))
             self.w.retract_reply(m, job['rkey'], None, owner=job['owner'])
             self.assertEqual(a.publications('car')[0]['state'], 'cancelled')
+            self.assertEqual(self.w.withdrawal_coordinator.reconcile('car'), [])  # the publisher is still working
         finally:
             release.set(); t.join(6)
         self.assertFalse(t.is_alive())
         with self.assertRaises(UnresolvedPublication):
             a.snapshot('car', 'epoch', 'device')
+        self.w._remove_withdrawn_audio(budget_s=5)
+        released = json.loads(a.snapshot('car', 'epoch', 'device'))
+        self.assertEqual((released['active'], [row['key'] for row in released['withdrawals']]), ([], [job['ckey']]))
         self.w.fact_fast.assert_not_called()
 
     def test_bare_key_never_withdraws_or_clears_current_generation(self):

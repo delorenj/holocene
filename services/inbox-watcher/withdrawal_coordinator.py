@@ -2,7 +2,7 @@
 
 Every transport used with this class must be the sole writer for its route and
 participate in the same key lock. A failed or killed upload leaves an unresolved
-intent and blocks a subsequent publication. The remover (HOLOC-109) takes the
+intent, which fences the route until `reconcile` withdraws it. The remover (HOLOC-109) takes the
 SAME per-namespace/key lock as publication, re-checks the authority's quorum
 inside it and only then touches the object, so a newer round's PUT can never
 interleave with an older generation's removal.
@@ -91,6 +91,25 @@ class Coordinator:
                     self.authority.fail_publication(generation)
                 raise
 
+    def reconcile(self, route):
+        """Release every fence on the route whose publisher is gone. Returns what it released.
+
+        Needs no transport I/O. A held key lock means that publisher is still working, so
+        its generation is left alone. See Authority.retire_fenced for why this is safe.
+        """
+        fenced = self.authority.fenced_publications(route)
+        if not fenced:
+            return []
+        namespace = self.transport.canonical_namespace(route)
+        self.authority.bind_namespace(route, namespace)  # the lock name depends on it: refuse a changed mapping
+        released = []
+        for row in fenced:
+            with self._key_lock(namespace, row['key'], blocking=False) as held:
+                state = self.authority.retire_fenced(route, row['generation']) if held else None
+            if state is not None:
+                released.append(dict(row, state=state))
+        return released
+
     def remove(self, route, generation, key, *, now=None):
         """Physically remove one retired generation's object, if and only if the
         authority still accepts it under the publication key lock.
@@ -107,5 +126,5 @@ class Coordinator:
             if not self.authority.removal_eligible(route, generation, key=key, namespace=namespace, now=now):
                 return False
             self.transport.remove(route, key)
-            self.authority.record_removal_success(route, generation)
+            self.authority.record_removal_success(route, generation, now=now)
             return True

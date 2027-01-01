@@ -56,6 +56,9 @@ class SummaryProducer:
         self.authority.summary_match(self.route, attempt, text, channel, key, raw)
         return self.coordinator.publish(self.route, channel, key, raw, summary_attempt=attempt)
 
+    def reconcile(self):
+        return self.coordinator.reconcile(self.route)
+
     def cancel(self, attempt):
         return self.authority.summary_cancel(self.route, attempt)
 
