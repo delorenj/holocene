@@ -427,7 +427,7 @@ export function createProjectActivity(deps: ProjectActivityDeps) {
       const after = await registry(deps.now());
       const now = deps.now(), observed = validFactTime(target.lastEventAt, now);
       if (after.source.state !== "ok" || registryIdentity(after.projects) !== registryIdentity(before.projects) || !target.complete || target.historyGapAt ||
-          target.collection?.state !== "live" || target.collection.catching_up || !("ms" in observed) || now - observed.ms > SOURCE_STALE_MS)
+          target.collection?.state !== "live" || target.collection.catching_up || target.collection.pending !== 0 || !("ms" in observed) || now - observed.ms > SOURCE_STALE_MS)
         return { status: 503, error: "Source stale, partial or changing; retry." };
       const found = target.facts.filter(f => f.projectId === parsed.id);
       if (found.length !== 1 || target.facts.length !== 1) return { status: 404, error: "Source unavailable in this project and window." };
