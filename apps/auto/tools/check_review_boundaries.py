@@ -62,18 +62,34 @@ if args.navigation_only or args.navigation_join:
     # Framework effects ONLY. Activity, menu, pad bridge, SpeechHost and page handlers stay real.
     # The pre-existing full boundary suite's framework fixture is unchanged.
     stubs.update({
-    'android/car/Car.java': 'package android.car; public class Car {}',
-    'android/car/drivingstate/CarUxRestrictionsManager.java': 'package android.car.drivingstate; public class CarUxRestrictionsManager {}',
+    'android/car/Car.java': '''package android.car; public class Car {
+      public interface CarServiceLifecycleListener {void onLifecycleChanged(Car car,boolean ready);}
+      public static Car createCar(android.content.Context c,android.os.Handler h,long t,CarServiceLifecycleListener l){Car car=new Car();l.onLifecycleChanged(car,true);return car;}
+      public Object getCarManager(String s){return new android.car.drivingstate.CarUxRestrictionsManager();} public void disconnect(){}
+    }''',
+    'android/car/drivingstate/CarUxRestrictionsManager.java': '''package android.car.drivingstate; public class CarUxRestrictionsManager {
+      public interface OnUxRestrictionsChangedListener {void onUxRestrictionsChanged(CarUxRestrictions r);}
+      public void registerListener(OnUxRestrictionsChangedListener l){} public void unregisterListener(){}
+      public CarUxRestrictions getCurrentCarUxRestrictions(){return new CarUxRestrictions(true,511);}
+    }''',
     'android/content/Context.java': '''package android.content; public class Context {
       public final android.media.AudioManager fixtureAudio=new android.media.AudioManager();
       public Context getApplicationContext(){return this;} public <T>T getSystemService(Class<T> c){return c.cast(fixtureAudio);}
       public java.io.File getCacheDir(){return new java.io.File(System.getenv("TMPDIR"));}
+      public int checkSelfPermission(String p){return -1;} public java.io.File getFilesDir(){return getCacheDir();}
+      public android.content.SharedPreferences getSharedPreferences(String n,int mode){
+        return (android.content.SharedPreferences)java.lang.reflect.Proxy.newProxyInstance(getClassLoader(),new Class[]{android.content.SharedPreferences.class},(p,m,a)->{
+          if(m.getName().equals("edit"))return java.lang.reflect.Proxy.newProxyInstance(getClassLoader(),new Class[]{android.content.SharedPreferences.Editor.class},(e,x,v)->x.getName().equals("commit")?true:x.getReturnType()==void.class?null:e);
+          return m.getName().equals("getAll")?java.util.Map.of():a!=null&&a.length==2?a[1]:null;});
+      }
       public ClassLoader getClassLoader(){return getClass().getClassLoader();}
       public android.content.pm.PackageManager getPackageManager(){return new android.content.pm.PackageManager();}
     }''',
     'android/app/Activity.java': '''package android.app; public class Activity extends android.content.ContextWrapper {
       public Activity(){super(null);} public int permission=-1,requests,requestCode,permissionReads;
-      protected void onResume(){} protected void onPause(){} protected void onStop(){}
+      protected void onCreate(android.os.Bundle b){} protected void onResume(){} protected void onPause(){} protected void onStop(){}
+      public android.view.View contentView; public void setContentView(android.view.View v){contentView=v;}
+      public android.content.Intent getIntent(){return new android.content.Intent();}
       public boolean finishing,changing; public boolean isFinishing(){return finishing;}
       public boolean isChangingConfigurations(){return changing;} public boolean isDestroyed(){return false;}
       public void onRequestPermissionsResult(int c,String[] p,int[] g){}
@@ -85,7 +101,7 @@ if args.navigation_only or args.navigation_join:
       public android.content.pm.ApplicationInfo getApplicationInfo(){return new android.content.pm.ApplicationInfo();}
       public String getPackageName(){return "io.automaticai.holocene";}
       public <T>T getSystemService(Class<T> c){return c.cast(c==android.app.role.RoleManager.class?
-        new android.app.role.RoleManager():new android.media.AudioManager());}
+        new android.app.role.RoleManager():c==android.app.NotificationManager.class?new android.app.NotificationManager():c==android.app.job.JobScheduler.class?new android.app.job.JobScheduler():new android.media.AudioManager());}
       public boolean dispatchKeyEvent(android.view.KeyEvent e){return false;}
       public boolean dispatchGenericMotionEvent(android.view.MotionEvent e){return false;}
     }''',
@@ -107,18 +123,20 @@ if args.navigation_only or args.navigation_join:
     }''',
     'android/view/View.java': '''package android.view; public class View {
       public interface OnClickListener {void onClick(View v);} public static final int VISIBLE=0,GONE=8;
+      public interface OnApplyWindowInsetsListener {WindowInsets onApplyWindowInsets(View v,WindowInsets i);}
+      public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l){} public void setPadding(int a,int b,int c,int d){}
       public int visibility; public CharSequence description; private OnClickListener click;
       public boolean enabled=true; public void setEnabled(boolean b){enabled=b;} public boolean isEnabled(){return enabled;}
       public void setVisibility(int v){visibility=v;} public int getVisibility(){return visibility;}
       public ViewParent getParent(){return null;} public void setOnClickListener(OnClickListener l){click=l;}
       public boolean performClick(){if(click==null||!enabled||visibility!=VISIBLE)return false;click.onClick(this);return true;}
-      public void setContentDescription(CharSequence s){description=s;}
+      public void setBackgroundColor(int c){} public void setContentDescription(CharSequence s){description=s;}
       public boolean post(Runnable r){r.run();return true;}
     }''',
     'android/view/ViewGroup.java': '''package android.view; public class ViewGroup extends View implements ViewParent {
       public final java.util.List<View> children=new java.util.ArrayList<>();
       public void removeAllViews(){children.clear();} public void removeView(View v){children.remove(v);}
-      public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);}
+      public void addView(View v,int w,int h){children.add(v);} public void addView(View v){children.add(v);} public void addView(View v,LayoutParams p){children.add(v);}
       public View getChildAt(int i){return i<children.size()?children.get(i):null;}
       public static class LayoutParams {public static final int MATCH_PARENT=-1,WRAP_CONTENT=-2;public LayoutParams(int w,int h){}}
     }''',
@@ -143,14 +161,14 @@ if args.navigation_only or args.navigation_join:
     }''',
     'android/webkit/WebView.java': '''package android.webkit; public class WebView extends android.view.ViewGroup {
       public static final java.util.List<String> wire=new java.util.ArrayList<>(); public final java.util.List<String> scripts=new java.util.ArrayList<>();
-      public String url="https://agent-pad.delo.sh/"; public final java.util.Map<String,Object> bridges=new java.util.HashMap<>();
+      public static int starts,finishes; public String url="https://agent-pad.delo.sh/"; public final java.util.Map<String,Object> bridges=new java.util.HashMap<>();
       private WebViewClient client; private WebChromeClient chrome; private WebSettings settings=new WebSettings();
       public WebView(){} public WebView(android.content.Context c){}
       public void onResume(){} public void onPause(){} public void resumeTimers(){} public void stopLoading(){}
       public void setBackgroundColor(int c){} public static void setWebContentsDebuggingEnabled(boolean b){}
       public WebSettings getSettings(){return settings;} public void setWebViewClient(WebViewClient c){client=c;}
       public void setWebChromeClient(WebChromeClient c){chrome=c;} public void addJavascriptInterface(Object o,String n){bridges.put(n,o);}
-      public void loadUrl(String s){url=s;wire.add("load\\t"+s);if(client!=null){client.onPageStarted(this,s,null);client.onPageFinished(this,s);}}
+      public void loadUrl(String s){url=s;wire.add("load\\t"+s);if(client!=null){starts++;client.onPageStarted(this,s,null);finishes++;client.onPageFinished(this,s);}}
       public void destroy(){} public String getUrl(){return url;}
       public void evaluateJavascript(String s,ValueCallback<String> c){scripts.add(s);wire.add("js\\t"+s);}
     }''',
@@ -178,12 +196,29 @@ if args.navigation_only or args.navigation_join:
       public String toString(){var j=new java.util.StringJoiner(",","{","}");values.forEach((k,v)->j.add(quote(k)+":"+(v instanceof String?quote((String)v):String.valueOf(v))));return j.toString();}
     }''',
     })
+if args.navigation_only or args.navigation_join:
+    stubs.update({
+      'android/content/Intent.java': stubs['android/content/Intent.java'].replace('private Object extra;', 'public String getStringExtra(String k){return null;} public boolean hasExtra(String k){return false;} public boolean getBooleanExtra(String k,boolean d){return d;} private Object extra;'),
+      'android/widget/LinearLayout.java': 'package android.widget; public class LinearLayout extends android.view.ViewGroup {public LinearLayout(android.content.Context c){} public void setOrientation(int n){} public void setGravity(int n){} public void setPadding(int a,int b,int c,int d){} public void setBackgroundColor(int c){} public static class LayoutParams extends android.view.ViewGroup.LayoutParams {public LayoutParams(int w,int h){super(w,h);} public LayoutParams(int w,int h,float f){super(w,h);}}}',
+      'android/widget/Button.java': stubs['android/widget/Button.java'].replace('public void setMinHeight(int n){}', 'public void setMinHeight(int n){} public void setMinimumHeight(int n){}'),
+      'android/app/NotificationChannel.java': 'package android.app; public class NotificationChannel {public NotificationChannel(String id,CharSequence n,int i){} public void setDescription(String s){} public void setSound(android.net.Uri u,android.media.AudioAttributes a){} public int getImportance(){return 4;}}',
+      'android/app/NotificationManager.java': 'package android.app; public class NotificationManager {public void createNotificationChannel(NotificationChannel c){} public boolean areNotificationsEnabled(){return true;} public NotificationChannel getNotificationChannel(String s){return new NotificationChannel(s,s,4);} public void cancel(String s,int i){}}',
+      'android/app/job/JobScheduler.java': 'package android.app.job; public class JobScheduler {}',
+    })
+    # Real JSON decoding is needed for private admission and generation metadata. Never fake policy acceptance.
+    del stubs['org/json/JSONObject.java']
 for name, content in stubs.items():
     p=work/name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(content)
 sdk=pathlib.Path(os.environ.get('ANDROID_HOME',str(pathlib.Path.home()/'Android/Sdk')))/'platforms/android-35/android.jar'
 kotlin=next((pathlib.Path.home()/'.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/2.1.20').glob('*/*.jar'))
 classes=args.classes_dir.resolve() if args.classes_dir else root/'apps/auto/app/build/tmp/kotlin-classes/debug'
-cp=os.pathsep.join(map(str,[classes,sdk,kotlin]))
+dependencies=[]
+if args.navigation_only or args.navigation_join:
+    cache=pathlib.Path.home()/'.gradle/caches/modules-2/files-2.1'
+    for module,version in [('org.json/json','20180813'),('com.squareup.okhttp3/okhttp','4.12.0'),('com.squareup.okio/okio-jvm','3.6.0')]:
+        dependencies.append(next((cache/module/version).glob('*/*.jar')))
+    dependencies.append(root/'apps/auto/app/build/tmp/kotlin-classes/debugUnitTest')
+cp=os.pathsep.join(map(str,[classes,*dependencies,sdk,kotlin]))
 env={k:os.environ[k] for k in ('PATH','HOME','USER','LANG','TMPDIR','JAVA_HOME') if k in os.environ}
 probes = ['ReviewBoundaryProbe', 'PermissionResultProbe']
 if args.navigation_only or args.navigation_join:
@@ -196,6 +231,7 @@ if args.navigation_join:
         joined_env[key] = os.environ[key]
     if 'PAD_TEST_LEGACY_DIST' in os.environ: joined_env['PAD_TEST_LEGACY_DIST'] = os.environ['PAD_TEST_LEGACY_DIST']
     if 'HOLOC145_OLD_HOST' in os.environ: joined_env['HOLOC145_OLD_HOST'] = os.environ['HOLOC145_OLD_HOST']
+    if 'HOLOC159_LIFECYCLE' in os.environ: joined_env['HOLOC159_LIFECYCLE'] = os.environ['HOLOC159_LIFECYCLE']
     if 'HOLOC158_UI_ONLY' in os.environ: joined_env['HOLOC158_UI_ONLY'] = os.environ['HOLOC158_UI_ONLY']
     subprocess.run(['node',str(root/'apps/agent-pad/tests/holoc145-joined.browser.mjs')],check=True,env=joined_env)
     raise SystemExit(0)

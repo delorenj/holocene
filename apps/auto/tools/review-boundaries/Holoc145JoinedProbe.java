@@ -18,8 +18,8 @@ public class Holoc145JoinedProbe {
   static final Class<?>[] NONE=new Class<?>[0];
   static final HostUx ALLOWED=new HostUx(true, HostUx.NO_SETUP|HostUx.NO_KEYBOARD|HostUx.NO_TEXT_MESSAGE|HostUx.NO_VIDEO,0,0,0);
   static final class Fixture {
-    final boolean oldHost;
-    final SpeechHost voice=new SpeechHost(new android.content.Context(),null);
+    final boolean oldHost,initialized;
+    final SpeechHost voice;
     final AgentPadHost pad;
     final MainActivity activity;
     final DriveControls controls;
@@ -30,8 +30,36 @@ public class Holoc145JoinedProbe {
     int spoken;
     Fixture()throws Exception { this(false); }
     Fixture(boolean oldHost)throws Exception { this(oldHost,false); }
-    Fixture(boolean oldHost,boolean coldSpeech)throws Exception {
-      this.oldHost=oldHost;
+    Fixture(boolean oldHost,boolean coldSpeech)throws Exception {this(oldHost,coldSpeech,false);}
+    Fixture(boolean oldHost,boolean coldSpeech,boolean initialize)throws Exception {
+      this.oldHost=oldHost;this.initialized=initialize;
+      if(initialize){
+        android.os.SystemClock.now=20000;
+        // Only external custody/installer IO is substituted. MainActivity, SpeechHost, AgentPadHost,
+        // settings, native controls and both WebView clients are constructed by production onCreate.
+        Object access=ReviewBoundaryProbe.fixtureNativeAccess();
+        put(access,"credentials",get(get(access,"coordinator"),"resolver"));
+        var singleton=access.getClass().getDeclaredField("instance");singleton.setAccessible(true);singleton.set(null,access);
+        activity=new MainActivity();activity.permission=0;
+        put(activity,"enrollmentWorker",discardWorker());
+        int starts=android.webkit.WebView.starts,finishes=android.webkit.WebView.finishes;
+        call(activity,"onCreate",new Class[]{android.os.Bundle.class},(Object)null);
+        voice=(SpeechHost)get(activity,"voice");pad=(AgentPadHost)get(activity,"pad");
+        controls=(DriveControls)get(activity,"controls");host=get(activity,"carHost");
+        check(host!=null,"onCreate did not construct real CarHost");
+        check(android.webkit.WebView.starts>starts&&android.webkit.WebView.finishes>finishes,
+          "cold onCreate missed production WebView client callbacks");
+        check(((android.webkit.WebView)get(pad,"web")).bridges.containsKey("HoloceneNative"),"cold bridge missing");
+        put(get(activity,"inspector"),"io",discardWorker()); // no key-log uploads/files in the fake-effects run
+        var root=(android.widget.LinearLayout)activity.contentView;
+        menuViews=(android.widget.LinearLayout)root.getChildAt(1);button=(android.widget.Button)menuViews.getChildAt(0);
+        voice.getFeedback().prepare();
+        if(!coldSpeech)android.speech.tts.TextToSpeech.latest.initialized();
+        call(activity,"onResume",NONE);
+        wheel=android.media.session.MediaSession.latest.callback;
+        return;
+      }
+      voice=new SpeechHost(new android.content.Context(),null);
       android.os.SystemClock.now=20000;
       pad=ReviewBoundaryProbe.readyPad(voice);
       activity=ReviewBoundaryProbe.activity(voice,pad);
@@ -78,6 +106,8 @@ public class Holoc145JoinedProbe {
       if(!coldSpeech)android.speech.tts.TextToSpeech.latest.initialized();
       call(activity,"applyMode",NONE);
     }
+    static ExecutorService discardWorker(){return (ExecutorService)java.lang.reflect.Proxy.newProxyInstance(
+      Fixture.class.getClassLoader(),new Class[]{ExecutorService.class},(p,m,a)->null);}
     void tick(){android.os.SystemClock.now+=1000;voice.getArbiter().tick();}
     void complete()throws Exception {
       for(int count=0;count<100;count++){
@@ -87,6 +117,7 @@ public class Holoc145JoinedProbe {
           String id=tts.ids.get(spoken++);
           tts.listener.onStart(id);tts.listener.onDone(id);
         }else if(voice.getArbiter().getCurrent()==null&&voice.getArbiter().getQueued().isEmpty())return;
+        else if(initialized && voice.getArbiter().getCurrent()!=null && voice.getArbiter().getCurrent().getParts().stream().anyMatch(p->p instanceof SpeechPart.Clip))return;
         else throw new AssertionError("speech did not reach the fake TTS boundary");
       }
       throw new AssertionError("speech loop");
@@ -132,14 +163,10 @@ public class Holoc145JoinedProbe {
       List.of("Saved key bindings were incomplete. Defaults restored.")),"repair outcome appended navigation tutorial");
     call(repaired.activity,"onPause",NONE);call(repaired.activity,"onResume",NONE);repaired.complete();
     check(android.speech.tts.TextToSpeech.latest.spoken.size()==1,"completed repair outcome repeated");
-    System.out.println("PASS quiet initialized cold entry with ready/cold TTS, resumed Activity on all surfaces, page reloads and host transitions; explicit choices, completion gate, confirmation and error preserved (fake effects)");
+    System.out.println("PASS actual constructor/onCreate cold entry with ready/cold TTS, resumed Activity on all surfaces, page reloads and host transitions; explicit choices, completion gate, confirmation and error preserved (fake effects)");
   }
   static void quietEntryRegression(boolean coldSpeech)throws Exception {
-    Fixture f=new Fixture(false,coldSpeech);
-    // Unsafe bypasses constructors/onCreate. Model the initialized cold-launch tail,
-    // including the real foreground lifecycle, rather than accidentally testing a paused Activity.
-    put(f.activity,"resumed",false);
-    call(f.activity,"showView",new Class[]{PadTab.class},PadTab.PAD);
+    Fixture f=new Fixture(false,coldSpeech,true);
     f.mode(HostUx.Companion.getUNKNOWN());
     f.mode(ALLOWED);
     call(f.activity,"onResume",NONE);
@@ -151,7 +178,11 @@ public class Holoc145JoinedProbe {
       check(android.speech.tts.TextToSpeech.latest.spoken.isEmpty(),"incidental surface change spoke: "+destination);
       // A page reload is incidental too; the real page-start/finish callbacks must stay quiet.
       if(destination!=PadTab.DIAGNOSTICS){
-        ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?nav=1");
+        var web=(android.webkit.WebView)get(f.pad,"web");int starts=android.webkit.WebView.starts,finishes=android.webkit.WebView.finishes;
+        String nonce=(String)get(f.pad,"digestPageNonce");web.loadUrl(web.getUrl());
+        check(android.webkit.WebView.starts==starts+1&&android.webkit.WebView.finishes==finishes+1,
+          "reload did not call installed production page client");
+        check(!nonce.equals(get(f.pad,"digestPageNonce")),"production pageStarted did not rotate nonce");
         f.complete();
       }
       for(HostUx ux:List.of(HostUx.Companion.getPARKED(),ALLOWED,HostUx.Companion.getUNKNOWN(),ALLOWED)){
@@ -493,14 +524,41 @@ public class Holoc145JoinedProbe {
   static String b64(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
   static String unb64(String s){return new String(Base64.getDecoder().decode(s),StandardCharsets.UTF_8);}
   public static void main(String[] args)throws Exception {
-    Fixture f=new Fixture(args.length>0 && args[0].equals("old"));
-    android.webkit.WebView.wire.clear();
+    Fixture f=new Fixture(args.length>0 && args[0].equals("old"),false,System.getenv("HOLOC159_LIFECYCLE")!=null);
+    Object playback=null;
+    if(System.getenv("HOLOC159_LIFECYCLE")!=null){
+      var ctor=Class.forName("sh.delo.holocene.auto.LifecyclePlaybackFixture").getDeclaredConstructor(SpeechHost.class,AgentPadHost.class);
+      ctor.setAccessible(true);playback=ctor.newInstance(f.voice,f.pad);
+    }
+    if(System.getenv("HOLOC159_LIFECYCLE")==null)android.webkit.WebView.wire.clear();
     System.out.println("READY");System.out.flush();
     try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
       for(String line;(line=input.readLine())!=null;){
         String[] encoded=line.split("\t",-1);String[] a=new String[encoded.length];
         a[0]=encoded[0];for(int i=1;i<a.length;i++)a[i]=unb64(encoded[i]);
         switch(a[0]){
+          case "surface" -> call(f.activity,"showView",new Class[]{PadTab.class},PadTab.valueOf(a[1]));
+          case "reload" -> {var web=(android.webkit.WebView)get(f.pad,"web");web.loadUrl(web.getUrl());}
+          case "nativeCall" -> {
+            check(playback!=null,"playback RPC requires lifecycle fixture");
+            check(Set.of("privateSpeechAdmission","offerGovernedSummary","cancelGovernedSummary","selectDigest",
+              "refreshDigest","clearDigest","interruptSummary","playSummary","playReply","stopReply","offerGovernedReply","cancelGovernedReply").contains(a[1]),"unsupported playback RPC");
+            f.bridge(a[1],Arrays.copyOfRange(a,2,a.length));
+            call(playback,"settle",NONE);
+          }
+          case "audioComplete" -> {call(playback,"complete",new Class[]{int.class},Integer.parseInt(a[1]));}
+          case "audioSnapshot" -> {
+            call(playback,"settle",NONE);
+            System.out.println("OUT\t"+b64("audio\t"+call(playback,"count",NONE)+"\t"+
+              call(playback,"encoded",NONE)+"\t"+call(playback,"metadata",new Class[]{boolean.class},false)+"\t"+
+              call(playback,"metadata",new Class[]{boolean.class},true)+"\t"+call(playback,"replyKey",NONE)+"\t"+
+              call(playback,"getRequests",NONE)));
+            for(int i=0;i<(int)call(playback,"count",NONE);i++)
+              System.out.println("OUT\t"+b64("clip\t"+i+"\t"+call(playback,"starts",new Class[]{int.class},i)));
+          }
+          case "speechSnapshot" -> System.out.println("OUT\t"+b64("spoken\t"+
+            new org.json.JSONArray(android.speech.tts.TextToSpeech.latest.spoken)+"\t"+
+            android.webkit.WebView.starts+"\t"+android.webkit.WebView.finishes));
           case "legacyPage" -> { if(f.oldHost) put(f.activity,"tab",PadTab.WINGMAN); ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?surface=wingman"); }
           case "oldOpen" -> call(f.activity,"executeAction",new Class[]{String.class},"page");
           case "oldConfirm" -> call(f.activity,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.TOGGLE_RECORD,null));
@@ -525,6 +583,7 @@ public class Holoc145JoinedProbe {
           }
           default -> throw new AssertionError("unknown command "+a[0]);
         }
+        if(playback!=null)call(playback,"settle",NONE);
         for(String wire:android.webkit.WebView.wire)System.out.println("OUT\t"+b64(wire));
         android.webkit.WebView.wire.clear();
         System.out.println("DONE\t"+b64(f.state()));System.out.flush();

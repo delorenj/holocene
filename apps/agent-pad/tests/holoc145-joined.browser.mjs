@@ -8,6 +8,8 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+const lifecycle = !!process.env.HOLOC159_LIFECYCLE
+const fixtureOrigin = lifecycle ? 'http://localhost' : 'http://fixture.invalid'
 const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
 const native = spawn('java', ['-Djava.io.tmpdir=' + process.env.HOLOC145_NATIVE_WORK,
   '-cp', process.env.HOLOC145_NATIVE_CP, 'Holoc145JoinedProbe', ...(process.env.HOLOC145_OLD_HOST ? ['old'] : [])], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -40,10 +42,13 @@ try {
   const page = await context.newPage()
   const blocked = [], pageErrors = [], emitted = []
   let loaded = false, legacyLoad = false, strictRollback = false
+  let playback
   page.on('pageerror', e => pageErrors.push(String(e)))
   await page.route('**/*', async route => {
     const u = new URL(route.request().url())
-    if (u.origin !== 'http://fixture.invalid') { blocked.push(u.href); return route.abort() }
+    if (lifecycle && u.pathname === '/roster/roster.json') return route.fulfill({ json: { agents: [{ id: 'alpha', name: 'Alpha', color: '#4f8cff' }] } })
+    if (lifecycle && u.searchParams.has('list-type')) return route.fulfill({ contentType: 'application/xml', body: '<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>' })
+    if (u.origin !== fixtureOrigin) { blocked.push(u.href); return route.abort() }
     if (u.pathname === '/fixture/consume-legacy') {
       // Model Android's synchronous JavascriptInterface by consulting the ACTUAL native bridge.
       // The page's synchronous XHR is fulfilled here; no renderer/native grant is fabricated.
@@ -51,7 +56,8 @@ try {
       assert.equal(answer.records.length, 1)
       return route.fulfill({ body: answer.records[0].split('\t')[1], contentType: 'text/plain' })
     }
-    if (u.pathname === '/upload/operator') return route.fulfill({ json: {} })
+    if (u.pathname === '/upload/operator') return route.fulfill({ json: lifecycle ? { on_call: false, gate: true } : {} })
+    if (lifecycle && (u.pathname.startsWith('/upload/') || u.pathname.startsWith('/api/'))) return route.fulfill({ status: 503, json: {} })
     const path = u.pathname === '/' ? '/index.html' : u.pathname
     if (path !== '/index.html' && !/^\/assets\/[-\w.]+$/.test(path)) {
       blocked.push(u.href); return route.abort()
@@ -64,13 +70,14 @@ try {
   })
   async function load(actualUrl) {
     const u = new URL(actualUrl)
-    if (u.searchParams.get('surface') !== 'wingman') return
+    if (!lifecycle && u.searchParams.get('surface') !== 'wingman') return
     assert.equal(u.origin, 'https://agent-pad.delo.sh')
     const snapshot = (await rpc('snapshot')).records.find(s => s.startsWith('snapshot\t')).split('\t')
-    await page.addInitScript(({ nonce, host }) => {
+    await page.addInitScript(({ nonce, host, lifecycle, playback }) => {
       window.__hnDigestNonce = nonce
       window.EventSource = undefined
-      window.__bridgeOut = []; window.__effects = { requests: [], forbidden: [] }
+      window.__bridgeOut = []; window.__effects = { requests: [], forbidden: [], speech: [] }
+      if (lifecycle && location.origin === 'http://localhost') localStorage.setItem('agentpad.agent', 'alpha')
       const out = (...args) => window.__bridgeOut.push(args)
       const forbidden = kind => (...args) => window.__effects.forbidden.push({ kind, args })
       window.HoloceneNative = {
@@ -85,7 +92,7 @@ try {
         padEvent: raw => out('event', raw),
         navigationCue: (nonce, token, text) => out('cue', nonce, token, text),
         cancelNavigation: (nonce, token) => out('cancelCue', nonce, token),
-        speakUi: text => out('speech', text),
+        speakUi: text => { window.__effects.speech.push(text); out('speech', text) },
         beginCapture: forbidden('capture'), start: forbidden('start'), startFor: forbidden('startFor'),
         stopCapture: forbidden('stopCapture'), stop: forbidden('stop'), playReply: forbidden('audio'),
         playSummary: forbidden('summary-audio'), captureFocus: forbidden('captureFocus'),
@@ -95,25 +102,35 @@ try {
           const panes = [{ key: 'pane-a', pmName: 'Alpha', tabName: 'One' },
             { key: 'pane-b', pmName: 'Beta', tabName: 'Two' }]
           const data = path === '/api/wingman/panes' ? { panes }
-            : path === '/api/wingman/summary' ? { ok: true, text: '' } : { ok: false }
+            : path === '/api/wingman/summary' ? (lifecycle ? { ok: true, text: 'Fixture pane summary.', audio_b64: playback[2], ext: 'ogg', generation: JSON.parse(playback[3]) } : { ok: true, text: '' }) : { ok: false }
           if (path.includes('/crank/')) window.__effects.forbidden.push({ kind: 'crank', path })
           queueMicrotask(() => window.__hnFocusReply(id, { status: 200, body: data }))
         },
       }
+      if (lifecycle) {
+        const forward = name => (...args) => out('nativeCall', name, ...args)
+        for (const name of ['privateSpeechAdmission', 'offerGovernedSummary', 'cancelGovernedSummary',
+          'selectDigest', 'refreshDigest', 'interruptSummary', 'clearDigest', 'playSummary', 'playReply', 'stopReply'])
+          window.HoloceneNative[name] = forward(name)
+        window.__effects.admissions = []
+        window.HoloceneNative.privateSpeechAdmission = (raw, nonce) => { window.__effects.admissions.push(raw); out('nativeCall', 'privateSpeechAdmission', raw, nonce) }
+        window.HoloceneNative.governedSummaryVersion = () => 1
+      }
       // Accidentally introducing a second player or invoking browser synthesis fails without making sound.
       window.speechSynthesis.speak = forbidden('browser-speech')
       window.Audio = function () { window.__effects.forbidden.push({ kind: 'browser-audio' }) }
-    }, { nonce: snapshot[1], host: snapshot[2] })
+    }, { nonce: snapshot[1], host: snapshot[2], lifecycle, playback })
     assert.equal(u.searchParams.get('nav'), legacyLoad && !strictRollback ? null : '1')
-    await page.goto('http://fixture.invalid/' + u.search)
-    await page.waitForFunction(() => typeof window.__hnControl === 'function' &&
-      window.__effects.requests.some(r => r.path === '/api/wingman/panes'))
+    await page.goto(fixtureOrigin + '/' + u.search)
+    await page.waitForFunction(wingman => typeof window.__hnControl === 'function' &&
+      (!wingman || window.__effects.requests.some(r => r.path === '/api/wingman/panes')), u.searchParams.get('surface') === 'wingman')
     loaded = true
   }
   async function apply(records) {
     for (const record of records) {
       const index = record.indexOf('\t'), kind = record.slice(0, index), body = record.slice(index + 1)
       if (kind === 'load' && body !== 'about:blank') await load(body)
+      if (kind === 'load' && body === 'about:blank' && lifecycle) { loaded = false; await page.goto('about:blank') }
       if (kind === 'js') {
         emitted.push(body)
         if (loaded) await page.evaluate(script => (0, eval)(script), body)
@@ -143,6 +160,109 @@ try {
   }
   const summaries = async () => (await page.evaluate(() => window.__effects.requests))
     .filter(r => r.path === '/api/wingman/summary')
+
+  async function lifecycleRegression() {
+    const bootstrap = await rpc('audioSnapshot')
+    playback = bootstrap.records.find(s => s.startsWith('audio\t')).split('\t')
+    await apply(bootstrap.records); await flush(); await act('mode', 'driving')
+    assert.equal(loaded, true, 'onCreate URL did not mount the real Pad renderer')
+    await page.waitForSelector('[data-agent=alpha]')
+    const speech = async () => JSON.parse((await rpc('speechSnapshot')).records.find(s => s.startsWith('spoken\t')).split('\t')[1])
+    const audio = async () => (await rpc('audioSnapshot')).records
+    const count = async () => Number((await audio()).find(s => s.startsWith('audio\t')).split('\t')[1])
+    const quiet = async label => {
+      await page.waitForTimeout(80); await flush(); await act('complete')
+      assert.deepEqual(await speech(), [], label)
+      assert.equal(await count(), 0, label + ' started private audio')
+      if (loaded) {
+        assert.deepEqual(await page.evaluate(() => window.__effects.speech), [], label + ' emitted page speech')
+        assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [], label + ' caused private effects')
+      }
+    }
+    await quiet('cold onCreate + Pad renderer mount')
+    for (const surface of ['PAD', 'WINGMAN', 'DIAGNOSTICS']) {
+      await act('surface', surface)
+      assert.equal(loaded, surface !== 'DIAGNOSTICS', surface + ' renderer presence disagrees with actual URL')
+      if (loaded) { await act('reload'); await quiet(surface + ' renderer reload') }
+      for (const mode of ['parked', 'driving', 'unknown', 'driving']) {
+        await act('mode', mode); await act('pause'); await act('resume')
+        await quiet(surface + ' mode/resume')
+      }
+    }
+    const callbacks = (await rpc('speechSnapshot')).records.find(s => s.startsWith('spoken\t')).split('\t')
+    assert.ok(Number(callbacks[2]) >= 4 && callbacks[2] === callbacks[3], 'production page clients did not run')
+
+    // A post-lifecycle, explicitly requested Summary. Choose cannot borrow an unheard or interrupted readback.
+    await act('surface', 'WINGMAN'); await openPageActions()
+    await act('previous'); assert.deepEqual(await summaries(), [])
+    await act('interrupt'); await act('complete'); await act('previous'); assert.deepEqual(await summaries(), [])
+    await act('stop'); await openPageActions(); await act('complete'); await act('previous')
+    await page.waitForFunction(() => window.__effects.requests.some(r => r.path === '/api/wingman/summary'))
+    await page.waitForTimeout(30); await flush(); await act('complete')
+    assert.deepEqual(await summaries(), [{ method: 'POST', path: '/api/wingman/summary', body: { key: 'pane-a' } }])
+    assert.equal(await count(), 1, 'requested Summary did not reach real native player')
+    assert.ok((await audio()).includes('clip\t0\t1'), 'Summary clip never started')
+    await page.waitForFunction(() => window.__effects.speech.includes('Reading summary.'))
+    await act('audioComplete', '0')
+    await page.waitForFunction(() => window.__effects.speech.includes('Summary read.'))
+    const allowedGate = await page.evaluate(() => window.__effects.admissions.at(-1))
+    console.log('PASS post-lifecycle requested Wingman Summary: exact completed menu admission; real bridge, native authority, arbiter and player started/ended; renderer received both phases')
+
+    // Replay through the real Pad renderer -> production NativeBridge/PadDigestBridge/SpeechHost/ReplyPlayer.
+    await act('surface', 'PAD'); await act('pause'); await act('resume')
+    await page.waitForSelector('[data-agent=alpha]'); await flush()
+    const beforeReplay = await count()
+    await openPageActions(); await act('complete')
+    // Pad actions start at Record. Next -> Cancel -> All agents -> Replay.
+    for (let i=0;i<3;i++) { await act('next'); await act('complete') }
+    const beforeChoose = await count()
+    await act('previous'); await page.waitForTimeout(30); await flush(); await act('complete')
+    assert.equal(beforeChoose, beforeReplay, 'Replay started before explicit completed choice')
+    const replayCount = await count()
+    const replayFailure = replayCount !== beforeReplay + 1
+      ? `Pad Replay: expected ${beforeReplay + 1} prepared clips after completed choice, got ${replayCount}; native digest requests: ${(await audio()).find(s => s.startsWith('audio\t')).split('\t')[6]}` : null
+    if (!replayFailure) {
+      assert.ok((await audio()).includes(`clip\t${beforeReplay}\t1`), 'Replay clip never started')
+      await act('audioComplete', String(beforeReplay))
+    }
+    assert.ok((await audio()).some(s => s.includes('/v1/pad-summary?agentId=alpha&sourceSessionId=session-159&digestId=')))
+    console.log(replayFailure ? 'FAIL ' + replayFailure : 'PASS post-lifecycle Pad Replay started/ended')
+
+    // A delivered reply enters through the same production NativeBridge as the page transport.
+    // It may not play with stale or held private admission; no synthetic REPLY/Say or privateAllowed override.
+    await act('pause'); await act('resume')
+    const current = (await rpc('snapshot')).records.find(s => s.startsWith('snapshot\t')).split('\t')[1]
+    const admission = JSON.stringify({ ready: true, allowed: false, transitions: [] })
+    await act('nativeCall', 'privateSpeechAdmission', admission, current)
+    const replyCount = await count()
+    const phaseStart = emitted.length
+    await act('nativeCall', 'offerGovernedReply', 'held-reply', playback[2], 'ogg', playback[4], current)
+    assert.equal(await count(), replyCount, 'held private reply started')
+    assert.ok(emitted.slice(phaseStart).some(s => s.includes('__hnGovernedReply') && s.includes('unavailable')), 'held owner did not refuse reply')
+    assert.ok(allowedGate && JSON.parse(allowedGate).ready && JSON.parse(allowedGate).allowed, 'real page observer did not supply allowed admission')
+    await act('nativeCall', 'privateSpeechAdmission', allowedGate, current)
+    await act('nativeCall', 'offerGovernedReply', 'delivered-reply', playback[2], 'ogg', playback[4], current)
+    await act('complete')
+    assert.equal(await count(), replyCount + 1, 'delivered reply did not reach real native player')
+    assert.ok((await audio()).includes(`clip\t${replyCount}\t1`), 'reply clip never started')
+    assert.ok(emitted.some(s => s.includes('__hnGovernedReply') && s.includes('delivered-reply') && s.includes('started')))
+    await act('audioComplete', String(replyCount))
+    assert.ok(emitted.some(s => s.includes('__hnGovernedReply') && s.includes('delivered-reply') && s.includes('ended')))
+    // An explicit replay of the delivered bytes, under a fresh attempt after another lifecycle transition.
+    await act('pause'); await act('resume')
+    await act('nativeCall', 'privateSpeechAdmission', allowedGate, current)
+    await act('nativeCall', 'offerGovernedReply', 'reply-replay', playback[2], 'ogg', playback[4], current)
+    await act('complete')
+    assert.equal(await count(), replyCount + 2, 'reply replay did not reach real native player')
+    assert.ok((await audio()).includes(`clip\t${replyCount+1}\t1`), 'replayed reply never started')
+    await act('audioComplete', String(replyCount+1))
+    assert.ok(emitted.some(s => s.includes('__hnGovernedReply') && s.includes('reply-replay') && s.includes('ended')))
+    console.log('PASS post-lifecycle governed delivered reply + replay: actual NativeBridge/authority/arbiter/player started/ended; held privacy rejected. Synthetic delivery, not real Pad reply polling.')
+    assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [])
+    assert.deepEqual(blocked, []); assert.deepEqual(pageErrors, [])
+    console.log('PASS HOLOC-159 actual onCreate/page clients + built Pad/Wingman mount/reload/mode/resume quiet; zero capture/send/Crank/permission effects; NOT device/audio proof')
+    assert.equal(replayFailure, null, 'Required requested Pad Replay playback positive remains red')
+  }
 
   async function legacyRegressions(open, choose, cancel, next) {
     await open()
@@ -174,6 +294,9 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__effects.forbidden), [], 'legacy replay became idle capture/send')
   }
 
+  if (lifecycle) {
+    await lifecycleRegression()
+  } else {
   // Compile this fixture against the real pre-v1 host classes when HOLOC145_OLD_HOST is set.
   if (process.env.HOLOC145_OLD_HOST) {
     legacyLoad = true
@@ -282,6 +405,7 @@ try {
     console.log('PASS rollback negative: old document at strict v1 URL cannot turn menu confirm into Record/Send')
   }
   console.log('PASS joined actual Activity/WheelSession/showView scripts -> built Wingman handler -> exactly one fake Summary for pane-b; strict fake speech, original mapped confirm, unrelated speech, queued Cancel/replay; zero capture/memo/Crank/audio. NOT Honda/installed/audio acceptance.')
+  }
   }
   await context.close()
 } finally {

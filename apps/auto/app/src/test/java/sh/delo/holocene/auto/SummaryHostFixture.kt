@@ -88,3 +88,65 @@ internal class SummaryHostFixture(context: Context) {
         return "real SpeechHost summary attempt same-key cancellation and stale completion"
     }
 }
+
+/**
+ * The lifecycle join attaches ONLY fake transport/storage/player effects to the onCreate-owned SpeechHost.
+ * In particular it does not replace privateAllowed, completion, page trust, or either governed attempt owner.
+ */
+internal class LifecyclePlaybackFixture(private val host: SpeechHost, pad: AgentPadHost) {
+    private val bytes = "lifecycle-playback-fixture".toByteArray()
+    private val replyKey = "replies/2027/01/01/000000Z-alpha-f753985b-d3fb-5836-9db4-f9fb8e7dbe6b.ogg"
+    private val expires = System.currentTimeMillis() / 1000 + 600
+    private val main = Main()
+    private val backend = FakeBackend()
+    private val player = ReplyPlayer(backend, { System.currentTimeMillis() }, Executor { it.run() }, main.post)
+    val requests = mutableListOf<String>()
+    private val source = object : AutoWithdrawalSource {
+        override val routeId = "car"; override val enrollmentId = "device"
+        override val wireVersion = "earshot-withdrawal.v2"; override val installationId = "installation"
+        override fun snapshot(): String? = null
+        override fun timedSnapshot(): TimedWithdrawalSnapshot {
+            val now = System.currentTimeMillis()
+            val active = listOf("summary" to "summary/lifecycle.ogg", "replies" to replyKey).joinToString(",") { (channel, key) ->
+                """{"channel":"$channel","key":"$key","generation":"${if (channel == "summary") "s1" else "r1"}","sha256":"${Fx.sha(bytes)}","size":${bytes.size},"published_at":"2027-01-01T00:00:00Z"${if (channel == "summary") ",\"expires_at\":$expires" else ""}}"""
+            }
+            return TimedWithdrawalSnapshot("""{"version":"earshot-withdrawal.v2","route_id":"car","enrollment_id":"device","installation_id":"installation","revision":1,"issued_at":$now,"current_until":${now + 5000},"active":[$active],"withdrawals":[]}""", WithdrawalTiming.start(object : WithdrawalClock { override fun wallMillis() = System.currentTimeMillis(); override fun elapsedMillis() = android.os.SystemClock.elapsedRealtime() }))
+        }
+        override fun receipt(value: NativeWithdrawalReceipt) = true
+    }
+    private val store = object : AutoWithdrawalStore {
+        override val coordinationKey = Any()
+        private var data = AutoWithdrawalJournal.initialBytes("car", "device")
+        override fun load() = data.copyOf()
+        override fun save(bytes: ByteArray) { data = bytes.copyOf() }
+    }
+    private val controller = AutoWithdrawalController(AutoWithdrawalJournal(source, store), "car", "device", Fx.inline, Fx.inline,
+        object : WithdrawalDeadlineScheduler { override fun after(millis: Long, action: () -> Unit): () -> Unit = {} })
+    init {
+        NativeWithdrawal.install(NativeWithdrawalProvider { controller })
+        set(host, "player", player)
+        set(host, "audio", NativeAudioPath(host.arbiter, controller, player, main.post, NativeWithdrawal.retired))
+        val clip = SpeechHost::class.java.getDeclaredMethod("onClip", String::class.java, String::class.java, String::class.java).also { it.isAccessible = true }
+        player.onPhase = { id, phase, detail -> clip.invoke(host, id, phase, detail) }
+        controller.bootstrap(); settle()
+        // Preserve the production PadDigestBridge (including selection, freshness, trust and playback lambdas).
+        val bridge = AgentPadHost::class.java.getDeclaredField("digestBridge").also { it.isAccessible = true }.get(pad)!!
+        set(bridge, "fetch", { path: String ->
+            requests.add(path)
+            PadDigestPayload("alpha", "available", "session-159", "a".repeat(64),
+                java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).toString(), "Fixture session summary.",
+                if (path.startsWith("/v1/pad-summary?")) bytes else null, System.currentTimeMillis() + 60_000)
+        })
+        set(pad, "digestWorker", object : java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.ArrayBlockingQueue(2)) { override fun execute(command: Runnable) { command.run() } })
+    }
+    private fun set(target: Any, name: String, value: Any) { target.javaClass.getDeclaredField(name).also { it.isAccessible = true }.set(target, value) }
+    fun settle() { repeat(8) { main.pump() } }
+    fun count() = backend.clips.size
+    fun starts(n: Int) = backend.clips[n].started.get()
+    fun complete(n: Int) { backend.clips[n].complete(); settle() }
+    fun encoded() = java.util.Base64.getEncoder().encodeToString(bytes)
+    fun replyKey() = replyKey
+    fun metadata(reply: Boolean): String =
+        """{"generation_id":"${if (reply) "r1" else "s1"}","key":"${if (reply) replyKey else "summary/lifecycle.ogg"}","sha256":"${Fx.sha(bytes)}","size":${bytes.size},"route_id":"car","enrollment_id":"device","revision":0}"""
+}
