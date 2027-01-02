@@ -91,6 +91,12 @@ class MainActivity : Activity() {
     private var twoButtonNavigation = false
     private var navigationKeys: KeyMapping.NavigationKeys? = null
     private var navigationButton: Button? = null
+    private var menuSelection: TextView? = null
+    private var menuNext: Button? = null
+    private var menuChoose: Button? = null
+    private var menuCancel: Button? = null
+    private var menuHelpOffered = false
+    private var nativeMenuDepth = 1
     private var navigationMenuReady = false
     private var navigationMenuGeneration = 0
     private var navigationMenuSpeechId: String? = null
@@ -227,10 +233,7 @@ class MainActivity : Activity() {
                 android.view.WindowInsets.CONSUMED
             }
             addView(tabs, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            // A navigation affordance, not a message/editor/setup control. It stays available under NO_SETUP/NO_TEXT.
-            // Exactly one item, no motion or transcript. Visibility is not proof the moving host permits its use.
-            navigationButton = makeNavigationButton()
-            addView(navigationButton, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(makeAppMenuControls(), LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         })
         status = label("Host UX unknown; capture and detail disabled", 18f)
@@ -349,9 +352,7 @@ class MainActivity : Activity() {
             controls.locked(SystemClock.uptimeMillis())) return
         drivingGuidanceOffered = true
         val mapping = controls.mapping
-        val text = mapping.drivingNavigationOffer() ?: ("Driving destinations are Agent Pad, Wingman and Diagnostics. " +
-            "Where the host permits app controls, Navigation opens the spoken menu using saved selection, confirm and Cancel bindings. " +
-            mapping.navigationGuidance() + " Key routes require the car to deliver those inputs; no callback hold is assumed.")
+        val text = if (AppMenuUi.controlsAllowed(hostUx)) AppMenuUi.OFFER else AppMenuUi.UNAVAILABLE
         val generation = ++navigationOfferGeneration
         val id = "driving-navigation:$generation:${++actionSpeechSeq}"
         navigationOfferId = id
@@ -371,13 +372,86 @@ class MainActivity : Activity() {
 
     /** An explicit, persistent app action is consent. Neither a cue completion nor a selection key is consent. */
     private fun makeNavigationButton() = Button(this).apply {
-        text = "Navigation"
-        contentDescription = "Navigation"
+        text = "App menu"
+        contentDescription = "App menu"
         isAllCaps = false
         minHeight = 80
         textSize = 22f
-        setOnClickListener { beginDrivingNavigation() }
+        setOnClickListener { if (AppMenuUi.controlsAllowed(hostUx)) beginDrivingNavigation() }
     }
+
+    /** The production layout helper is also used by the fake-View joined tests. */
+    private fun makeAppMenuControls() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        navigationButton = makeNavigationButton()
+        addView(navigationButton)
+        menuSelection = TextView(this@MainActivity).apply {
+            textSize = 20f
+            setTextColor(Color.rgb(238, 243, 255))
+        }
+        addView(menuSelection)
+        fun control(title: String, action: DriveAction) = Button(this@MainActivity).apply {
+            text = title
+            contentDescription = title
+            isAllCaps = false
+            minHeight = 80
+            textSize = 22f
+            setOnClickListener { menuInput(action) }
+            addView(this)
+        }
+        menuNext = control("Next", DriveAction.SELECT_NEXT)
+        menuChoose = control("Choose", DriveAction.TOGGLE_RECORD)
+        menuCancel = control("Cancel", DriveAction.CANCEL)
+        refreshAppMenuControls()
+    }
+
+    /** A stale click can NEVER become the page's context-dependent Record/Send input. */
+    private fun menuInput(action: DriveAction) {
+        if (!AppMenuUi.controlsAllowed(hostUx, pageMenu, nativeMenuDepth) || !resumed ||
+            (!spokenActions.open && !pageMenu) || controls.locked(SystemClock.uptimeMillis()) ||
+            pad.recordingLive() || diagnosticArming || session.phase == DiagnosticPhase.CAPTURING ||
+            microphoneOfferId != null || microphoneReadiness.offerOpen) return
+        performFrom(DriveResult(true, action), null)
+    }
+
+    private fun refreshAppMenuControls() {
+        if (navigationButton == null && menuSelection == null) return
+        val open = spokenActions.open || pageMenu
+        val allowed = AppMenuUi.controlsAllowed(hostUx, pageMenu, nativeMenuDepth)
+        val locked = controls.locked(SystemClock.uptimeMillis()) || diagnosticArming ||
+            session.phase == DiagnosticPhase.CAPTURING || (::pad.isInitialized && pad.recordingLive()) ||
+            microphoneOfferId != null || microphoneReadiness.offerOpen
+        navigationButton?.apply {
+            visibility = if (AppMenuUi.controlsAllowed(hostUx)) android.view.View.VISIBLE else android.view.View.GONE
+            isEnabled = resumed && !locked
+        }
+        menuSelection?.apply {
+            // Never copy private page readback into native text; the page owns its bounded action label.
+            val title = when {
+                !allowed -> "App menu controls unavailable"
+                spokenActions.open -> spokenActions.selected?.label.orEmpty()
+                pageMenu -> "Current page actions"
+                else -> ""
+            }
+            text = if (hostUx.maxLabel > 0) title.take(hostUx.maxLabel) else title
+            contentDescription = text
+            visibility = if (allowed && open) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        for (button in listOfNotNull(menuNext, menuChoose, menuCancel)) {
+            button.visibility = if (open && allowed) android.view.View.VISIBLE else android.view.View.GONE
+            button.isEnabled = resumed && !locked
+        }
+        menuChoose?.isEnabled = resumed && !locked && (if (spokenActions.open) nativeSelectionReady() else pageMenu)
+    }
+
+    private fun enrollmentRouteSelected() = when (spokenActions.selected?.id?.let { SpokenRouting.route(it) }) {
+        SpokenRoute.ENROLLMENT_START, SpokenRoute.ENROLLMENT_CHECK,
+        SpokenRoute.ENROLLMENT_RESET, SpokenRoute.ENROLLMENT_HELP -> true
+        else -> false
+    }
+
+    private fun nativeSelectionReady() =
+        if (enrollmentRouteSelected()) enrollmentWheel.canConfirm() else navigationMenuReady
 
     private fun beginDrivingNavigation() {
         if (!resumed || controls.locked(SystemClock.uptimeMillis()) || pad.recordingLive() ||
@@ -397,11 +471,7 @@ class MainActivity : Activity() {
     private fun applyMode() {
         if (mode() == PadMode.DRIVING) pageTextFocus = false
         tabs.visibility = if (PadTabs.barVisible(mode())) android.view.View.VISIBLE else android.view.View.GONE
-        navigationButton?.apply {
-            visibility = if (mode() == PadMode.DRIVING) android.view.View.VISIBLE else android.view.View.GONE
-            text = "Navigation".let { if (hostUx.maxLabel > 0) it.take(hostUx.maxLabel) else it }
-            contentDescription = "Navigation"
-        }
+        refreshAppMenuControls()
         // Mode changes never navigate, reload, or retarget a recording.
         if (!showingPad) render()
         syncWheel()
@@ -644,7 +714,14 @@ class MainActivity : Activity() {
     }
 
     private fun onMicrophoneSpeechDecision(d: SpeechDecision) {
+        try { handleMicrophoneSpeechDecision(d) } finally { refreshAppMenuControls() }
+    }
+
+    private fun handleMicrophoneSpeechDecision(d: SpeechDecision) {
         if (::pad.isInitialized) pad.onNavigationSpeechDecision(d)
+        if (d.id == enrollmentGuidanceId && (d.action in setOf("drop", "halt") ||
+            (d.action == "end" && d.reason.isNotEmpty()))) cancelEnrollmentGuidance()
+        if (d.action == "start" && enrollmentWheel.isOwned()) enrollmentWheel.interrupt()
         if (spokenActions.open && ((d.action == "start" && d.id != navigationMenuSpeechId) ||
             (d.id == navigationMenuSpeechId && (d.action in setOf("drop", "halt") ||
                 (d.action == "end" && d.reason.isNotEmpty()))))) {
@@ -710,6 +787,7 @@ class MainActivity : Activity() {
             MicrophoneReadiness.Notice.MOVING_REFUSAL -> sayAction(withReplyHint(MicrophoneAccess.BLOCKED))
             MicrophoneReadiness.Notice.NONE -> Unit
         }
+        refreshAppMenuControls()
     }
 
     private fun refreshMicrophoneReadiness() {
@@ -786,6 +864,7 @@ class MainActivity : Activity() {
         }
         voice.recordingStarted()
         controls.onPadEvent("focus_recording")
+        refreshAppMenuControls()
         return token
     }
 
@@ -960,6 +1039,7 @@ class MainActivity : Activity() {
         if (clearPreview) preview.cancel()
         probe("released", "reason=\"$reason\"")
         if (::status.isInitialized) report(reason)
+        refreshAppMenuControls()
     }
 
     private fun installSource(): String = try {
@@ -986,6 +1066,7 @@ class MainActivity : Activity() {
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
         controls.cancelIdle = !flow && tab == PadTab.WINGMAN && pageMenuReported
+        refreshAppMenuControls()
     }
 
     private fun syncWheel() {
@@ -1114,7 +1195,13 @@ class MainActivity : Activity() {
     }
 
     private fun performFrom(r: DriveResult, code: Int?) {
-        try { performInput(r, code) } finally { recomputeNavigation() }
+        try { performInput(r, code) } finally {
+            recomputeNavigation()
+            // A page may never answer a failed start. Expiry of the existing arming guard is also a UI transition.
+            if (controls.arming(SystemClock.uptimeMillis())) main.postDelayed({
+                refreshAppMenuControls()
+            }, DriveControls.ARMING_MAX_MS)
+        }
     }
 
     private fun performInput(r: DriveResult, code: Int?) {
@@ -1132,6 +1219,7 @@ class MainActivity : Activity() {
                 // Only the explicitly nominated key, only in the chosen navigation flow. Never a rotary/custom alias.
                 action = DriveAction.TOGGLE_RECORD
             }
+            val enrollmentSelection = if (action == DriveAction.TOGGLE_RECORD) enrollmentWheel.takeConfirmation() else null
             enrollmentWheel.interrupt()
             if ((diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) && action in listOf(DriveAction.CANCEL, DriveAction.TOGGLE_RECORD)) {
                 cancelMicrophoneOffer()
@@ -1161,13 +1249,17 @@ class MainActivity : Activity() {
             if (inspectingKeys && action != DriveAction.CANCEL) return
             if (spokenActions.open) {
                 when (action) {
-                    DriveAction.SELECT_PREV -> announceMenuSelection(spokenActions.move(-1))
-                    DriveAction.SELECT_NEXT -> announceMenuSelection(spokenActions.move(1))
+                    DriveAction.SELECT_PREV -> moveNativeMenu(-1)
+                    DriveAction.SELECT_NEXT -> moveNativeMenu(1)
                     DriveAction.CANCEL -> { spokenActions.close(); learning = null; inspectingKeys = false; recomputeNavigation(); sayAction("Menu cancelled.") }
-                    DriveAction.TOGGLE_RECORD -> if (navigationMenuReady) {
+                    DriveAction.TOGGLE_RECORD -> {
                         val id = spokenActions.selected?.id ?: return
-                        invalidateNativeNavigation()
-                        executeAction(id)
+                        // Enrollment can never borrow a generic menu cue, including for identical item values.
+                        val admitted = if (enrollmentRouteSelected()) enrollmentSelection == id else navigationMenuReady
+                        if (admitted) {
+                            invalidateNativeNavigation()
+                            executeAction(id)
+                        }
                     }
                     else -> Unit
                 }
@@ -1185,6 +1277,7 @@ class MainActivity : Activity() {
                 return
             }
             pad.control(action, "wheel")
+            if (action == DriveAction.CANCEL) pageMenu = false
             return
         }
         if (r.refusal == null) return // A consumed DOWN/repeat awaiting its UP is not an input decision.
@@ -1262,6 +1355,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun moveNativeMenu(delta: Int) {
+        if (enrollmentWheel.isOwned()) {
+            // Enrollment has one snapshot-owned item. Re-read its current guidance, not a generic label.
+            invalidateNativeNavigation()
+            openEnrollmentActions()
+        } else announceMenuSelection(spokenActions.move(delta))
+    }
+
     private fun announceMenuSelection(text: String) {
         invalidateNativeNavigation()
         val generation = ++navigationMenuGeneration
@@ -1276,8 +1377,12 @@ class MainActivity : Activity() {
                 !controls.locked(SystemClock.uptimeMillis()) && !pad.recordingLive() }) {
             if (resumed && spokenActions.open && generation == navigationMenuGeneration &&
                 navigationMenuSpeechId == id && spokenActions.selected?.id == selected && controls.mapping == mapping &&
-                !controls.locked(SystemClock.uptimeMillis()) && !pad.recordingLive()) navigationMenuReady = true
+                !controls.locked(SystemClock.uptimeMillis()) && !pad.recordingLive()) {
+                navigationMenuReady = true
+                refreshAppMenuControls()
+            }
         }
+        refreshAppMenuControls()
     }
 
     private fun invalidateNativeNavigation() {
@@ -1286,25 +1391,28 @@ class MainActivity : Activity() {
         val id = navigationMenuSpeechId
         navigationMenuSpeechId = null
         if (id != null) voice.arbiter.cancel(id, "navigation_changed")
+        refreshAppMenuControls()
     }
 
-    private fun enterActions(items: List<SpokenActions.Item>) {
+    private fun enterActions(items: List<SpokenActions.Item>, depth: Int = 3) {
+        nativeMenuDepth = depth
         val label = spokenActions.enter(items)
         recomputeNavigation()
-        val keys = navigationKeys?.takeIf { twoButtonNavigation }
-        announceMenuSelection(label + if (keys != null)
-            ". ${Keys.name(keys.next)} chooses, ${Keys.name(keys.previous)} confirms after the readback. Cancel leaves. Navigation reopens."
-            else ". Previous or next to choose, mapped confirm to apply after the readback, Cancel to leave. Navigation reopens.")
+        val help = if (!menuHelpOffered) {
+            menuHelpOffered = true
+            ". " + AppMenuUi.instruction(AppMenuUi.controlsAllowed(hostUx, nativeDepth = nativeMenuDepth), twoButtonNavigation)
+        } else ""
+        announceMenuSelection(label + help)
     }
 
     private fun openActions() {
         learning = null; pendingLearn = null; inspectingKeys = false
-        enterActions(DrivingDiagnostics.mainMenu)
+        enterActions(DrivingDiagnostics.mainMenu, depth = 1)
     }
 
     private fun openDiagnostics() = enterActions(DrivingDiagnostics.items +
         controls.mapping.shortEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:press", "Remove ${Keys.name(code)} press binding for ${action.name}") } +
-        controls.mapping.longEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:hold", "Remove ${Keys.name(code)} hold binding for ${action.name}") })
+        controls.mapping.longEntries.map { (code, action) -> SpokenActions.Item("unbind:$code:hold", "Remove ${Keys.name(code)} hold binding for ${action.name}") }, depth = 2)
 
     /** Spoken key inspection names a key once per press: a held key's auto-repeats are not read again (HOLOC-95 F-Q7). */
     private fun inspectKey(code: Int, action: Int, route: String, repeat: Int = 0) {
@@ -1393,11 +1501,13 @@ class MainActivity : Activity() {
                 diagnosticArming = true
                 val token = ++diagnosticStartToken
                 controls.onPadEvent("focus_recording")
+                refreshAppMenuControls()
                 voice.arm(listOf(SpeechPart.Say("Opening diagnostic microphone. Nothing sent."), SpeechPart.Tone(DriveSpeech.Tone.START))) {
                     if (diagnosticArming && diagnosticStartToken == token && resumed && tab == PadTab.DIAGNOSTICS) {
                         diagnosticArming = false
                         voice.recordingEnded()
                         controls.onPadEvent("focus_idle")
+                        refreshAppMenuControls()
                         if (id == "mic-probe") microphoneProbe(explicit = false) else recognitionProbe(explicit = false)
                     }
                 }
@@ -1414,6 +1524,10 @@ class MainActivity : Activity() {
 
     private fun onPadEvent(ev: PadEvent) {
         if (ev.type == "text_focus") { pageTextFocus = ev.reason == "on"; return }
+        if (ev.type in setOf("recording", "focus_recording")) {
+            invalidateNativeNavigation()
+            enrollmentWheel.interrupt()
+        }
         if (ev.type in setOf("selected", "recording", "focus_recording", "cancelled")) pad.invalidateNavigation()
         if (ev.type == "menu_state") {
             pageMenu = ev.reason == "open"
@@ -1421,13 +1535,14 @@ class MainActivity : Activity() {
                 if (!spokenActions.open) { twoButtonNavigation = false; navigationKeys = null }
                 pad.invalidateNavigation()
             }
-            pad.pageReportedMenu()
+            pad.pageReportedMenu(pageMenu)
             controls.onPadEvent("navigation")
             recomputeNavigation()
             syncWheel()
             return
         }
         if (ev.type != "refused" || ev.reason != "recording") controls.onPadEvent(ev.type)
+        refreshAppMenuControls() // Before every early return, including permission-result and silent events.
         if (ev.type == "ready" && ev.reason == "permission_granted_retry") return
         if (ev.type == "failed" && ev.reason == "web_permission_result") {
             // The page still gets its failure/status and the error tone; Android owns result speech.
@@ -1638,8 +1753,7 @@ class MainActivity : Activity() {
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
         offerDrivingNavigation()
-        if (spokenActions.open) announceMenuSelection(spokenActions.selected?.label.orEmpty() +
-            ". Previous or next chooses, mapped confirm applies after the readback. Cancel leaves. Navigation reopens.")
+        if (spokenActions.open) announceMenuSelection(spokenActions.selected?.label.orEmpty())
         resumeEnrollmentGuidance()
     }
 
@@ -1684,6 +1798,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_CAR_VOICE) sayAction(
             if (driveReplies?.notificationsAllowed() == true) "Car voice replies are on. When an agent has replied while you drive, press the car's voice button and say, read my messages."
             else "Notifications stay off. If the car asks no more, turn them on for Holocene Auto in its settings.")
+        refreshAppMenuControls()
     }
 
     @Suppress("DEPRECATION") // Plain Activity back handling; no AndroidX OnBackPressedDispatcher.

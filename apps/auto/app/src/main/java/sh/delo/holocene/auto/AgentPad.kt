@@ -262,9 +262,15 @@ class AgentPadHost(
     private var navigationCueId: String? = null
     private var navigationHeard = false
     private var navigationGeneration = 0L
+    private var legacyMenuActive = false
+    private var legacyReadbackExpected = false
+    // The WebView bridge consumes this on its own thread. No UI calls, waits or check-then-clear race.
+    private val legacyMenuConfirmation = java.util.concurrent.atomic.AtomicReference<Pair<String, String>?>(null)
 
     /** Menu speech is a one-use capability for this exact renderer selection, never generic UI speech. */
     fun invalidateNavigation() {
+        legacyMenuConfirmation.set(null)
+        legacyReadbackExpected = false
         val token = navigationToken
         val cue = navigationCueId
         navigationToken = null
@@ -276,6 +282,7 @@ class AgentPadHost(
     }
 
     fun onNavigationSpeechDecision(d: SpeechDecision) {
+        if (d.action == "start") legacyMenuConfirmation.set(null)
         if (navigationToken == null) return
         if ((d.action == "start" && d.id != navigationCueId) ||
             (d.id == navigationCueId && (d.action in setOf("drop", "halt") ||
@@ -315,9 +322,13 @@ class AgentPadHost(
     }
 
     /** The live page reported its menu state (any value): the Wingman page does since HOLOC-95 F-Q5. */
-    fun pageReportedMenu() { menuReported = true }
+    fun pageReportedMenu(open: Boolean) {
+        menuReported = true
+        if (!open) { legacyMenuActive = false; invalidateNavigation() }
+    }
 
     private fun dropMenuReport() {
+        legacyMenuActive = false
         invalidateNavigation()
         menuReported = false
         // Even an optimistic MENU handoff that never reported "open" belongs to the page being discarded.
@@ -545,6 +556,7 @@ class AgentPadHost(
     }
 
     fun onPause() {
+        legacyMenuActive = false
         invalidateNavigation()
         val request = microphoneConsent.pending
         consentPaused = visible && !activity.isFinishing && !activity.isChangingConfigurations && request != null &&
@@ -678,17 +690,34 @@ class AgentPadHost(
         js("window.__hnHost&&window.__hnHost($hostJson)")
     }
 
-    /** Legacy pages retain their pre-v1 menu routing only when explicitly loaded without nav. */
+    /** Keep pre-v1 rendering, but fence its context-dependent toggle at DELIVERY, not merely dispatch. */
     fun confirmPageMenu() {
         if (AgentPadPolicy.isPadUrl(web?.url, devUrl) && AgentPadPolicy.isLegacyPage(web?.url)) {
-            control(DriveAction.TOGGLE_RECORD, "wheel")
+            val token = navigationToken ?: return
+            if (!legacyMenuActive || !navigationHeard || !visible || recordingLive()) return
+            val nonce = digestPageNonce
+            navigationHeard = false
+            navigationToken = null
+            navigationCueId = null
+            navigationGeneration++
+            legacyMenuConfirmation.set(nonce to token)
+            // Even an old renderer needs no new handler. Cancel/selection/reopen/lifetime changes revoke
+            // this native one-use claim before a queued script can reinterpret the toggle as idle Record.
+            js("if(window.__hnDigestNonce===${org.json.JSONObject.quote(nonce)}&&window.HoloceneNative&&" +
+                "window.HoloceneNative.consumeLegacyMenuConfirmation(${org.json.JSONObject.quote(nonce)},${org.json.JSONObject.quote(token)}))" +
+                "window.__hnControl&&window.__hnControl({action:'toggle_record',via:'menu'})")
         } else confirmNavigation()
     }
 
     /** Drive the page's own selection / record controls (steering wheel, rotary). The page stays the source of truth. */
     fun control(action: DriveAction, via: String) {
-        if (action == DriveAction.TOGGLE_RECORD && navigationToken != null) { confirmNavigation(); return }
+        if (action == DriveAction.TOGGLE_RECORD && navigationToken != null) { confirmPageMenu(); return }
         if (action in listOf(DriveAction.SELECT_PREV, DriveAction.SELECT_NEXT, DriveAction.CANCEL, DriveAction.MENU)) invalidateNavigation()
+        if (action == DriveAction.CANCEL) legacyMenuActive = false
+        if (action == DriveAction.MENU) legacyMenuActive = AgentPadPolicy.isLegacyPage(web?.url)
+        if (legacyMenuActive && action in listOf(DriveAction.MENU, DriveAction.SELECT_PREV, DriveAction.SELECT_NEXT)) {
+            legacyReadbackExpected = true
+        }
         js("window.__hnControl&&window.__hnControl({action:'${action.js}',via:'$via'})")
     }
 
@@ -697,6 +726,13 @@ class AgentPadHost(
     fun retry() { if (!recordingLive()) { teardown(); show() } }
 
     private fun speakUi(text: String) {
+        if (legacyMenuActive && AgentPadPolicy.isLegacyPage(web?.url)) {
+            if (legacyReadbackExpected) {
+                navigationCue(digestPageNonce, "legacy:${java.util.UUID.randomUUID()}", text)
+                return
+            }
+            invalidateNavigation() // Unrelated status speech cannot lend readiness to a menu selection.
+        }
         speech.cue("ui:${android.os.SystemClock.elapsedRealtime()}:${++uiSpeechSeq}", SpeechKind.CUE,
             UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS, group = "navigation", deferrable = false, replaceCurrentGroup = true)
     }
@@ -792,6 +828,11 @@ class AgentPadHost(
     }
 
     private inner class NativeBridge {
+        /** Synchronous one-use delivery fence, including on old pages with no strict navigation handler. */
+        @JavascriptInterface fun consumeLegacyMenuConfirmation(nonce: String, token: String): Boolean {
+            val claim = legacyMenuConfirmation.get() ?: return false
+            return claim.first == nonce && claim.second == token && legacyMenuConfirmation.compareAndSet(claim, null)
+        }
         /** Synchronous, read-only fence for scripts that execute after a navigation has rotated native ownership. */
         @JavascriptInterface fun isDigestPageCurrent(nonce: String): Boolean = nonce == digestPageNonce
         @JavascriptInterface fun beginWebCapture(attempt: String) {
@@ -874,9 +915,12 @@ class AgentPadHost(
         } }
 
         /** Local interface readback only; never assigns or synthesizes an agent reply voice. */
-        @JavascriptInterface fun speakUi(text: String) { activity.runOnUiThread {
-            if (visible && AgentPadPolicy.isPadUrl(web?.url, devUrl)) this@AgentPadHost.speakUi(text)
-        } }
+        @JavascriptInterface fun speakUi(text: String) {
+            legacyMenuConfirmation.set(null) // A renderer selection/readback change revokes even before its UI post.
+            activity.runOnUiThread {
+                if (visible && AgentPadPolicy.isPadUrl(web?.url, devUrl)) this@AgentPadHost.speakUi(text)
+            }
+        }
         @JavascriptInterface fun navigationCue(nonce: String, token: String, text: String) { activity.runOnUiThread {
             this@AgentPadHost.navigationCue(nonce, token, text)
         } }
@@ -1045,6 +1089,8 @@ class AgentPadHost(
             if (ev.type.isEmpty()) return
             val page = web
             val nonce = digestPageNonce
+            if ((ev.type == "menu_state" && ev.reason != "open") ||
+                ev.type in setOf("selected", "recording", "focus_recording", "cancelled")) legacyMenuConfirmation.set(null)
             activity.runOnUiThread { deliverPadEvent(ev, page, nonce) }
         }
 

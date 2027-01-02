@@ -22,6 +22,23 @@ class SpokenActions {
     fun close() { items = emptyList(); index = 0 }
 }
 
+/** Bounded navigation controls, not messages, editors or setup. Unknown content limits fail closed.
+ * This describes what we may construct, NOT proof that a vehicle delivers touch or wheel input.
+ */
+object AppMenuUi {
+    const val OFFER = "App menu opens Agent Pad, Wingman, Diagnostics and current page actions."
+    const val UNAVAILABLE = "App menu controls unavailable under current host limits. Saved wheel or rotary controls work only if delivered by the car."
+    fun controlsAllowed(ux: HostUx, page: Boolean = false, nativeDepth: Int = 1): Boolean =
+        ux != HostUx.UNKNOWN && (!ux.limitContent ||
+            (ux.maxItems >= 5 && ux.maxDepth >= (if (page) 2 else nativeDepth))) &&
+            (ux.mask and HostUx.LIMIT_STRING_LENGTH == 0 || ux.maxStringLength >= 8)
+    fun instruction(allowed: Boolean, paired: Boolean): String = when {
+        allowed -> "Next changes the option. Choose opens it after speech finishes. Cancel closes the menu."
+        paired -> "If delivered, your saved next control changes the option; saved previous chooses after speech finishes. Your saved cancel closes the menu."
+        else -> "If delivered, use saved selection or rotary controls, then saved confirm after speech finishes. Your saved cancel closes the menu."
+    }
+}
+
 /** Permission is consent, not a layout flag. NO_SETUP blocks a dialog, never an existing grant. */
 object MicrophoneAccess {
     enum class Step { RECORD, REQUEST, BLOCKED_NO_SETUP }

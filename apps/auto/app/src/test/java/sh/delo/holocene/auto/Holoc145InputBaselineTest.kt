@@ -41,11 +41,10 @@ class Holoc145InputBaselineTest {
             Keys.ESCAPE to DriveAction.CANCEL), emptyMap())
         val before = map.serialize()
         val offer = map.drivingNavigationOffer()!!
-        assertTrue(offer.contains("DPAD_RIGHT")); assertTrue(offer.contains("DPAD_LEFT"))
-        assertFalse(offer.contains("press MEDIA_NEXT")); assertEquals(before, map.serialize())
-        assertTrue(offer.contains("only if your car delivers"))
-        assertTrue(offer.contains("If the host permits app controls, tap Navigation"))
-        assertFalse(offer.contains("press DPAD_RIGHT to choose navigation"))
+        assertEquals(AppMenuUi.OFFER, offer)
+        assertFalse(offer.contains("DPAD")); assertFalse(offer.contains("MEDIA_"))
+        assertEquals(before, map.serialize())
+        assertTrue(offer.contains("App menu")); assertFalse(offer.contains("two-button"))
         assertEquals(Keys.DPAD_LEFT, map.navigationKeys()!!.previous)
         assertEquals(Keys.DPAD_RIGHT, map.navigationKeys()!!.next)
     }

@@ -8,18 +8,29 @@ internal class EnrollmentWheelCoordinator(
 ) {
     private var generation = 0L
     private var owned: List<SpokenActions.Item>? = null
+    private var admission: (() -> Boolean)? = null
 
     fun notice(snapshot: EnrollmentSnapshot) {
         speak(snapshot.message + ". Open the menu and choose Wingman for enrollment actions.") { }
     }
 
-    fun interrupt() { generation++ }
+    fun interrupt() { generation++; admission = null }
+
+    /** Enrollment's completed guidance admits only its own exact, still-current selection, once. */
+    fun canConfirm(): Boolean = isOwned() && admission?.invoke() == true
+
+    fun takeConfirmation(): String? {
+        val id = if (canConfirm()) menu.selected?.id else null
+        admission = null
+        return id
+    }
 
     fun resume(snapshot: EnrollmentSnapshot, eligible: Boolean, stillCurrent: () -> Boolean) {
         if (eligible && snapshot.access != NativeAccessState.AVAILABLE && !menu.open) guidance(snapshot, stillCurrent)
     }
 
     fun guidance(snapshot: EnrollmentSnapshot, stillCurrent: () -> Boolean) {
+        admission = null
         val token = ++generation
         val item = EnrollmentPresentation.spokenItem(snapshot.action)
         speak(snapshot.message + ". Confirm for ${item.label}.") {
@@ -27,6 +38,7 @@ internal class EnrollmentWheelCoordinator(
             val items = listOf(item)
             owned = items
             menu.enter(items)
+            admission = { token == generation && menu.items === items && menu.selected === item && stillCurrent() }
             changed()
         }
     }

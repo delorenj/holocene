@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DrivingInteractionTest {
+    @Test fun activeUnknownLabelLimitsFailClosedWithoutConfusingInactiveZero() {
+        for (bound in listOf(-1, 0, 4, 7)) {
+            assertFalse(AppMenuUi.controlsAllowed(HostUx(true, HostUx.LIMIT_STRING_LENGTH, bound)))
+        }
+        assertTrue(AppMenuUi.controlsAllowed(HostUx(true, HostUx.LIMIT_STRING_LENGTH, 8)))
+        assertTrue(AppMenuUi.controlsAllowed(HostUx(true, HostUx.NO_SETUP, 0)))
+        assertTrue(AppMenuUi.controlsAllowed(HostUx.PARKED))
+    }
     @Test fun everySurfaceAndDiagnosticHasAnExecutableSpokenSelection() {
         for (mode in PadMode.entries) {
             val menu = SpokenActions()
