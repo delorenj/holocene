@@ -10,6 +10,8 @@ jobs:
   test:
     name: Lint, typecheck, test
     runs-on: [self-hosted, Linux, delonet]
+    # A normal run takes about 90 seconds. This repo has one runner, so a hung test also holds back every deploy.
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4

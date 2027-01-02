@@ -734,8 +734,10 @@ test("the task stream sends ready, then each new steward move as it is collected
   const app = Fastify();
   registerCandybarRoutes(app, { fetchImpl: fake(healthy()).impl, baseUrl: BASE, steward: f.feed, pingMs: 60_000 });
   const base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const before = f.listeners.size;
   const reading = readFrames(`${base}/api/modules/candybar/tasks/stream`, 3);
-  await new Promise((r) => setTimeout(r, 100));
+  // Not a fixed wait: on a busy runner the moves could land before the viewer joined, and the read never ended.
+  while (f.listeners.size === before) await new Promise((r) => setTimeout(r, 5));
   f.push(fact(9, "started"));
   f.push({ cursor: 10, envelope: { type: "bloodbank.cron.steward_task.started", data: {} } }); // malformed: skipped
   f.push(fact(11, "failed"));

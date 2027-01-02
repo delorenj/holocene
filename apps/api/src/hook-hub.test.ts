@@ -194,9 +194,12 @@ test("generic SSE tails without archive flood, then replays exact missed envelop
 });
 
 test("snapshot expiry changes collection health without periodic snapshot polling", async () => {
-  const { app, collector } = await fixture(); collector.ingest(snapshot(1, new Date(Date.now() + 150).toISOString()));
+  const { app, collector } = await fixture();
   const base = await app.listen({ port: 0, host: "127.0.0.1" }); const stream = await openStream(base, "/api/modules/hooks/stream");
   try {
+    await stream.next("hooks-status");
+    // Ingested only once the viewer is connected, so a slow start can't use up the snapshot's short life.
+    collector.ingest(snapshot(1, new Date(Date.now() + 150).toISOString()));
     assert.equal((await stream.next("hooks-status")).data.collection.hook_snapshot_state, "fresh");
     assert.equal((await stream.next("hooks-status")).data.collection.hook_snapshot_state, "stale");
   } finally { stream.close(); await app.close(); }
