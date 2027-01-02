@@ -23,15 +23,4 @@ class AppMenuUiTest {
         assertTrue(AppMenuUi.controlsAllowed(bounded.copy(maxDepth = 2), page = true))
         assertFalse(AppMenuUi.controlsAllowed(HostUx(true, HostUx.LIMIT_STRING_LENGTH, maxStringLength = 7)))
     }
-
-    @Test fun guidanceIsProgressiveAndNeverClaimsPhysicalHardwareFromMappings() {
-        val text = AppMenuUi.OFFER + AppMenuUi.instruction(true, true) +
-            AppMenuUi.instruction(false, true) + AppMenuUi.instruction(false, false) + AppMenuUi.UNAVAILABLE
-        assertFalse(text.contains("MEDIA_"))
-        assertFalse(text.contains("DPAD_"))
-        assertFalse(text.contains("two-button"))
-        assertTrue(text.contains("only if delivered"))
-        assertTrue(AppMenuUi.instruction(true, true).contains("Choose"))
-        assertTrue(AppMenuUi.instruction(false, true).contains("saved previous"))
-    }
 }

@@ -140,11 +140,6 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
         val next = select(DriveAction.SELECT_NEXT, Keys.MEDIA_NEXT) ?: return null
         return NavigationKeys(previous, next)
     }
-    /** Durationless callbacks cannot express a hold. Do not promise one, or commandeer selection to offer one. */
-    fun drivingNavigationOffer(): String? {
-        navigationKeys() ?: return null
-        return AppMenuUi.OFFER
-    }
     fun long(code: Int): DriveAction? = long[code]
     val shortEntries: Map<Int, DriveAction> get() = short
     val longEntries: Map<Int, DriveAction> get() = long
@@ -249,7 +244,8 @@ class KeyMapping(shortMap: Map<Int, DriveAction>, longMap: Map<Int, DriveAction>
             fun repairNotice(): String? {
                 if (!repaired) return null
                 val why = if (navigationLost) "Saved key bindings could not open the menu." else "Saved key bindings were incomplete."
-                return "$why Defaults restored. ${mapping.navigationGuidance()}"
+                // Automatic repair is an outcome, not consent to a navigation tutorial.
+                return "$why Defaults restored."
             }
         }
 

@@ -29,7 +29,8 @@ public class Holoc145JoinedProbe {
     final Object host;
     int spoken;
     Fixture()throws Exception { this(false); }
-    Fixture(boolean oldHost)throws Exception {
+    Fixture(boolean oldHost)throws Exception { this(oldHost,false); }
+    Fixture(boolean oldHost,boolean coldSpeech)throws Exception {
       this.oldHost=oldHost;
       android.os.SystemClock.now=20000;
       pad=ReviewBoundaryProbe.readyPad(voice);
@@ -73,7 +74,8 @@ public class Holoc145JoinedProbe {
           catch(Exception e){throw new RuntimeException(e);}return Unit.INSTANCE;});
       session.acquire();wheel=android.media.session.MediaSession.latest.callback;
       // This is the real host constructor/output and strict completion path, not a stored heard callback invocation.
-      voice.getFeedback().prepare();android.speech.tts.TextToSpeech.latest.initialized();
+      voice.getFeedback().prepare();
+      if(!coldSpeech)android.speech.tts.TextToSpeech.latest.initialized();
       call(activity,"applyMode",NONE);
     }
     void tick(){android.os.SystemClock.now+=1000;voice.getArbiter().tick();}
@@ -121,7 +123,64 @@ public class Holoc145JoinedProbe {
         "\t"+get(activity,"pageMenu")+"\t"+controls.locked(android.os.SystemClock.now)+"\t"+activity.requests;
     }
   }
+  static void quietEntryRegressions()throws Exception {
+    quietEntryRegression(false);quietEntryRegression(true);
+    Fixture repaired=new Fixture();
+    put(repaired.activity,"mappingRepairNotice",KeyMapping.Companion.load("F2=MENU").repairNotice());
+    call(repaired.activity,"onResume",NONE);repaired.complete();
+    check(android.speech.tts.TextToSpeech.latest.spoken.equals(
+      List.of("Saved key bindings were incomplete. Defaults restored.")),"repair outcome appended navigation tutorial");
+    call(repaired.activity,"onPause",NONE);call(repaired.activity,"onResume",NONE);repaired.complete();
+    check(android.speech.tts.TextToSpeech.latest.spoken.size()==1,"completed repair outcome repeated");
+    System.out.println("PASS quiet initialized cold entry with ready/cold TTS, resumed Activity on all surfaces, page reloads and host transitions; explicit choices, completion gate, confirmation and error preserved (fake effects)");
+  }
+  static void quietEntryRegression(boolean coldSpeech)throws Exception {
+    Fixture f=new Fixture(false,coldSpeech);
+    // Unsafe bypasses constructors/onCreate. Model the initialized cold-launch tail,
+    // including the real foreground lifecycle, rather than accidentally testing a paused Activity.
+    put(f.activity,"resumed",false);
+    call(f.activity,"showView",new Class[]{PadTab.class},PadTab.PAD);
+    f.mode(HostUx.Companion.getUNKNOWN());
+    f.mode(ALLOWED);
+    call(f.activity,"onResume",NONE);
+    if(coldSpeech)android.speech.tts.TextToSpeech.latest.initialized();
+    f.complete();
+    check(android.speech.tts.TextToSpeech.latest.spoken.isEmpty(),"cold entry narrated navigation");
+    for(PadTab destination:PadTabs.INSTANCE.getALL()){
+      call(f.activity,"showView",new Class[]{PadTab.class},destination);f.complete();
+      check(android.speech.tts.TextToSpeech.latest.spoken.isEmpty(),"incidental surface change spoke: "+destination);
+      // A page reload is incidental too; the real page-start/finish callbacks must stay quiet.
+      if(destination!=PadTab.DIAGNOSTICS){
+        ((android.webkit.WebView)get(f.pad,"web")).loadUrl("https://agent-pad.delo.sh/?nav=1");
+        f.complete();
+      }
+      for(HostUx ux:List.of(HostUx.Companion.getPARKED(),ALLOWED,HostUx.Companion.getUNKNOWN(),ALLOWED)){
+        f.mode(ux);f.complete();
+        call(f.activity,"onPause",NONE);call(f.activity,"onResume",NONE);f.complete();
+        check(android.speech.tts.TextToSpeech.latest.spoken.isEmpty(),"mode/resume narrated "+destination+
+          ": "+android.speech.tts.TextToSpeech.latest.spoken);
+      }
+    }
+    call(f.activity,"showView",new Class[]{PadTab.class},PadTab.PAD);
+    f.tap();f.complete();
+    var tts=android.speech.tts.TextToSpeech.latest;
+    check(tts.spoken.equals(List.of("Agent Pad")),"explicit menu must read only its choice: "+tts.spoken);
+    int before=tts.spoken.size();
+    call(f.activity,"onPause",NONE);call(f.activity,"onResume",NONE);f.complete();
+    check(tts.spoken.size()==before,"resume repeated an open menu choice");
+    check(!((android.widget.Button)get(f.activity,"menuChoose")).enabled,"resume retained stale choice admission");
+    f.ui("menuChoose");check(get(f.activity,"tab")==PadTab.PAD,"unheard resumed choice applied");
+    f.ui("menuNext");f.complete();f.ui("menuChoose");f.complete();
+    check(get(f.activity,"tab")==PadTab.WINGMAN,"explicit menu unusable after quiet resume");
+    check(tts.spoken.subList(before,tts.spoken.size()).equals(List.of("Wingman","Wingman")),
+      "explicit choice/brief confirmation changed: "+tts.spoken);
+    call(f.activity,"sayAction",new Class[]{String.class},"Action failed. Retry.");f.complete();
+    check(tts.spoken.get(tts.spoken.size()-1).equals("Action failed. Retry."),"brief error muted");
+    check(f.activity.requests==0&&!f.pad.recordingLive()&&!f.controls.locked(android.os.SystemClock.now),
+      "lifecycle/navigation caused a permission or capture effect");
+  }
   static void nativeRegressions()throws Exception {
+    quietEntryRegressions();
     Fixture f=new Fixture();
     check(f.button.text.equals("App menu")&&f.button.description.equals("App menu"),"ambiguous entry label");
     check(f.menuViews.children.size()==5,"production menu subtree omitted controls");
@@ -129,7 +188,6 @@ public class Holoc145JoinedProbe {
       var view=(android.widget.Button)get(f.activity,field);
       check(view.text.equals(field.substring(4))&&view.description.equals(view.text),"inaccessible control "+field);
     }
-    call(f.activity,"offerDrivingNavigation",NONE);f.complete();
     android.webkit.WebView.wire.clear();f.next();f.previous();f.rotary(-1);
     String initial=String.join("\n",android.webkit.WebView.wire);
     check(initial.contains("select_next")&&initial.contains("select_prev"),"unsolicited guidance stole normal selections");
@@ -250,7 +308,7 @@ public class Holoc145JoinedProbe {
     f.complete();f.ui("menuCancel");
     String allSpeech=String.join("",android.speech.tts.TextToSpeech.latest.spoken);
     check(!allSpeech.contains("MEDIA_")&&!allSpeech.contains("DPAD_")&&!allSpeech.contains("two-button"),"raw input lecture");
-    check(allSpeech.split("Next changes the option",-1).length==2,"help repeated on reopen/submenu");
+    check(!allSpeech.contains("Next changes the option"),"menu appended unsolicited tutorial");
     check(f.activity.requests==0&&!f.pad.recordingLive(),"UI exploration caused a private effect");
     System.out.println("PASS production App menu subtree: no-key Next/Choose/Cancel, visible selection, concise speech, interrupted readback, stale clicks, host limits and arming (fake effects only)");
   }

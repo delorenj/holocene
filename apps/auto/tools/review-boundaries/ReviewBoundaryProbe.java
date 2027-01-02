@@ -299,8 +299,8 @@ public class ReviewBoundaryProbe {
     invoke(a,"perform",new Class[]{DriveResult.class},new DriveResult(true,DriveAction.MENU,null));
     check(decisions.stream().anyMatch(d->d.getAction().equals("halt")&&d.getReason().equals("navigation_replaced")),"menu did not preempt own prior UI cue");
     android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;v.getArbiter().tick();
-    check(starts.size()==2&&text(starts.get(1)).equals("Agent Pad. "+AppMenuUi.INSTANCE.instruction(true,false)),
-      "actual progressive menu cue never started: count="+starts.size()+" text="+starts.stream().map(ReviewBoundaryProbe::text).toList());
+    check(starts.size()==2&&text(starts.get(1)).equals("Agent Pad"),
+      "actual explicit menu choice never started: count="+starts.size()+" text="+starts.stream().map(ReviewBoundaryProbe::text).toList());
     v.getArbiter().reset();starts.clear();android.os.SystemClock.now+=SpeechArbiter.HALT_DRAIN_MS;
     KeyInspector inspector=(KeyInspector)alloc(KeyInspector.class);KeyLogBuffer buffer=new KeyLogBuffer(200);put(inspector,"buffer",buffer);put(a,"inspector",inspector);
     String raw=KeyLog.INSTANCE.key(123456789,"session","DOWN",88,"KEYCODE_MEDIA_PREVIOUS",0,0,"fixture",0,false,"refused:RECORDING_LOCKED");buffer.add(raw);

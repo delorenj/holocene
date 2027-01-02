@@ -86,8 +86,6 @@ class MainActivity : Activity() {
     private var permissionGrantCuePendingAt = 0L
     private var permissionGrantCueGeneration = 0
     private val spokenActions = SpokenActions()
-    private var navigationOfferId: String? = null
-    private var navigationOfferGeneration = 0
     private var twoButtonNavigation = false
     private var navigationKeys: KeyMapping.NavigationKeys? = null
     private var navigationButton: Button? = null
@@ -95,13 +93,10 @@ class MainActivity : Activity() {
     private var menuNext: Button? = null
     private var menuChoose: Button? = null
     private var menuCancel: Button? = null
-    private var menuHelpOffered = false
     private var nativeMenuDepth = 1
     private var navigationMenuReady = false
     private var navigationMenuGeneration = 0
     private var navigationMenuSpeechId: String? = null
-    private var drivingGuidanceOffered = false
-    private var drivingGuidanceHeard = false
     private var enrollmentGuidanceId: String? = null
     private val enrollmentWheel by lazy {
         EnrollmentWheelCoordinator(spokenActions, { text, heard ->
@@ -250,7 +245,6 @@ class MainActivity : Activity() {
             sayAction("Recording. Stop or cancel before changing surface."); return
         }
         if (!PadTabs.allowed(destination, mode())) return
-        cancelDrivingOffer()
         invalidateNativeNavigation()
         twoButtonNavigation = false
         navigationKeys = null
@@ -333,40 +327,6 @@ class MainActivity : Activity() {
         enrollmentWheel.resume(snapshot, !pad.recordingLive()) {
             resumed && showingPad && tab == PadTab.WINGMAN && mode() == PadMode.DRIVING &&
                 nativeAccess.coordinator.snapshot() == snapshot && !pad.recordingLive() && enrollmentCanOwnWheel()
-        }
-    }
-
-    private fun cancelDrivingOffer() {
-        navigationOfferGeneration++
-        val id = navigationOfferId
-        navigationOfferId = null
-        if (id != null) {
-            drivingGuidanceOffered = false
-            voice.arbiter.cancel(id, "navigation_offer_cancelled")
-        }
-    }
-
-    private fun offerDrivingNavigation() {
-        if (!resumed || mode() != PadMode.DRIVING || drivingGuidanceOffered || spokenActions.open ||
-            microphoneReadiness.offerOpen || microphoneOfferId != null || pad.recordingLive() ||
-            controls.locked(SystemClock.uptimeMillis())) return
-        drivingGuidanceOffered = true
-        val mapping = controls.mapping
-        val text = if (AppMenuUi.controlsAllowed(hostUx)) AppMenuUi.OFFER else AppMenuUi.UNAVAILABLE
-        val generation = ++navigationOfferGeneration
-        val id = "driving-navigation:$generation:${++actionSpeechSeq}"
-        navigationOfferId = id
-        voice.cue(id, SpeechKind.CUE, UiReadback.parts(text), SpeechArbiter.CUE_WAIT_MS,
-            group = "driving-navigation", deferrable = true, readback = true,
-            stillValid = { resumed && mode() == PadMode.DRIVING && controls.mapping == mapping &&
-                !spokenActions.open && !pad.recordingLive() && !controls.locked(SystemClock.uptimeMillis()) &&
-                navigationOfferGeneration == generation }) {
-            if (navigationOfferGeneration == generation && navigationOfferId == id &&
-                resumed && mode() == PadMode.DRIVING && controls.mapping == mapping && !spokenActions.open &&
-                !pad.recordingLive() && !controls.locked(SystemClock.uptimeMillis())) {
-                navigationOfferId = null
-                drivingGuidanceHeard = true
-            }
         }
     }
 
@@ -456,7 +416,6 @@ class MainActivity : Activity() {
     private fun beginDrivingNavigation() {
         if (!resumed || controls.locked(SystemClock.uptimeMillis()) || pad.recordingLive() ||
             diagnosticArming || session.phase == DiagnosticPhase.CAPTURING) return
-        cancelDrivingOffer()
         cancelMicrophoneOffer()
         cancelEnrollmentGuidance()
         pad.invalidateNavigation()
@@ -519,7 +478,8 @@ class MainActivity : Activity() {
     private fun report(message: String, driverMessage: String = message) {
         Log.i(TAG, message)
         status.text = if (mode() == PadMode.DRIVING && hostUx.noText) "" else if (hostUx.maxLabel > 0) message.take(hostUx.maxLabel) else message
-        if (!showingPad && mode() == PadMode.DRIVING) sayAction(driverMessage)
+        // Lifecycle teardown still updates diagnostics, but must not queue speech for the next entry.
+        if (resumed && !showingPad && mode() == PadMode.DRIVING) sayAction(driverMessage)
     }
 
     @Suppress("DEPRECATION") // The int-flags overload also works on the Honda's Android 12L.
@@ -534,7 +494,6 @@ class MainActivity : Activity() {
         body.removeAllViews()
         if (mode() == PadMode.DRIVING) {
             status = label("", 18f) // no restricted detail, editor, keyboard, or animation
-            if (!spokenActions.open && !showingPad) openDiagnostics()
             return
         }
         label("Holocene Auto · FIXTURE", 26f)
@@ -616,8 +575,7 @@ class MainActivity : Activity() {
                 // Reread OS consent for every host callback, after any necessary teardown.
                 if (resumed) refreshMicrophoneReadiness()
                 if (modeChanged) {
-                    if (mode() == PadMode.DRIVING) { drivingGuidanceHeard = false; drivingGuidanceOffered = false; offerDrivingNavigation() }
-                    else { cancelDrivingOffer(); twoButtonNavigation = false; drivingGuidanceHeard = false; drivingGuidanceOffered = false }
+                    if (mode() != PadMode.DRIVING) twoButtonNavigation = false
                     resumeEnrollmentGuidance()
                 }
             },
@@ -726,10 +684,6 @@ class MainActivity : Activity() {
             (d.id == navigationMenuSpeechId && (d.action in setOf("drop", "halt") ||
                 (d.action == "end" && d.reason.isNotEmpty()))))) {
             invalidateNativeNavigation()
-        }
-        if (d.id == navigationOfferId && (d.action == "drop" || d.action == "halt" || (d.action == "end" && d.reason.isNotEmpty()))) {
-            navigationOfferId = null
-            drivingGuidanceOffered = false
         }
         if (d.id == permissionResultId && d.action in setOf("end", "drop", "halt")) {
             permissionResultId = null
@@ -1061,7 +1015,7 @@ class MainActivity : Activity() {
         // The key inspector counts as a flow on purpose (NIT-INSPECT-NAV): it is a spoken mode that Cancel leaves (performInput
         // ends it on Cancel with the menu closed, and the menu's Cancel clears it with the menu open), so a mapped Cancel must
         // reach it instead of being handed back to the radio.
-        val flow = navigationOfferId != null || twoButtonNavigation || microphoneReadiness.offerOpen ||
+        val flow = twoButtonNavigation || microphoneReadiness.offerOpen ||
             spokenActions.open || pageMenu || learning != null || pendingLearn != null || inspectingKeys
         controls.navigating = flow || tab == PadTab.WINGMAN
         // Wingman in front with nothing open, and a page that reports its menu: a mapped Cancel has nothing to cancel (F-Q5).
@@ -1208,7 +1162,6 @@ class MainActivity : Activity() {
         lastWheelAt = SystemClock.elapsedRealtime()
         var action = r.action
         if (action != null) {
-            if (navigationOfferId != null) cancelDrivingOffer()
             if (action == DriveAction.CANCEL) {
                 twoButtonNavigation = false
                 navigationKeys = null
@@ -1398,11 +1351,7 @@ class MainActivity : Activity() {
         nativeMenuDepth = depth
         val label = spokenActions.enter(items)
         recomputeNavigation()
-        val help = if (!menuHelpOffered) {
-            menuHelpOffered = true
-            ". " + AppMenuUi.instruction(AppMenuUi.controlsAllowed(hostUx, nativeDepth = nativeMenuDepth), twoButtonNavigation)
-        } else ""
-        announceMenuSelection(label + help)
+        announceMenuSelection(label)
     }
 
     private fun openActions() {
@@ -1618,7 +1567,7 @@ class MainActivity : Activity() {
             sayAction("Binding unchanged: keep menu entry, selection, Confirm and Cancel bindings. ${controls.mapping.navigationGuidance()}")
             return false
         }
-        if (controls.mapping != next) { cancelDrivingOffer(); twoButtonNavigation = false }
+        if (controls.mapping != next) twoButtonNavigation = false
         controls.mapping = next
         settings.mapping = next
         recomputeNavigation()
@@ -1752,19 +1701,17 @@ class MainActivity : Activity() {
         if (carHost != null && settings.spokenFeedback) voice.feedback.prepare()
         // Consent is explicit-only. Resume, denial and host changes never request a dialog.
         speakRepairNotice()
-        offerDrivingNavigation()
-        if (spokenActions.open) announceMenuSelection(spokenActions.selected?.label.orEmpty())
+        // Navigation speech belongs to explicit menu input, never lifecycle entry.
+        // Pause already revoked choice admission; Next or reopening supplies a fresh readback.
         resumeEnrollmentGuidance()
     }
 
     override fun onPause() {
         enrollmentWheel.closeOwned()
-        cancelDrivingOffer()
         invalidateNativeNavigation()
         pad.invalidateNavigation()
         twoButtonNavigation = false
         navigationKeys = null
-        if (!drivingGuidanceHeard) drivingGuidanceOffered = false
         navigationMenuGeneration++
         resumed = false
         cancelMicrophoneOffer()

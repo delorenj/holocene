@@ -30,8 +30,8 @@ stubs = {
  public void setAudioSource(int x){} public void setOutputFormat(int x){} public void setAudioEncoder(int x){} public void setAudioChannels(int x){} public void setAudioSamplingRate(int x){} public void setAudioEncodingBitRate(int x){} public void setMaxDuration(int x){} public void setOutputFile(String x){path=x;} public void prepare(){} public void start(){} public int getMaxAmplitude(){return 8192;}
  public void stop(){stopped=true;if(path!=null)try{java.nio.file.Files.writeString(java.nio.file.Path.of(path),"fixture-ogg");}catch(Exception e){throw new RuntimeException(e);}} public void release(){released=true;}
  }""",
-'android/content/pm/PackageManager.java': 'package android.content.pm; public class PackageManager {public boolean hasSystemFeature(String feature){return true;}}',
-'android/widget/TextView.java': 'package android.widget; public class TextView extends android.view.View {public TextView(){} public TextView(android.content.Context c){} public CharSequence text; public void setText(CharSequence t){text=t;} public CharSequence getText(){return text;} public void setTextSize(float f){} public void setGravity(int n){} public void setTextColor(int n){} public void setPadding(int a,int b,int c,int d){}}',
+'android/content/pm/PackageManager.java': 'package android.content.pm; public class PackageManager {public boolean hasSystemFeature(String feature){return true;} public InstallSourceInfo getInstallSourceInfo(String p){return null;}}',
+'android/widget/TextView.java': 'package android.widget; public class TextView extends android.view.View {public TextView(){} public TextView(android.content.Context c){} public CharSequence text; public void setText(CharSequence t){text=t;} public CharSequence getText(){return text;} public void setTextSize(float f){} public void setTypeface(android.graphics.Typeface t){} public void setGravity(int n){} public void setTextColor(int n){} public void setPadding(int a,int b,int c,int d){}}',
 'android/net/Uri.java': 'package android.net; public class Uri {public String toString(){return "https://agent-pad.delo.sh/";}}',
 'android/webkit/PermissionRequest.java': 'package android.webkit; public class PermissionRequest {public android.net.Uri getOrigin(){return new android.net.Uri();} public String[] getResources(){return new String[]{"android.webkit.resource.AUDIO_CAPTURE"};} public boolean denied,granted; public void deny(){denied=true;} public void grant(String[] r){granted=true;}}',
 'android/content/Intent.java': 'package android.content; public class Intent {public static final String EXTRA_KEY_EVENT="android.intent.extra.KEY_EVENT"; private Object extra; public Intent putExtra(String k,android.view.KeyEvent e){extra=e;return this;} public <T extends android.os.Parcelable> T getParcelableExtra(String k){return (T)extra;} }',
@@ -83,10 +83,28 @@ if args.navigation_only or args.navigation_join:
       public int checkSelfPermission(String p){permissionReads++;return permission;}
       public void requestPermissions(String[] p,int code){requests++;requestCode=code;}
       public android.content.pm.ApplicationInfo getApplicationInfo(){return new android.content.pm.ApplicationInfo();}
+      public String getPackageName(){return "io.automaticai.holocene";}
+      public <T>T getSystemService(Class<T> c){return c.cast(c==android.app.role.RoleManager.class?
+        new android.app.role.RoleManager():new android.media.AudioManager());}
       public boolean dispatchKeyEvent(android.view.KeyEvent e){return false;}
       public boolean dispatchGenericMotionEvent(android.view.MotionEvent e){return false;}
     }''',
     'android/content/pm/ApplicationInfo.java': 'package android.content.pm; public class ApplicationInfo {public int flags=0;}',
+    'android/app/role/RoleManager.java': 'package android.app.role; public class RoleManager {public boolean isRoleAvailable(String s){return false;} public boolean isRoleHeld(String s){return false;}}',
+    'android/speech/SpeechRecognizer.java': '''package android.speech; public class SpeechRecognizer {
+      public boolean cancelled,destroyed,listening;
+      public static boolean isRecognitionAvailable(android.content.Context c){return true;}
+      public static boolean isOnDeviceRecognitionAvailable(android.content.Context c){return false;}
+      public static SpeechRecognizer createSpeechRecognizer(android.content.Context c){return new SpeechRecognizer();}
+      public void cancel(){cancelled=true;} public void destroy(){destroyed=true;}
+      public void setRecognitionListener(RecognitionListener r){}
+      public void startListening(android.content.Intent i){listening=true;} public void stopListening(){}
+    }''',
+    'android/graphics/Typeface.java': 'package android.graphics; public class Typeface {public static final Typeface MONOSPACE=new Typeface();}',
+    'android/widget/EditText.java': '''package android.widget; public class EditText extends TextView {
+      public EditText(android.content.Context c){super(c);} public void setTypeface(android.graphics.Typeface t){}
+      public void setBackgroundColor(int c){} public void setMinLines(int n){} public void setSingleLine(boolean b){}
+    }''',
     'android/view/View.java': '''package android.view; public class View {
       public interface OnClickListener {void onClick(View v);} public static final int VISIBLE=0,GONE=8;
       public int visibility; public CharSequence description; private OnClickListener click;

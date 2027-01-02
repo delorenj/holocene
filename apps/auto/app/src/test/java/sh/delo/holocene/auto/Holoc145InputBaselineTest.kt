@@ -35,23 +35,19 @@ class Holoc145InputBaselineTest {
         assertEquals(DriveAction.CANCEL, controls.onCommand(Keys.MEDIA_STOP, 4000).action)
     }
 
-    @Test fun offerUsesOnlySavedShortSelectionBindings() {
+    @Test fun explicitNavigationUsesOnlySavedShortSelectionBindings() {
         val map = KeyMapping(mapOf(Keys.DPAD_LEFT to DriveAction.SELECT_PREV, Keys.DPAD_RIGHT to DriveAction.SELECT_NEXT,
             Keys.MEDIA_PREVIOUS to DriveAction.MENU, Keys.MEDIA_NEXT to DriveAction.TOGGLE_RECORD,
             Keys.ESCAPE to DriveAction.CANCEL), emptyMap())
         val before = map.serialize()
-        val offer = map.drivingNavigationOffer()!!
-        assertEquals(AppMenuUi.OFFER, offer)
-        assertFalse(offer.contains("DPAD")); assertFalse(offer.contains("MEDIA_"))
-        assertEquals(before, map.serialize())
-        assertTrue(offer.contains("App menu")); assertFalse(offer.contains("two-button"))
         assertEquals(Keys.DPAD_LEFT, map.navigationKeys()!!.previous)
         assertEquals(Keys.DPAD_RIGHT, map.navigationKeys()!!.next)
+        assertEquals(before, map.serialize())
     }
 
     @Test fun missingShortSelectionDoesNotPromiseCallbackRoute() {
         val map = KeyMapping(mapOf(Keys.MEDIA_NEXT to DriveAction.SELECT_NEXT, Keys.MEDIA_PREVIOUS to DriveAction.MENU), emptyMap())
-        assertNull(map.drivingNavigationOffer())
+        assertNull(map.navigationKeys())
     }
 
     @Test fun recordingBlocksNavigationGesture() {
@@ -62,10 +58,10 @@ class Holoc145InputBaselineTest {
         assertTrue(controls.locked(1800))
     }
 
-    @Test fun spokenGuidanceNeverChangesSavedSelectionAndProtectedInputsRemainWithHost() {
+    @Test fun explicitNavigationNeverChangesSavedSelectionAndProtectedInputsRemainWithHost() {
         val map = KeyMapping.DEFAULT
         val saved = map.serialize()
-        repeat(3) { map.drivingNavigationOffer() }
+        repeat(3) { map.navigationKeys() }
         val controls = DriveControls(map).also { it.active = true }
         assertEquals(DriveAction.SELECT_NEXT, controls.onCommand(Keys.MEDIA_NEXT, 1000).action)
         assertEquals(DriveAction.SELECT_PREV, controls.onCommand(Keys.MEDIA_PREVIOUS, 2000).action)
