@@ -29,7 +29,7 @@ flag "--dry-run <dry_run>" default="true"
 flag "--bump <bump>" default=""
 flag "--platform <platform>" default="both"
 flag "--testflight <testflight>" default="false"
-flag "--play <play>" default="false"
+flag "--play <play>" default="true"
 flag "--dry-handoff <dry_handoff>" default="false"
 flag "--metered <metered>" default="auto"
 '''
