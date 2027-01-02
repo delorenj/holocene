@@ -1,6 +1,19 @@
 {
   "schema": 1,
   "releases": {
+    "0.2.27": {
+      "kind": "app",
+      "whats_new": [
+        "The \"Navigation\" button is now \"App menu\". It shows the current choice on screen, with Next, Choose and Cancel buttons, instead of reading out a long explanation.",
+        "The spoken help is short and no longer talks about two buttons."
+      ],
+      "try": [
+        "Tap App menu, press Next until it says Wingman, then press Choose."
+      ],
+      "limitations": [
+        "Tested in automated checks, not in a real car. If the car hides the buttons while driving, the app says so and the steering wheel controls still work."
+      ]
+    },
     "0.2.26": {
       "kind": "app",
       "whats_new": [
