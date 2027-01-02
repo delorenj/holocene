@@ -199,6 +199,30 @@ class Ladder(unittest.TestCase):
     def call(self, **kw):
         return self.ladder(**kw).call([{"role": "user", "content": "what's Holocene working on?"}])
 
+    def test_gateway_session_is_shared_across_fallbacks_and_not_sent_to_other_hosts(self):
+        class Capture:
+            def __init__(self):
+                self.headers = []
+
+            def post_json(self, url, body, headers, timeout, resp_headers):
+                self.headers.append((url, headers.copy()))
+                if len(self.headers) == 1:
+                    return 500, b"", None
+                return 200, json.dumps({"model": "m", "choices": [{"message": {"content": json.dumps(decision())}}]}).encode(), None
+
+        routes = self.routes()
+        routes[0]["base_url"] = "https://api.automaticai.io/v1"
+        routes[1]["base_url"] = "https://api-direct.automaticai.io/v1"
+        http = Capture()
+        ladder = cv.Ladder(routes, self.keys, self.breaker, http_=http, budget_s=8)
+        self.assertTrue(ladder.call([], session_id="conversation-123")["ok"])
+        self.assertEqual([h["X-AutomaticAI-Session-Id"] for _, h in http.headers], ["conversation-123"] * 2)
+
+        http = Capture()
+        ladder = cv.Ladder(self.routes(), self.keys, cv.Breaker(), http_=http, budget_s=8)
+        ladder.call([], session_id="conversation-123")
+        self.assertTrue(all("X-AutomaticAI-Session-Id" not in h for _, h in http.headers))
+
     def test_rung_one_answers_with_json_object_and_its_usage(self):
         res = self.call()
         self.assertTrue(res["ok"])

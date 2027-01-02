@@ -2785,9 +2785,12 @@ class Watcher:
                 now = time.time()
                 with self.mu:
                     snap = self._conv_snapshot(m, sender, now)
+                if snap["sess"] is None:
+                    snap["sess"] = cv.new_session(agent, sender.get("device"), now)
                 card = self._card_for(key, agent)
                 raw = self.desk.decide(s, agent=agent, name=name, transcript=transcript, sess=snap["sess"], card=card,
                                        board=snap["board"], recent=snap["recent"], now=now)
+                raw["session_id"] = snap["sess"]["conv_id"]
                 raw["card"] = {k: card.get(k) for k in ("sha256", "built_at", "recall", "chars", "cached")}
                 if raw["decision"].get("action") == "tool":
                     # a voice / model switch (the phrase short-circuit or the model's tool call): validated against the
@@ -2856,6 +2859,9 @@ class Watcher:
         mid, key, agent, transcript = m["memo_id"], m["key"], m["agent"], m.get("transcript") or ""
         sender = raw.get("sender") or m.get("sender") or {}
         sk, sess, opened = self._session(sender, agent, now)
+        if opened and raw.get("session_id"):
+            sess["conv_id"] = raw["session_id"]
+            sess["sid"] = raw["session_id"][:8]
         s = self.desk.settings()
         dec = raw["decision"]
         final, reasons = cv.guard(dec, sess, transcript, tile=agent, tile_name=m.get("display_name") or mc_.spoken_name(agent),

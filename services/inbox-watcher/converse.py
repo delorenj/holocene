@@ -629,7 +629,8 @@ class Ladder:
         # served_ok(route, served) -> bool: the route a router rung's answer names is inside its token's proven scope
         self.served_ok = served_ok
 
-    def call(self, messages: list[dict]) -> dict:
+    def call(self, messages: list[dict], session_id: str | None = None) -> dict:
+        session_id = session_id if isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", session_id) else str(uuid.uuid4())
         t0 = self.clock()
         attempts: list[dict] = []
         dead_hosts: set[str] = set()
@@ -658,7 +659,7 @@ class Ladder:
             if key is None:
                 attempts.append({"route": r["id"], "model": r["model"], "outcome": "key_unreadable", "ms": 0})
                 continue
-            res = self._one(r, key, messages, min(r["timeout_s"], left))
+            res = self._one(r, key, messages, min(r["timeout_s"], left), session_id)
             attempts.append(res["attempt"])
             if (res.get("decision") is None and res["attempt"]["outcome"] in REASK_OUTCOMES and not reasked
                     and r is self.routes[-1] and self.reask_min_s > 0):
@@ -671,7 +672,7 @@ class Ladder:
                     self._failed(r, res, dead_hosts, breaker=res["attempt"]["outcome"] != "truncated")
                     self.log("converse_reask", route=r["id"], model=r["model"], after=res["attempt"]["outcome"],
                              left_ms=int(left * 1000))
-                    res = self._one(r, key, messages + [{"role": "user", "content": REASK_TEXT}], min(r["timeout_s"], left))
+                    res = self._one(r, key, messages + [{"role": "user", "content": REASK_TEXT}], min(r["timeout_s"], left), session_id)
                     res["attempt"]["reask"] = True
                     attempts.append(res["attempt"])
             if res.get("decision") is not None and incomplete_propose(res["decision"]) and r is not self.routes[-1]:
@@ -714,7 +715,7 @@ class Ladder:
         elif a["outcome"] == "timeout":
             dead_hosts.add(_domain(r))  # that upstream is slow; another channel behind the same gateway may not be
 
-    def _one(self, r: dict, key: str, messages: list[dict], timeout: float) -> dict:
+    def _one(self, r: dict, key: str, messages: list[dict], timeout: float, session_id: str) -> dict:
         body = {"model": r["model"], "messages": messages, "response_format": {"type": "json_object"},
                 "temperature": r["temperature"], "max_tokens": r["max_tokens"], "stream": False}
         if r.get("reasoning_effort"):
@@ -724,6 +725,8 @@ class Ladder:
 
         def post(k: str):
             hdrs = {"Authorization": f"Bearer {k}"} if k else {}
+            if urllib.parse.urlparse(r["base_url"]).hostname in {"api.automaticai.io", "api-direct.automaticai.io"}:
+                hdrs["X-AutomaticAI-Session-Id"] = session_id
             hdr_box.clear()
             return self.http.post_json(f"{r['base_url']}/chat/completions", body, hdrs, max(0.1, timeout - (self.clock() - t0)),
                                        resp_headers=hdr_box)
@@ -2728,7 +2731,7 @@ class Desk:
                     "tile_model": tile.get("model"), "tile_voice": tile.get("voice")}
         msgs = build_messages(agent=agent, name=name, card=card, sess=sess, transcript=transcript, board=board,
                               recent=recent, now=now, window=self.window, tools=tools_block(self.tools.listing()))
-        res = self.ladder(s, agent).call(msgs)
+        res = self.ladder(s, agent).call(msgs, session_id=(sess or {}).get("conv_id"))
         if not res.get("ok"):
             return {"decision": normalize_decision({"action": "direct"}), "path": "fallback", "lexicon": False,
                     "llm": res, "fallback_reason": res.get("fallback_reason"),
